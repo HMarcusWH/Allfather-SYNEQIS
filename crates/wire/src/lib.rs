@@ -1,5 +1,19 @@
-//! SYNEQIS interface projection. Implementations and product binaries are outside this scaffold.
+//! SYNEQIS wire values and interface declarations.
 #![forbid(unsafe_code)]
+
+mod canonical_value;
+mod error;
+mod limits;
+mod native_digest;
+mod version;
+mod wire_digest;
+
+/// The strict SYNEQIS wire serialization receiver.
+pub struct WireV1;
+/// The 64-bit PHP native serialization receiver.
+pub struct B02Php;
+/// The TypeScript native serialization receiver.
+pub struct B01Ts;
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
