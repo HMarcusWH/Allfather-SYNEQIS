@@ -1,0 +1,12 @@
+[package]
+name = "syneqis-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.1"
+publish = false
+
+[dependencies]
+syneqis-export = { path = "../export" }
+syneqis-recipient = { path = "../recipient" }
+syneqis-source = { path = "../source" }
+syneqis-wire = { path = "../wire" }
