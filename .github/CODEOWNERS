@@ -1,0 +1,10 @@
+# Governance and reviewer-owned surfaces. Require review in repository settings.
+/AGENTS.md @HMarcusWH
+/.github/ @HMarcusWH
+/build/ @HMarcusWH
+/tools/ @HMarcusWH
+/docs/build-freeze.md @HMarcusWH
+/docs/claim-ceilings.md @HMarcusWH
+/qualification/ @HMarcusWH
+/schemas/ @HMarcusWH
+/fixtures/ @HMarcusWH

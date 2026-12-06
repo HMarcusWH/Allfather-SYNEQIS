@@ -1,0 +1,639 @@
+{
+  "authority": "DISCOVERY_ONLY; actual grants and review receipts are private coordinator objects",
+  "live_grants": 0,
+  "packets": [
+    {
+      "acceptance_ids": [],
+      "after": [],
+      "entry_gates": [
+        "scope-authorized"
+      ],
+      "id": "01-baseline",
+      "implementation_status": "NOT_ACCEPTED",
+      "integrator_role": "A01",
+      "live_grant": false,
+      "private_review_only_paths": [
+        "mirror/lib.rs",
+        "mirror/types.rs"
+      ],
+      "protected_paths": [],
+      "protected_review_outputs": [],
+      "public_staged_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "THIRD_PARTY_NOTICES.md",
+        "crates/cli/Cargo.toml",
+        "crates/cli/src/lib.rs",
+        "crates/export/Cargo.toml",
+        "crates/export/src/lib.rs",
+        "crates/recipient/Cargo.toml",
+        "crates/recipient/src/lib.rs",
+        "crates/source/Cargo.toml",
+        "crates/source/src/lib.rs",
+        "crates/verifier/Cargo.toml",
+        "crates/verifier/src/lib.rs",
+        "crates/wire/Cargo.toml",
+        "crates/wire/src/lib.rs",
+        "rust-toolchain.toml"
+      ],
+      "read_paths": [],
+      "release": {
+        "filename": "SYNEQIS_Master_Build_Plan_v2_2_2026-12-06.zip",
+        "sha256": "661c1fef12286aa0e44f2820b4cf946c72117f59e7e70f9f427a6ac3e4829f5e"
+      },
+      "reviewer_role": "A07",
+      "scope_note": "Public staging is a projection, not a live grant or acceptance. Reconcile the full original packet and mirror in independent custody before admitting its merge.",
+      "sequential_write_limits": {
+        "crates/export/src/lib.rs": "Seed the pinned v2.2 declaration workspace. The substantive implementation may be owned by a later packet.",
+        "crates/recipient/src/lib.rs": "Seed the pinned v2.2 declaration workspace. The substantive implementation may be owned by a later packet.",
+        "crates/source/src/lib.rs": "Seed the pinned v2.2 declaration workspace. The substantive implementation may be owned by a later packet.",
+        "crates/verifier/src/lib.rs": "Seed the pinned v2.2 declaration workspace. The substantive implementation may be owned by a later packet.",
+        "crates/wire/src/lib.rs": "Seed the pinned v2.2 declaration workspace. The substantive implementation may be owned by a later packet."
+      },
+      "title": "Select build inputs",
+      "write_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "THIRD_PARTY_NOTICES.md",
+        "crates/cli/Cargo.toml",
+        "crates/cli/src/lib.rs",
+        "crates/export/Cargo.toml",
+        "crates/export/src/lib.rs",
+        "crates/recipient/Cargo.toml",
+        "crates/recipient/src/lib.rs",
+        "crates/source/Cargo.toml",
+        "crates/source/src/lib.rs",
+        "crates/verifier/Cargo.toml",
+        "crates/verifier/src/lib.rs",
+        "crates/wire/Cargo.toml",
+        "crates/wire/src/lib.rs",
+        "mirror/lib.rs",
+        "mirror/types.rs",
+        "rust-toolchain.toml"
+      ],
+      "writer_role": "A01"
+    },
+    {
+      "acceptance_ids": [
+        "Q-WIRE-01",
+        "Q-WIRE-02"
+      ],
+      "after": [
+        "01-baseline"
+      ],
+      "entry_gates": [
+        "scope-authorized",
+        "bootstrap-materialized",
+        "engineering-contract",
+        "evaluator-freeze"
+      ],
+      "id": "02-wire-values",
+      "implementation_status": "NOT_ACCEPTED",
+      "integrator_role": "A01",
+      "live_grant": false,
+      "protected_paths": [
+        "crates/wire/tests/canonical_parity.rs",
+        "crates/wire/tests/strict_values.rs",
+        "fixtures/compat/b02/canonical_digest_vectors.json"
+      ],
+      "protected_review_outputs": [],
+      "read_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/wire/Cargo.toml",
+        "rust-toolchain.toml"
+      ],
+      "release": {
+        "filename": "SYNEQIS_v2_4_Wire_Values_2026-12-06.zip",
+        "sha256": "860d4c72f41d7781cc75c8f9d36bf4846ae6dc682133bddd3f925dca9eaa341a"
+      },
+      "reviewer_role": "A07",
+      "sequential_write_limits": {
+        "crates/wire/src/lib.rs": "Expose only the value modules required for this slice. Change 03 owns the full public wire record surface."
+      },
+      "title": "Implement strict values and native digests",
+      "write_paths": [
+        "crates/wire/src/canonical_value.rs",
+        "crates/wire/src/error.rs",
+        "crates/wire/src/lib.rs",
+        "crates/wire/src/limits.rs",
+        "crates/wire/src/native_digest.rs",
+        "crates/wire/src/version.rs",
+        "crates/wire/src/wire_digest.rs"
+      ],
+      "writer_role": "A02"
+    },
+    {
+      "acceptance_ids": [
+        "Q-WIRE-03",
+        "Q-WIRE-04"
+      ],
+      "addendum": "04 verifier/producer release assigns wire-owned CaptureDirectory within existing 03 scope; review on the accepted wire commit before 04.",
+      "additional_read_paths": [
+        "crates/wire/src/native_digest.rs"
+      ],
+      "after": [
+        "02-wire-values"
+      ],
+      "entry_gates": [
+        "scope-authorized",
+        "bootstrap-materialized",
+        "engineering-contract",
+        "evaluator-freeze"
+      ],
+      "id": "03-wire-records",
+      "implementation_status": "NOT_ACCEPTED",
+      "integrator_role": "A01",
+      "live_grant": false,
+      "protected_paths": [
+        "crates/wire/tests/identity.rs",
+        "crates/wire/tests/schema_compatibility.rs",
+        "schemas/v1/bundle-manifest.schema.json",
+        "schemas/v1/case-spec.schema.json",
+        "schemas/v1/control-binding.schema.json",
+        "schemas/v1/disclosure-policy.schema.json",
+        "schemas/v1/evidence-envelope.schema.json",
+        "schemas/v1/expected-set.schema.json",
+        "schemas/v1/formal-security-certificate.schema.json",
+        "schemas/v1/handoff-trust.schema.json",
+        "schemas/v1/intake-ack.schema.json",
+        "schemas/v1/native-ref.schema.json",
+        "schemas/v1/research-result.schema.json",
+        "schemas/v1/review-record.schema.json",
+        "schemas/v1/shared.schema.json",
+        "schemas/v1/source-snapshot.schema.json",
+        "schemas/v1/verification-receipt.schema.json"
+      ],
+      "protected_review_outputs": [],
+      "read_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/wire/Cargo.toml",
+        "crates/wire/src/canonical_value.rs",
+        "crates/wire/src/error.rs",
+        "crates/wire/src/limits.rs",
+        "crates/wire/src/version.rs",
+        "crates/wire/src/wire_digest.rs",
+        "rust-toolchain.toml"
+      ],
+      "release": {
+        "filename": "SYNEQIS_v2_4_Wire_Records_2026-12-06.zip",
+        "sha256": "ed116a811c2192ae6c1ed9688b58637944e6d8a4a02ad37668d0534b410c7842"
+      },
+      "reviewer_role": "A07",
+      "sequential_write_limits": {},
+      "title": "Bind scoped records to their schemas",
+      "write_paths": [
+        "crates/wire/src/control_binding.rs",
+        "crates/wire/src/envelope.rs",
+        "crates/wire/src/expected.rs",
+        "crates/wire/src/ids.rs",
+        "crates/wire/src/lib.rs",
+        "crates/wire/src/manifest.rs",
+        "crates/wire/src/references.rs",
+        "crates/wire/src/review_record.rs",
+        "crates/wire/src/scope.rs",
+        "crates/wire/src/snapshot.rs",
+        "crates/wire/src/timestamps.rs",
+        "crates/wire/src/trust.rs",
+        "crates/wire/src/validation.rs",
+        "crates/wire/src/verification_receipt.rs"
+      ],
+      "writer_role": "A02"
+    },
+    {
+      "acceptance_ids": [
+        "Q-VERIFY-01",
+        "Q-VERIFY-02",
+        "Q-C-VERIFICATION_RECEIPT"
+      ],
+      "after": [
+        "03-wire-records"
+      ],
+      "entry_gates": [
+        "scope-authorized",
+        "bootstrap-materialized",
+        "engineering-contract",
+        "evaluator-freeze"
+      ],
+      "id": "04-read-verify",
+      "implementation_status": "NOT_ACCEPTED",
+      "integrator_role": "A01",
+      "live_grant": false,
+      "protected_paths": [
+        "crates/verifier/tests/independent_checks.rs",
+        "crates/verifier/tests/native_profiles.rs",
+        "fixtures/compat/b02/journal-v1.json",
+        "fixtures/compat/b02/journal-v2.json",
+        "fixtures/compat/b02/ledger-genesis-and-chain.json",
+        "qualification/Cargo.toml",
+        "qualification/tests/contract_verification_receipt.rs",
+        "schemas/v1/verification-receipt.schema.json"
+      ],
+      "protected_review_outputs": [],
+      "read_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/verifier/Cargo.toml",
+        "crates/wire/Cargo.toml",
+        "crates/wire/src/canonical_value.rs",
+        "crates/wire/src/control_binding.rs",
+        "crates/wire/src/envelope.rs",
+        "crates/wire/src/error.rs",
+        "crates/wire/src/expected.rs",
+        "crates/wire/src/ids.rs",
+        "crates/wire/src/lib.rs",
+        "crates/wire/src/limits.rs",
+        "crates/wire/src/manifest.rs",
+        "crates/wire/src/native_digest.rs",
+        "crates/wire/src/references.rs",
+        "crates/wire/src/review_record.rs",
+        "crates/wire/src/scope.rs",
+        "crates/wire/src/snapshot.rs",
+        "crates/wire/src/timestamps.rs",
+        "crates/wire/src/trust.rs",
+        "crates/wire/src/validation.rs",
+        "crates/wire/src/verification_receipt.rs",
+        "crates/wire/src/version.rs",
+        "crates/wire/src/wire_digest.rs",
+        "rust-toolchain.toml"
+      ],
+      "release": {
+        "filename": "SYNEQIS_v2_4_Verifier_and_Producer_2026-12-06.zip",
+        "sha256": "6ac7faffa3de5ff894852fd7a948fca6de7f9ca6a46cd4051c2099385f31ac97"
+      },
+      "reviewer_role": "A07",
+      "sequential_write_limits": {},
+      "title": "Read a bounded package and produce a receipt",
+      "write_paths": [
+        "crates/verifier/src/coverage.rs",
+        "crates/verifier/src/decision.rs",
+        "crates/verifier/src/error.rs",
+        "crates/verifier/src/integrity.rs",
+        "crates/verifier/src/lib.rs",
+        "crates/verifier/src/main.rs",
+        "crates/verifier/src/native/journal.rs",
+        "crates/verifier/src/native/ledger.rs",
+        "crates/verifier/src/native/mod.rs",
+        "crates/verifier/src/parser.rs",
+        "crates/verifier/src/receipt.rs",
+        "crates/verifier/src/references.rs",
+        "crates/verifier/src/trust.rs",
+        "crates/verifier/src/verify.rs"
+      ],
+      "writer_role": "A04"
+    },
+    {
+      "acceptance_ids": [
+        "Q-SOURCE-STORE",
+        "Q-SOURCE-SNAPSHOT"
+      ],
+      "after": [
+        "03-wire-records"
+      ],
+      "entry_gates": [
+        "scope-authorized",
+        "bootstrap-materialized",
+        "engineering-contract",
+        "evaluator-freeze",
+        "storage-contract"
+      ],
+      "id": "05-local-producer",
+      "implementation_status": "NOT_ACCEPTED",
+      "integrator_role": "A01",
+      "live_grant": false,
+      "protected_paths": [
+        "crates/source/tests/snapshot.rs",
+        "crates/source/tests/storage.rs"
+      ],
+      "protected_review_outputs": [],
+      "read_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/source/Cargo.toml",
+        "crates/wire/Cargo.toml",
+        "crates/wire/src/canonical_value.rs",
+        "crates/wire/src/control_binding.rs",
+        "crates/wire/src/envelope.rs",
+        "crates/wire/src/error.rs",
+        "crates/wire/src/expected.rs",
+        "crates/wire/src/ids.rs",
+        "crates/wire/src/lib.rs",
+        "crates/wire/src/limits.rs",
+        "crates/wire/src/manifest.rs",
+        "crates/wire/src/native_digest.rs",
+        "crates/wire/src/references.rs",
+        "crates/wire/src/review_record.rs",
+        "crates/wire/src/scope.rs",
+        "crates/wire/src/snapshot.rs",
+        "crates/wire/src/timestamps.rs",
+        "crates/wire/src/trust.rs",
+        "crates/wire/src/validation.rs",
+        "crates/wire/src/verification_receipt.rs",
+        "crates/wire/src/version.rs",
+        "crates/wire/src/wire_digest.rs",
+        "rust-toolchain.toml"
+      ],
+      "release": {
+        "filename": "SYNEQIS_v2_4_Verifier_and_Producer_2026-12-06.zip",
+        "sha256": "6ac7faffa3de5ff894852fd7a948fca6de7f9ca6a46cd4051c2099385f31ac97"
+      },
+      "reviewer_role": "A07",
+      "sequential_write_limits": {},
+      "title": "Implement the two first synthetic admissions",
+      "write_paths": [
+        "crates/source/migrations/001_fixture.sql",
+        "crates/source/src/error.rs",
+        "crates/source/src/evidence_record.rs",
+        "crates/source/src/fixture/admission.rs",
+        "crates/source/src/fixture/attempts.rs",
+        "crates/source/src/fixture/authority.rs",
+        "crates/source/src/fixture/claims.rs",
+        "crates/source/src/fixture/clock.rs",
+        "crates/source/src/fixture/grants.rs",
+        "crates/source/src/fixture/mock_transport.rs",
+        "crates/source/src/fixture/mod.rs",
+        "crates/source/src/fixture/model_policy.rs",
+        "crates/source/src/fixture/outcomes.rs",
+        "crates/source/src/fixture/prompt_binding.rs",
+        "crates/source/src/fixture/request.rs",
+        "crates/source/src/fixture/scenario.rs",
+        "crates/source/src/fixture/spend.rs",
+        "crates/source/src/gateway_record.rs",
+        "crates/source/src/human_review.rs",
+        "crates/source/src/lib.rs",
+        "crates/source/src/owned_records.rs",
+        "crates/source/src/reconciliation.rs",
+        "crates/source/src/reliance.rs",
+        "crates/source/src/review.rs",
+        "crates/source/src/scope.rs",
+        "crates/source/src/simulator_store.rs",
+        "crates/source/src/snapshot.rs"
+      ],
+      "writer_role": "A03"
+    },
+    {
+      "acceptance_ids": [
+        "Q-EXPORT-01",
+        "Q-C-DISCLOSURE_POLICY"
+      ],
+      "additional_read_paths": [
+        "crates/source/migrations/001_fixture.sql",
+        "crates/source/src/evidence_record.rs"
+      ],
+      "after": [
+        "05-local-producer"
+      ],
+      "entry_gates": [
+        "scope-authorized",
+        "bootstrap-materialized",
+        "engineering-contract",
+        "evaluator-freeze"
+      ],
+      "id": "06-export",
+      "implementation_status": "NOT_ACCEPTED",
+      "integrator_role": "A01",
+      "live_grant": false,
+      "protected_paths": [
+        "config/d0-disclosure.json",
+        "crates/export/tests/package.rs",
+        "qualification/Cargo.toml",
+        "qualification/tests/contract_disclosure_policy.rs",
+        "schemas/v1/disclosure-policy.schema.json"
+      ],
+      "protected_review_outputs": [],
+      "read_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/export/Cargo.toml",
+        "crates/source/Cargo.toml",
+        "crates/source/src/error.rs",
+        "crates/source/src/fixture/admission.rs",
+        "crates/source/src/fixture/attempts.rs",
+        "crates/source/src/fixture/authority.rs",
+        "crates/source/src/fixture/claims.rs",
+        "crates/source/src/fixture/clock.rs",
+        "crates/source/src/fixture/grants.rs",
+        "crates/source/src/fixture/mock_transport.rs",
+        "crates/source/src/fixture/mod.rs",
+        "crates/source/src/fixture/model_policy.rs",
+        "crates/source/src/fixture/outcomes.rs",
+        "crates/source/src/fixture/prompt_binding.rs",
+        "crates/source/src/fixture/request.rs",
+        "crates/source/src/fixture/scenario.rs",
+        "crates/source/src/fixture/spend.rs",
+        "crates/source/src/gateway_record.rs",
+        "crates/source/src/human_review.rs",
+        "crates/source/src/lib.rs",
+        "crates/source/src/owned_records.rs",
+        "crates/source/src/reconciliation.rs",
+        "crates/source/src/reliance.rs",
+        "crates/source/src/review.rs",
+        "crates/source/src/scope.rs",
+        "crates/source/src/simulator_store.rs",
+        "crates/source/src/snapshot.rs",
+        "crates/wire/Cargo.toml",
+        "crates/wire/src/canonical_value.rs",
+        "crates/wire/src/control_binding.rs",
+        "crates/wire/src/envelope.rs",
+        "crates/wire/src/error.rs",
+        "crates/wire/src/expected.rs",
+        "crates/wire/src/ids.rs",
+        "crates/wire/src/lib.rs",
+        "crates/wire/src/limits.rs",
+        "crates/wire/src/manifest.rs",
+        "crates/wire/src/native_digest.rs",
+        "crates/wire/src/references.rs",
+        "crates/wire/src/review_record.rs",
+        "crates/wire/src/scope.rs",
+        "crates/wire/src/snapshot.rs",
+        "crates/wire/src/timestamps.rs",
+        "crates/wire/src/trust.rs",
+        "crates/wire/src/validation.rs",
+        "crates/wire/src/verification_receipt.rs",
+        "crates/wire/src/version.rs",
+        "crates/wire/src/wire_digest.rs",
+        "rust-toolchain.toml"
+      ],
+      "release": {
+        "filename": "SYNEQIS_v2_4_Scoped_Export_2026-12-06.zip",
+        "sha256": "0ed770b711c8303630749818c7c36b5648d70729c21f9625756758d6d240bf61"
+      },
+      "reviewer_role": "A07",
+      "sequential_write_limits": {},
+      "title": "Release fixture bytes and the permitted evidence projection",
+      "write_paths": [
+        "crates/export/src/bundle.rs",
+        "crates/export/src/coverage.rs",
+        "crates/export/src/disclosure.rs",
+        "crates/export/src/error.rs",
+        "crates/export/src/joins.rs",
+        "crates/export/src/lib.rs",
+        "crates/export/src/package_paths.rs"
+      ],
+      "writer_role": "A05"
+    },
+    {
+      "acceptance_ids": [
+        "Q-RECIPIENT-01",
+        "Q-P1-T01",
+        "Q-P1-T04",
+        "Q-D0-CLI"
+      ],
+      "additional_read_paths": [
+        "crates/source/migrations/001_fixture.sql",
+        "crates/source/src/evidence_record.rs"
+      ],
+      "after": [
+        "04-read-verify",
+        "06-export"
+      ],
+      "entry_gates": [
+        "scope-authorized",
+        "bootstrap-materialized",
+        "engineering-contract",
+        "evaluator-freeze",
+        "storage-contract"
+      ],
+      "id": "07-handoff",
+      "implementation_status": "NOT_ACCEPTED",
+      "integrator_role": "A01",
+      "live_grant": false,
+      "protected_paths": [
+        "crates/cli/tests/qualification.rs",
+        "crates/recipient/tests/review_lifecycle.rs",
+        "fixtures/scenarios/t01-authorized_read.json",
+        "fixtures/scenarios/t04-wrong_scope.json",
+        "qualification/Cargo.toml",
+        "qualification/oracles/t01-expected.json",
+        "qualification/oracles/t04-expected.json",
+        "qualification/tests/t01_authorized_read.rs",
+        "qualification/tests/t04_wrong_scope.rs",
+        "release/pilot-metrics.json",
+        "tests/qualification/cases.json"
+      ],
+      "protected_review_outputs": [
+        "release/pilot-metrics.json"
+      ],
+      "read_paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/cli/Cargo.toml",
+        "crates/cli/src/lib.rs",
+        "crates/export/Cargo.toml",
+        "crates/export/src/bundle.rs",
+        "crates/export/src/coverage.rs",
+        "crates/export/src/disclosure.rs",
+        "crates/export/src/error.rs",
+        "crates/export/src/joins.rs",
+        "crates/export/src/lib.rs",
+        "crates/export/src/package_paths.rs",
+        "crates/recipient/Cargo.toml",
+        "crates/source/Cargo.toml",
+        "crates/source/src/error.rs",
+        "crates/source/src/fixture/admission.rs",
+        "crates/source/src/fixture/attempts.rs",
+        "crates/source/src/fixture/authority.rs",
+        "crates/source/src/fixture/claims.rs",
+        "crates/source/src/fixture/clock.rs",
+        "crates/source/src/fixture/grants.rs",
+        "crates/source/src/fixture/mock_transport.rs",
+        "crates/source/src/fixture/mod.rs",
+        "crates/source/src/fixture/model_policy.rs",
+        "crates/source/src/fixture/outcomes.rs",
+        "crates/source/src/fixture/prompt_binding.rs",
+        "crates/source/src/fixture/request.rs",
+        "crates/source/src/fixture/scenario.rs",
+        "crates/source/src/fixture/spend.rs",
+        "crates/source/src/gateway_record.rs",
+        "crates/source/src/human_review.rs",
+        "crates/source/src/lib.rs",
+        "crates/source/src/owned_records.rs",
+        "crates/source/src/reconciliation.rs",
+        "crates/source/src/reliance.rs",
+        "crates/source/src/review.rs",
+        "crates/source/src/scope.rs",
+        "crates/source/src/simulator_store.rs",
+        "crates/source/src/snapshot.rs",
+        "crates/verifier/Cargo.toml",
+        "crates/verifier/src/coverage.rs",
+        "crates/verifier/src/decision.rs",
+        "crates/verifier/src/integrity.rs",
+        "crates/verifier/src/lib.rs",
+        "crates/verifier/src/main.rs",
+        "crates/verifier/src/native/journal.rs",
+        "crates/verifier/src/native/ledger.rs",
+        "crates/verifier/src/native/mod.rs",
+        "crates/verifier/src/parser.rs",
+        "crates/verifier/src/receipt.rs",
+        "crates/verifier/src/references.rs",
+        "crates/verifier/src/trust.rs",
+        "crates/verifier/src/verify.rs",
+        "crates/wire/Cargo.toml",
+        "crates/wire/src/canonical_value.rs",
+        "crates/wire/src/control_binding.rs",
+        "crates/wire/src/envelope.rs",
+        "crates/wire/src/error.rs",
+        "crates/wire/src/expected.rs",
+        "crates/wire/src/ids.rs",
+        "crates/wire/src/lib.rs",
+        "crates/wire/src/limits.rs",
+        "crates/wire/src/manifest.rs",
+        "crates/wire/src/native_digest.rs",
+        "crates/wire/src/references.rs",
+        "crates/wire/src/review_record.rs",
+        "crates/wire/src/scope.rs",
+        "crates/wire/src/snapshot.rs",
+        "crates/wire/src/timestamps.rs",
+        "crates/wire/src/trust.rs",
+        "crates/wire/src/validation.rs",
+        "crates/wire/src/verification_receipt.rs",
+        "crates/wire/src/version.rs",
+        "crates/wire/src/wire_digest.rs",
+        "rust-toolchain.toml"
+      ],
+      "release": {
+        "filename": "SYNEQIS_v2_4_Local_Handoff_2026-12-06.zip",
+        "sha256": "ed0c032c2b0b3a7d571eb1d192ebd56fb35955583897d4edc578809202617aab"
+      },
+      "reviewer_role": "A07",
+      "sequential_write_limits": {},
+      "title": "Exercise a local handoff and independent replay",
+      "write_paths": [
+        "crates/cli/src/export.rs",
+        "crates/cli/src/fixture.rs",
+        "crates/cli/src/main.rs",
+        "crates/cli/src/review.rs",
+        "crates/recipient/migrations/001_intake.sql",
+        "crates/recipient/src/corrections.rs",
+        "crates/recipient/src/error.rs",
+        "crates/recipient/src/handoff.rs",
+        "crates/recipient/src/inbox.rs",
+        "crates/recipient/src/lib.rs",
+        "crates/recipient/src/mapping.rs",
+        "crates/recipient/src/receipt_binding.rs",
+        "crates/recipient/src/review.rs",
+        "crates/recipient/src/store.rs",
+        "docs/runbook.md",
+        "release/manifest.json"
+      ],
+      "writer_role": "A06"
+    }
+  ],
+  "product_qualification": "OPEN",
+  "roles": {
+    "A00": "Coordinator",
+    "A01": "Build integrator",
+    "A02": "Wire implementer",
+    "A03": "Synthetic producer implementer",
+    "A04": "Offline verifier implementer",
+    "A05": "Exporter implementer",
+    "A06": "Recipient integrator",
+    "A07": "Independent qualification reviewer"
+  },
+  "schema": "syneqis-public-packet-projection/v1",
+  "source_rights": "OWNER_REVIEW_REQUIRED",
+  "v2_2_archive_sha256": "661c1fef12286aa0e44f2820b4cf946c72117f59e7e70f9f427a6ac3e4829f5e",
+  "v2_3_archive_sha256": "20edf6622770beec3fd5d5759ea2b4c0bc55e8300099d54d3b0c501ab2bb8de4",
+  "v2_3_catalogue_sha256": "8fa33464c85def0a1383bc68193068e17bb05fd789b03d6534baa4a2f7b0d865"
+}

@@ -1,0 +1,51 @@
+{
+  "dependency_graph": {
+    "cli": [
+      "export",
+      "recipient",
+      "source",
+      "wire"
+    ],
+    "export": [
+      "source",
+      "wire"
+    ],
+    "recipient": [
+      "wire"
+    ],
+    "source": [
+      "wire"
+    ],
+    "verifier": [
+      "wire"
+    ],
+    "wire": []
+  },
+  "files": {
+    "Cargo.lock": "8f1117fc724b207debcbcbc2970673709c1346c3a3c3f67bad7eeb4f8eba9978",
+    "Cargo.toml": "64dc5c54b8060a0423a7aa4e578656d3eeb4785ce9721033ff3aec67cdb58d72",
+    "crates/cli/Cargo.toml": "e371d470d39822b6d830f6c7efe0a7547dcc9841d5498563a933a59b0da822d5",
+    "crates/cli/src/lib.rs": "16b3f58d19c01b57753af45254d1729abd4eab4bbc407bb9e4077fd766fb5b25",
+    "crates/export/Cargo.toml": "22b5a3194a2071885b72a91d904761e313d52d0e8f3b4ef4b437ae876f6a1262",
+    "crates/export/src/lib.rs": "18c93bfe1a89f859384bb321b041e4659e4b99c3123701edee684fca087ecc05",
+    "crates/recipient/Cargo.toml": "27b9bf60ef7ba94d937e817b444e247a6f6752f4b07f92b8a3e9aef987649475",
+    "crates/recipient/src/lib.rs": "03ff00c25f403f37e091706aa0c6f1148273713d35edc8f96ca586f1982d09e1",
+    "crates/source/Cargo.toml": "26aa85a4160a0aba115af26ff6a4a86bf406c9530a9dd92cc9bd2305ddf7a462",
+    "crates/source/src/lib.rs": "5128d4a59ad017fd40bc8422697474fc91caa7d320a82270c00ccbc4d3417bbb",
+    "crates/verifier/Cargo.toml": "4f2dbb2321ea3afea0cd3200307103ab1da2712a3004bd79e12c6bb50e324636",
+    "crates/verifier/src/lib.rs": "2f2df97a8ac1df51a4059bc5962ead7035807b5a1ad74be4aca4f4527839ccf6",
+    "crates/wire/Cargo.toml": "47b3cc1b596c4bca8bb9c912f8af25cccc208fa3e1b0e5e5c00646ecbb3e8ded",
+    "crates/wire/src/lib.rs": "4cc96a3a76a9ae4721edfb4027295d24bf40cfdd1e29988ee603197cd650034d",
+    "rust-toolchain.toml": "4ae7dd89b38747ef65001accc5ec7886c041151b697277baff1fa49a041050d7"
+  },
+  "private_mirror_paths": [
+    "mirror/lib.rs",
+    "mirror/types.rs"
+  ],
+  "rustc_commit": "4eb161250e340c8f48f66e2b929ef4a5bed7c181",
+  "schema": "syneqis-public-declaration-pins/v1",
+  "source_prefix": "engineering/rust/workspace/",
+  "source_zip_sha256": "661c1fef12286aa0e44f2820b4cf946c72117f59e7e70f9f427a6ac3e4829f5e",
+  "target": "x86_64-unknown-linux-gnu",
+  "toolchain": "1.85.1"
+}
