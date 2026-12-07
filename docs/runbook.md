@@ -13,6 +13,20 @@ CLI="$PWD/target/x86_64-unknown-linux-gnu/release/syneqis-cli"
 VERIFIER="$PWD/target/x86_64-unknown-linux-gnu/release/syneqis-verifier"
 ```
 
+## Inspect one exported record
+
+Run this command on an exported directory with the source record’s six-field NativeRef saved as JSON in `IDENTITY`. The verifier reads the bundle once and checks manifest membership, scope, identity and disclosed integrity before returning the matching record. Its output contains the full `source_ref`, the SHA-256 of the exact member bytes (`sha256-raw-v1`) and the SHA-256 of the canonical disclosed payload (`syneqis-wire-v1`). Compare these observations with the producer record and the intended disclosure. Origin, expected coverage and review require their own verification inputs.
+
+```sh
+"$VERIFIER" inspect-record --bundle "$BUNDLE" --identity "$IDENTITY"
+```
+
+A matching record returns exit 0. An absent identity or invalid package returns exit 20 with a diagnostic. The public process test builds its own synthetic inputs. After building both binaries as above, run it from the checkout.
+
+```sh
+python3 -B tests/test_public_record_trace.py
+```
+
 ## Exercise the R-017 handoff
 
 Set `PACKET` to the extracted engineering kit. Set `INPUT` to a new directory name for the independent fixture inputs. Set `BUNDLE` to a new directory name on the adopted publication filesystem, `INBOX` to a fresh recipient database on the adopted storage filesystem, and `RECEIPT` to a new local file in a trusted working directory. The fixture input helper obtains the expected set, clock and trust bindings from the pinned engineering releases. It checks the source and package digests before preparing the inputs.
