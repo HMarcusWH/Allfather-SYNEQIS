@@ -1,8 +1,21 @@
-//! SYNEQIS interface projection. Implementations and product binaries are outside this scaffold.
+//! Local D0 recipient intake, handoff and review.
 #![forbid(unsafe_code)]
 
 use syneqis_wire::*;
 use std::path::Path;
+
+mod corrections;
+mod error;
+mod handoff;
+mod inbox;
+mod mapping;
+mod receipt_binding;
+mod review;
+mod store;
+
+pub use store::{SqliteSession, SqlValue};
+
+pub struct RecipientV1;
 
 pub enum IntakeState { Received, Pending, Acknowledged, Quarantined, Conflict, Corrected, Withdrawn }
 pub struct Intent { pub id: Id, pub key: NativeRef, pub envelope_digest: Digest, pub inputs: ReceiptInputs, pub receipt_digest: Digest, pub state: IntakeState }
@@ -18,6 +31,27 @@ pub trait RecipientStore {
     fn begin(&mut self) -> Outcome<Box<dyn RecipientTx + '_>>;
 }
 pub trait RecipientTx {
+// Insert inside the existing RecipientTx trait. Preserve every inherited method unchanged.
+fn append_bound_disposition(&mut self, subject: &NativeRef, review: &Review) -> Outcome<()> {
+    let _ = (subject, review);
+    Err(Fault { code: FaultCode::Unsupported, locus: None })
+}
+fn find_bound_review(&mut self, subject: &NativeRef, review_id: &Id) -> Outcome<Option<Review>> {
+    let _ = (subject, review_id);
+    Err(Fault { code: FaultCode::Unsupported, locus: None })
+}
+fn find_successor(&mut self, subject: &NativeRef, review_id: &Id) -> Outcome<Option<Review>> {
+    let _ = (subject, review_id);
+    Err(Fault { code: FaultCode::Unsupported, locus: None })
+}
+fn find_withdrawal(&mut self, subject: &NativeRef, review_id: &Id) -> Outcome<Option<VersionEvent>> {
+    let _ = (subject, review_id);
+    Err(Fault { code: FaultCode::Unsupported, locus: None })
+}
+fn append_withdrawal(&mut self, subject: &NativeRef, review_id: &Id, event: &VersionEvent) -> Outcome<SameKey<()>> {
+    let _ = (subject, review_id, event);
+    Err(Fault { code: FaultCode::Unsupported, locus: None })
+}
     fn find_intent(&mut self, subject: &NativeRef) -> Outcome<Option<Intent>>;
     fn find_ack(&mut self, intent: &Intent) -> Outcome<Option<Ack>>;
     fn append_intent(&mut self, intent: &Intent) -> Outcome<SameKey<Intent>>;

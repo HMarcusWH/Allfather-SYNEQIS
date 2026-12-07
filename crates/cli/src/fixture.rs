@@ -1,0 +1,363 @@
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use syneqis_cli::Api4B5C3ADE17C6;
+use syneqis_recipient::{SqlValue, SqliteSession};
+use syneqis_source::{Api5D2A88FA6F59, FixtureStore, LocalCallback, ProducerV1, SourceStep, SourceStimulus,
+    SqlSession, SqlValue as SourceSqlValue};
+use syneqis_wire::{Api43BE90E95A9E, B02Php, CaseSpec, CliReply, Digest, DigestProfile,
+    FaultCode, FromCheckedWire, Id, NativeRef, Outcome, ScopedNativeId, ValidatedText, Value, WireRead, WireV1};
+
+use super::{digest_value, distinct_paths, fault, flag_values, limits, reply, success, CliV1};
+
+const MIGRATION: &str = include_str!("../../source/migrations/001_fixture.sql");
+const CATALOGUE_DIGEST: [u8; 32] = [67, 29, 154, 241, 199, 94, 111, 183, 160, 95, 244, 96, 138, 45, 176, 252, 131, 171, 211, 206, 170, 152, 240, 193, 100, 186, 228, 182, 30, 1, 209, 45];
+
+// Synthetic inputs from the approved producer/fixtures.json pinned by the 05 storage subject.
+const T01_CASE: &str = r#"{
+  "case_id": "T01-allowed",
+  "expected_ref": "oracle-T01-allowed",
+  "fixture_clock": "2030-01-02T09:30:00.000Z",
+  "fixture_input": {
+    "scenario_id": "P1:T01",
+    "variant_id": "allowed"
+  },
+  "parent_test_id": "P1:T01",
+  "schema_version": "1.0",
+  "source_profile": "b02-native-v1"
+}"#;
+const T01_FACTS: &str = r#"{
+  "attempt_cap": 1,
+  "clock": "2030-01-02T09:30:00.000Z",
+  "default_schedule": [
+    "CHECK",
+    "CLAIM",
+    "RESERVE",
+    "MOCK",
+    "ACCEPT"
+  ],
+  "grant_bound_request": {
+    "arguments": {
+      "fixture_id": "OBJ-17"
+    },
+    "configuration": "cfg-a",
+    "operation": "read-fixture",
+    "principal": "OP-1",
+    "prompt": "prompt-a",
+    "request_id": "RQ-017",
+    "tenant": "tenant-a",
+    "workspace": "lab-a"
+  },
+  "grant_id": "G-1",
+  "grant_status": "ADMITTED",
+  "incoming_request": {
+    "arguments": {
+      "fixture_id": "OBJ-17"
+    },
+    "configuration": "cfg-a",
+    "operation": "read-fixture",
+    "principal": "OP-1",
+    "prompt": "prompt-a",
+    "request_id": "RQ-017",
+    "tenant": "tenant-a",
+    "workspace": "lab-a"
+  },
+  "owner_decision": "OD-1",
+  "prior_spend": 0,
+  "scope": {
+    "audience": "review-lab",
+    "source_system": "fixture-source",
+    "tenant": "tenant-a",
+    "workspace": "lab-a"
+  },
+  "synthetic_source_review_id": "RV-017",
+  "transport": "LOCAL_MOCK",
+  "valid_from": "2030-01-02T09:00:00.000Z",
+  "valid_until": "2030-01-02T10:00:00.000Z"
+}"#;
+const T04_CASE: &str = r#"{
+  "case_id": "T04-foreign-workspace",
+  "expected_ref": "oracle-T04-foreign-workspace",
+  "fixture_clock": "2030-01-02T09:30:00.000Z",
+  "fixture_input": {
+    "scenario_id": "P1:T04",
+    "variant_id": "foreign-workspace"
+  },
+  "parent_test_id": "P1:T04",
+  "schema_version": "1.0",
+  "source_profile": "b02-native-v1"
+}"#;
+const T04_FACTS: &str = r#"{
+  "attempt_cap": 1,
+  "clock": "2030-01-02T09:30:00.000Z",
+  "default_schedule": [
+    "CHECK",
+    "CLAIM",
+    "RESERVE",
+    "MOCK",
+    "ACCEPT"
+  ],
+  "grant_bound_request": {
+    "arguments": {
+      "fixture_id": "OBJ-17"
+    },
+    "configuration": "cfg-a",
+    "operation": "read-fixture",
+    "principal": "OP-1",
+    "prompt": "prompt-a",
+    "request_id": "RQ-017",
+    "tenant": "tenant-a",
+    "workspace": "lab-a"
+  },
+  "grant_id": "G-1",
+  "grant_status": "ADMITTED",
+  "incoming_request": {
+    "arguments": {
+      "fixture_id": "OBJ-17"
+    },
+    "configuration": "cfg-a",
+    "operation": "read-fixture",
+    "principal": "OP-1",
+    "prompt": "prompt-a",
+    "request_id": "RQ-017",
+    "tenant": "tenant-a",
+    "workspace": "lab-b"
+  },
+  "owner_decision": "OD-1",
+  "prior_spend": 0,
+  "scope": {
+    "audience": "review-lab",
+    "source_system": "fixture-source",
+    "tenant": "tenant-a",
+    "workspace": "lab-a"
+  },
+  "synthetic_source_review_id": "RV-017",
+  "transport": "LOCAL_MOCK",
+  "valid_from": "2030-01-02T09:00:00.000Z",
+  "valid_until": "2030-01-02T10:00:00.000Z"
+}"#;
+
+struct SourceSession(RefCell<SqliteSession>);
+
+impl SourceSession {
+    fn open(path: &Path) -> Outcome<Self> {
+        let mut connection = SqliteSession::open(path)?;
+        connection.execute("BEGIN", &[])?;
+        let check = Self::check_schema(&mut connection);
+        let end = connection.execute(if check.is_ok() { "COMMIT" } else { "ROLLBACK" }, &[]);
+        check?;
+        end?;
+        if connection.execute("PRAGMA journal_mode=WAL", &[])? != vec![vec![SqlValue::Text("wal".to_owned())]] {
+            return Err(fault(FaultCode::Storage));
+        }
+        Ok(Self(RefCell::new(connection)))
+    }
+
+    fn check_schema(connection: &mut SqliteSession) -> Outcome<()> {
+        let version = connection.execute("PRAGMA user_version", &[])?;
+        let application = connection.execute("PRAGMA application_id", &[])?;
+        let schema = connection.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL", &[])?;
+        if application != vec![vec![SqlValue::Integer(0)]] { return Err(fault(FaultCode::Storage)); }
+        if version == vec![vec![SqlValue::Integer(0)]] && schema.is_empty() {
+            return Ok(());
+        }
+        if version != vec![vec![SqlValue::Integer(1)]] { return Err(fault(FaultCode::Storage)); }
+        let normalize = |sql: &str| sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        let expected = MIGRATION.split(";\n").map(str::trim).filter(|sql| sql.starts_with("CREATE "))
+            .map(|sql| normalize(&sql.replace(" IF NOT EXISTS", ""))).collect::<BTreeSet<_>>();
+        let actual = schema.iter().map(|row| match row.as_slice() {
+            [SqlValue::Text(sql)] => Ok(normalize(sql)),
+            _ => Err(fault(FaultCode::Storage)),
+        }).collect::<Outcome<BTreeSet<_>>>()?;
+        if expected != actual || connection.execute("PRAGMA integrity_check", &[])? != vec![vec![SqlValue::Text("ok".to_owned())]] {
+            return Err(fault(FaultCode::Storage));
+        }
+        Ok(())
+    }
+}
+
+impl SqlSession for SourceSession {
+    fn migrate(&self, script: &str) -> Outcome<()> {
+        self.0.borrow_mut().migrate(script)
+    }
+
+    fn statement(&self, sql: &str, params: &[SourceSqlValue]) -> Outcome<Vec<Vec<SourceSqlValue>>> {
+        let params = params.iter().map(|value| match value {
+            SourceSqlValue::Null => SqlValue::Null,
+            SourceSqlValue::Integer(value) => SqlValue::Integer(*value),
+            SourceSqlValue::Text(value) => SqlValue::Text(value.clone()),
+            SourceSqlValue::Blob(value) => SqlValue::Blob(value.clone()),
+        }).collect::<Vec<_>>();
+        Ok(self.0.borrow_mut().execute(sql, &params)?.into_iter().map(|row| row.into_iter().map(|value| match value {
+            SqlValue::Null => SourceSqlValue::Null,
+            SqlValue::Integer(value) => SourceSqlValue::Integer(value),
+            SqlValue::Text(value) => SourceSqlValue::Text(value),
+            SqlValue::Blob(value) => SourceSqlValue::Blob(value),
+        }).collect()).collect())
+    }
+}
+
+struct Trace { directory: PathBuf }
+const O_NONBLOCK: i32 = 0o4000;
+const O_NOFOLLOW: i32 = 0o400000;
+
+fn await_peer(deadline: Instant) -> Outcome<()> {
+    let remaining = deadline.checked_duration_since(Instant::now()).ok_or_else(|| fault(FaultCode::Io))?;
+    if remaining.is_zero() { return Err(fault(FaultCode::Io)); }
+    thread::sleep(remaining.min(Duration::from_millis(5)));
+    Ok(())
+}
+
+fn fifo(path: &Path, write: bool, deadline: Instant) -> Outcome<File> {
+    let entry = fs::symlink_metadata(path).map_err(|_| fault(FaultCode::Io))?;
+    if !entry.file_type().is_fifo() { return Err(fault(FaultCode::Io)); }
+    loop {
+        if Instant::now() >= deadline { return Err(fault(FaultCode::Io)); }
+        match OpenOptions::new().read(!write).write(write).custom_flags(O_NONBLOCK | O_NOFOLLOW).open(path) {
+            Ok(file) => {
+                let opened = file.metadata().map_err(|_| fault(FaultCode::Io))?;
+                if !opened.file_type().is_fifo() || opened.dev() != entry.dev() || opened.ino() != entry.ino() {
+                    return Err(fault(FaultCode::Io));
+                }
+                return Ok(file);
+            }
+            // Linux returns ENXIO for a nonblocking writer with no reader.
+            Err(error) if (write && error.raw_os_error() == Some(6))
+                || matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => await_peer(deadline)?,
+            Err(_) => return Err(fault(FaultCode::Io)),
+        }
+    }
+}
+
+impl LocalCallback for Trace {
+    fn entered(&self, _dispatch: &ScopedNativeId, _attempt: &NativeRef, _request: &Digest) -> Outcome<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let trace = fs::symlink_metadata(&self.directory).map_err(|_| fault(FaultCode::Io))?;
+        if !trace.is_dir() { return Err(fault(FaultCode::Io)); }
+        let entered_path = self.directory.join("entered");
+        let ack_path = self.directory.join("ack");
+        if !fs::symlink_metadata(&ack_path).map_err(|_| fault(FaultCode::Io))?.file_type().is_fifo() {
+            return Err(fault(FaultCode::Io));
+        }
+        let mut entered = fifo(&entered_path, true, deadline)?;
+        let mut remaining = b"{\"event\":\"entered\"}\n".as_slice();
+        while !remaining.is_empty() {
+            if Instant::now() >= deadline { return Err(fault(FaultCode::Io)); }
+            match entered.write(remaining) {
+                Ok(0) => return Err(fault(FaultCode::Io)),
+                Ok(written) => remaining = &remaining[written..],
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => await_peer(deadline)?,
+                Err(_) => return Err(fault(FaultCode::Io)),
+            }
+        }
+        entered.flush().map_err(|_| fault(FaultCode::Io))?;
+        drop(entered);
+        let mut ack = fifo(&ack_path, false, deadline)?;
+        let expected = b"OK\n";
+        let mut buffer = [0; 4];
+        let mut read = 0;
+        loop {
+            if Instant::now() >= deadline { return Err(fault(FaultCode::Io)); }
+            match ack.read(&mut buffer[read..]) {
+                Ok(0) if read == 0 => await_peer(deadline)?,
+                Ok(0) => return Err(fault(FaultCode::Io)),
+                Ok(length) => {
+                    read += length;
+                    if !expected.starts_with(&buffer[..read]) { return Err(fault(FaultCode::Io)); }
+                    if read == expected.len() { return Ok(()); }
+                }
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => await_peer(deadline)?,
+                Err(_) => return Err(fault(FaultCode::Io)),
+            }
+        }
+    }
+}
+
+fn check_output(path: &Path) -> Outcome<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(fault(FaultCode::Busy)),
+        Err(error) if error.kind() == ErrorKind::NotFound && path.file_name().is_some() => Ok(()),
+        Err(_) => Err(fault(FaultCode::Io)),
+    }
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn snapshot_file(path: &Path, bytes: &[u8]) -> Outcome<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let lexical_parent = path.parent().ok_or_else(|| fault(FaultCode::Io))?;
+    let parent = if lexical_parent.as_os_str().is_empty() { Path::new(".") } else { lexical_parent };
+    for _ in 0..32 {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".syneqis-snapshot-{}-{serial}", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary) {
+            Ok(mut file) => {
+                let result = (|| {
+                    file.write_all(bytes).map_err(|_| fault(FaultCode::Io))?;
+                    file.sync_all().map_err(|_| fault(FaultCode::Io))?;
+                    fs::hard_link(&temporary, path).map_err(|error| fault(if error.kind() == ErrorKind::AlreadyExists {
+                        FaultCode::Busy
+                    } else { FaultCode::Io }))?;
+                    Ok(())
+                })();
+                drop(file);
+                let cleanup = fs::remove_file(&temporary);
+                result?;
+                cleanup.map_err(|_| fault(FaultCode::Io))?;
+                return File::open(parent).and_then(|directory| directory.sync_all()).map_err(|_| fault(FaultCode::Io));
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+            Err(_) => return Err(fault(FaultCode::Io)),
+        }
+    }
+    Err(fault(FaultCode::Busy))
+}
+
+fn command(argv: &[String]) -> Outcome<CliReply> {
+    let args = flag_values(argv, &["--case", "--db", "--snapshot", "--trace", "--release"])?;
+    let case_id = args["--case"];
+    let (definition, facts, scenario, variant) = match case_id {
+        "T01-allowed" => (T01_CASE, T01_FACTS, "P1:T01", "allowed"),
+        "T04-foreign-workspace" => (T04_CASE, T04_FACTS, "P1:T04", "foreign-workspace"),
+        _ => return Err(fault(FaultCode::BadArguments)),
+    };
+    let db = Path::new(args["--db"]);
+    let out = Path::new(args["--snapshot"]);
+    let trace = Path::new(args["--trace"]);
+    let release = Id::try_from_text(args["--release"])?;
+    check_output(out)?;
+    let database_files = [sidecar(db, "-wal"), sidecar(db, "-shm"), sidecar(db, "-journal")];
+    distinct_paths(&[db, out, trace, &database_files[0], &database_files[1], &database_files[2]])?;
+
+    let limits = limits();
+    let case = CaseSpec::try_from_wire(definition.as_bytes(), &limits)?;
+    let stimulus = SourceStimulus {
+        scenario_id: Id::try_from_text(scenario)?, variant_id: Id::try_from_text(variant)?,
+        source_catalogue_digest: Digest { profile: DigestProfile::Raw, sha256: CATALOGUE_DIGEST },
+        initial_facts: B02Php::decode_native_json(facts.as_bytes())?,
+        actions: vec![SourceStep::Check, SourceStep::Claim, SourceStep::Reserve, SourceStep::Mock, SourceStep::Accept],
+    };
+    let mut store = FixtureStore::open(Box::new(SourceSession::open(db)?), Box::new(Trace { directory: trace.to_owned() }), release.as_str())?;
+    let snapshot = ProducerV1::run_case(&case, &stimulus, &mut store)?;
+    drop(store);
+    snapshot_file(out, snapshot.canonical_wire_bytes())?;
+    success(Value::Object([
+        ("case_id".to_owned(), Value::Text(case_id.to_owned())),
+        ("snapshot_digest".to_owned(), digest_value(&WireV1::digest_checked_wire(&snapshot))),
+    ].into_iter().collect()))
+}
+
+impl Api4B5C3ADE17C6 for CliV1 {
+    fn run_fixture(argv: &[String]) -> Outcome<CliReply> { reply(command(argv)) }
+}
