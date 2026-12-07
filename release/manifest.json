@@ -1,6 +1,6 @@
 {
   "format": "syneqis-local-handoff-manifest-1",
-  "integration_base": "557af49d4350cd6e25e0d505faf30758930f6252",
+  "integration_base": "5def1e5ebb67e68433bf96f7dad1d5d290063c31",
   "native_partner_review": "PENDING",
   "packet": "07-handoff",
   "processes": [
@@ -18,7 +18,7 @@
     "Cargo.toml": "64dc5c54b8060a0423a7aa4e578656d3eeb4785ce9721033ff3aec67cdb58d72",
     "crates/cli/Cargo.toml": "e371d470d39822b6d830f6c7efe0a7547dcc9841d5498563a933a59b0da822d5",
     "crates/cli/src/export.rs": "b64edf8e1bc95551738c900d707114555d4162c8f5bad8bc5dfd5b188aa0b8e2",
-    "crates/cli/src/fixture.rs": "db410b2b2c4b89b7426a224094aa97fe340f76760887b959bd6fc5b8abcf34fd",
+    "crates/cli/src/fixture.rs": "290c1e7435ea5c47619f896aedace8d2820051dacd9c24a242ff58329efaca9e",
     "crates/cli/src/lib.rs": "16b3f58d19c01b57753af45254d1729abd4eab4bbc407bb9e4077fd766fb5b25",
     "crates/cli/src/main.rs": "cbab8a10b97723f1d17ae8ac741503d59fe380abe0e9a9599aef3dca9f19ca1b",
     "crates/cli/src/review.rs": "3b095718e593075f7c3d32890b146156bce5993edf9e6b66e52aa34e07e35d4f",
@@ -67,7 +67,7 @@
     "crates/source/src/reliance.rs": "ff14c9808344fbd1f303ec8872b4624adb65b1edf47368e6069ef5119173d398",
     "crates/source/src/review.rs": "0d527b00b65b552deb924a1b40c8c42068c56ba839b8c31a7cf0e1eb25e82164",
     "crates/source/src/scope.rs": "f11924c90e6b9159233ee428613659cdf5f197cfd0e3467163bb4b66ca2ee24b",
-    "crates/source/src/simulator_store.rs": "665e814035111bc45bda1ddbe51a38a707477c859cee4a8e590726b807573800",
+    "crates/source/src/simulator_store.rs": "174ec8b23064032ecfe787c5dee6b86747cff1b5537fb404c42a3fdc85b91c7d",
     "crates/source/src/snapshot.rs": "b6308c20955c7b34d6f60d43943371ac4ac711917b57b9a382a9805199eb7992",
     "crates/verifier/Cargo.toml": "4f2dbb2321ea3afea0cd3200307103ab1da2712a3004bd79e12c6bb50e324636",
     "crates/verifier/src/coverage.rs": "5b94a0d226d5d842102638c92d3248eadad4952b412580ed880a587269a43707",

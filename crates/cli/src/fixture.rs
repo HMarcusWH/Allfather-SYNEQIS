@@ -355,3 +355,113 @@ fn command(argv: &[String]) -> Outcome<CliReply> {
 impl Api4B5C3ADE17C6 for CliV1 {
     fn run_fixture(argv: &[String]) -> Outcome<CliReply> { reply(command(argv)) }
 }
+
+#[cfg(test)]
+mod store_admission_tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    struct Database(PathBuf);
+
+    impl Database {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("syneqis-source-{name}-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> PathBuf { self.0.join("fixture.sqlite") }
+
+        fn connection(&self) -> SqliteSession { SqliteSession::open(&self.path()).ok().expect("open test database") }
+
+        fn open_store(&self) -> Outcome<FixtureStore> {
+            // Exercise the public library entry point without the CLI's separate preflight.
+            let session = SourceSession(RefCell::new(SqliteSession::open(&self.path())?));
+            FixtureStore::open(Box::new(session), Box::new(Trace { directory: self.0.clone() }), "test")
+        }
+    }
+
+    impl Drop for Database {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    fn metadata(db: &mut SqliteSession) -> Vec<Vec<Vec<SqlValue>>> {
+        ["PRAGMA application_id", "PRAGMA user_version", "SELECT type,name,sql FROM sqlite_schema ORDER BY type,name"]
+            .iter().map(|sql| db.execute(sql, &[]).ok().expect("inspect database metadata")).collect()
+    }
+
+    #[test]
+    fn foreign_unversioned_database_is_untouched() {
+        let file = Database::new("foreign-schema");
+        let mut db = file.connection();
+        db.execute("CREATE TABLE other(value TEXT)", &[]).ok().expect("create existing table");
+        db.execute("INSERT INTO other VALUES ('preserve')", &[]).ok().expect("seed existing data");
+        let before = metadata(&mut db);
+        assert!(matches!(file.open_store(), Err(e) if matches!(e.code, FaultCode::Storage)));
+        assert_eq!(metadata(&mut db), before);
+        assert_eq!(db.execute("SELECT value FROM other", &[]).ok().expect("read existing data"), [[SqlValue::Text("preserve".into())]]);
+    }
+
+    #[test]
+    fn foreign_application_marker_is_preserved() {
+        let file = Database::new("foreign-application");
+        let mut db = file.connection();
+        db.execute("PRAGMA application_id=12345", &[]).ok().expect("mark existing application");
+        let before = metadata(&mut db);
+        assert!(matches!(file.open_store(), Err(e) if matches!(e.code, FaultCode::Storage)));
+        assert_eq!(metadata(&mut db), before);
+    }
+
+    #[test]
+    fn database_from_the_original_migration_reopens_while_a_writer_is_active() {
+        let file = Database::new("prior-version");
+        let mut db = file.connection();
+        db.migrate(MIGRATION).ok().expect("install previous schema");
+        let before = metadata(&mut db);
+        db.execute("BEGIN IMMEDIATE", &[]).ok().expect("reserve writer");
+        drop(file.open_store().ok().expect("reopen existing schema for reading"));
+        db.execute("ROLLBACK", &[]).ok().expect("release writer");
+        assert_eq!(metadata(&mut db), before);
+    }
+
+    #[test]
+    fn incomplete_initialization_rolls_back() {
+        struct InterruptedSession(SourceSession);
+
+        impl SqlSession for InterruptedSession {
+            fn migrate(&self, script: &str) -> Outcome<()> { self.0.migrate(script) }
+
+            fn statement(&self, sql: &str, params: &[SourceSqlValue]) -> Outcome<Vec<Vec<SourceSqlValue>>> {
+                if sql.starts_with("CREATE TABLE IF NOT EXISTS fixture_rows ") {
+                    return Err(fault(FaultCode::Storage));
+                }
+                self.0.statement(sql, params)
+            }
+        }
+
+        let file = Database::new("rollback");
+        let mut db = file.connection();
+        let before = metadata(&mut db);
+        let session = InterruptedSession(SourceSession(RefCell::new(file.connection())));
+        let opened = FixtureStore::open(Box::new(session), Box::new(Trace { directory: file.0.clone() }), "test");
+        assert!(matches!(opened, Err(e) if matches!(e.code, FaultCode::Storage)));
+        assert_eq!(metadata(&mut db), before);
+        drop(file.open_store().ok().expect("retry interrupted initialization"));
+    }
+
+    #[test]
+    fn concurrent_first_opens_produce_one_reopenable_store() {
+        let file = Database::new("concurrent");
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| { start.wait(); drop(file.open_store().ok().expect("open fixture store")); });
+            }
+        });
+        let mut db = file.connection();
+        let before = metadata(&mut db);
+        assert_eq!(before[1], [[SqlValue::Integer(1)]]);
+        drop(file.open_store().ok().expect("open fixture store"));
+        assert_eq!(metadata(&mut db), before);
+    }
+}
