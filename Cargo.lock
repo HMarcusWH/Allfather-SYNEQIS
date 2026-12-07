@@ -7,6 +7,8 @@ name = "syneqis-cli"
 version = "0.1.0"
 dependencies = [
  "syneqis-export",
+ "syneqis-identity",
+ "syneqis-kernel",
  "syneqis-recipient",
  "syneqis-source",
  "syneqis-storage",
@@ -22,6 +24,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "syneqis-identity"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-kernel"
 version = "0.1.0"
 dependencies = [
@@ -33,6 +44,13 @@ name = "syneqis-recipient"
 version = "0.1.0"
 dependencies = [
  "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-research-contracts"
+version = "0.1.0"
+dependencies = [
  "syneqis-wire",
 ]
 

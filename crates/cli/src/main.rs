@@ -11,6 +11,7 @@ mod export;
 mod fixture;
 mod review;
 mod records;
+mod access;
 
 pub struct CliV1;
 
@@ -181,6 +182,7 @@ pub(crate) fn read_input(path: &Path, cap: u64) -> Outcome<Vec<u8>> {
 impl ApiA35A356E7C04 for CliV1 {
     fn run(argv: &[String]) -> Outcome<CliReply> {
         let result = match argv.split_first().map(|(verb, args)| (verb.as_str(), args)) {
+            Some(("inspect-access", args)) => access::inspect(args),
             Some(("record-import", args)) => records::import(args),
             Some(("record-inspect", args)) => records::inspect(args),
             Some(("fixture", args)) => Self::run_fixture(args),

@@ -6,6 +6,8 @@
       "path": "crates/cli",
       "requires": [
         "syneqis-export",
+        "syneqis-identity",
+        "syneqis-kernel",
         "syneqis-recipient",
         "syneqis-source",
         "syneqis-storage",
@@ -19,6 +21,14 @@
         "syneqis-wire"
       ]
     },
+    "syneqis-identity": {
+      "path": "modules/authority/identity",
+      "requires": [
+        "syneqis-kernel",
+        "syneqis-storage",
+        "syneqis-wire"
+      ]
+    },
     "syneqis-kernel": {
       "path": "modules/kernel",
       "requires": [
@@ -29,6 +39,12 @@
       "path": "crates/recipient",
       "requires": [
         "syneqis-storage",
+        "syneqis-wire"
+      ]
+    },
+    "syneqis-research-contracts": {
+      "path": "research/contracts",
+      "requires": [
         "syneqis-wire"
       ]
     },
@@ -60,13 +76,29 @@
   "release_artifacts": [
     "libsyneqis_cli.rlib",
     "libsyneqis_export.rlib",
+    "libsyneqis_identity.rlib",
     "libsyneqis_kernel.rlib",
     "libsyneqis_recipient.rlib",
+    "libsyneqis_research_contracts.rlib",
     "libsyneqis_source.rlib",
     "libsyneqis_storage.rlib",
     "libsyneqis_verifier.rlib",
     "libsyneqis_wire.rlib",
     "syneqis-cli",
+    "syneqis-research-check",
     "syneqis-verifier"
-  ]
+  ],
+  "source_assets": {
+    "bin/syneqis-re2-check": "math/encabulator/verify_affine.py",
+    "share/syneqis/START-HERE.md": "docs/installed-development-build.md",
+    "share/syneqis/encabulator/LICENSE": "math/encabulator/LICENSE",
+    "share/syneqis/encabulator/NOTICE": "math/encabulator/NOTICE",
+    "share/syneqis/encabulator/README.md": "math/encabulator/README.md",
+    "share/syneqis/encabulator/affine/goal.json": "math/encabulator/examples/affine/goal.json",
+    "share/syneqis/encabulator/affine/policy.json": "math/encabulator/examples/affine/policy.json",
+    "share/syneqis/encabulator/affine/proof.json": "math/encabulator/examples/affine/proof.json",
+    "share/syneqis/encabulator/rational.json": "math/encabulator/examples/rational.json",
+    "share/syneqis/examples/evidence_read.json": "modules/authority/identity/tests/fixtures/evidence_read.json",
+    "share/syneqis/examples/finite_count.py": "research/contracts/examples/finite_count.py"
+  }
 }

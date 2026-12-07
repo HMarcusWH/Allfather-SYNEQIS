@@ -1,0 +1,12 @@
+Riemann Encabulator — bounded exact finite mathematics
+
+Licensed under the Apache License, Version 2.0; see LICENSE.
+
+Mathematical inspiration and reference statements:
+HMarcusWH/zeta-23-lean, source pin d649f57310bb05a306d3d488ba019e4ab45b0b20.
+See docs/PROVENANCE.md and verification/theorem_map.json.
+
+The referenced Zeta23 project builds on work by Anthropic, PBC, and
+contains credited contributions from PrimeNumberTheoremAnd and mathlib.
+Its applicable notices and license are available at that pinned source.
+No third-party code or Lean runtime is included in this bootstrap.

@@ -1,0 +1,58 @@
+# Run the SYNEQIS development build
+
+Unpack the distribution in a local directory and run the commands below from its root. The tested host is x86-64 GNU/Linux with `/usr/bin/python3`, the Python SQLite module and a mounted `/proc`. Use an empty working directory for sample data.
+
+## Import and inspect a native revision
+
+```sh
+work=$(mktemp -d)
+cat > "$work/ref.json" <<'JSON'
+{"source_system":"local","tenant":"example","workspace":"demo","kind":"REQUEST","native_id":"mission-123","version":"01"}
+JSON
+printf 'Original example payload\n' > "$work/payload"
+bin/syneqis-cli record-import --db "$work/records.sqlite" --identity "$work/ref.json" --payload "$work/payload"
+bin/syneqis-cli record-import --db "$work/records.sqlite" --identity "$work/ref.json" --payload "$work/payload"
+bin/syneqis-cli record-inspect --db "$work/records.sqlite" --identity "$work/ref.json"
+```
+
+The first import reports one insertion. The retry reports one existing revision. Inspection returns its original position and the SHA-256 of both byte sequences. The storage library also supports atomic batches.
+
+## Replay a recorded evidence-read permission
+
+The included fictional operator `auditor` has a membership in workspace `lab` at the captured instant. Import the synthetic capture, then inspect it with its fixture digest. For a real historical review, the expected digest must come from an independent source.
+
+```sh
+cat > "$work/access-ref.json" <<'JSON'
+{"source_system":"demo","tenant":"north","workspace":"lab","kind":"EVIDENCE","native_id":"capture-1","version":"1"}
+JSON
+sample=share/syneqis/examples/evidence_read.json
+bin/syneqis-cli record-import --db "$work/records.sqlite" --identity "$work/access-ref.json" --payload "$sample"
+pin=$(sha256sum "$sample" | cut -d' ' -f1)
+bin/syneqis-cli inspect-access --db "$work/records.sqlite" --identity "$work/access-ref.json" \
+  --source-system demo --tenant north --workspace lab --operator auditor \
+  --as-of 2030-01-01T12:00:00.000Z --snapshot-sha256 "$pin"
+```
+
+This returns a historical match for the reviewer role. The same check with an unknown operator returns a denial.
+
+## Check a finite research submission
+
+The example generator takes the installed research-result schema and constructs a finite count case. Its two pins are for this synthetic exercise. An independently controlled checker supplies pins for an actual review.
+
+```sh
+python3 share/syneqis/examples/finite_count.py schemas/v1/research-result.schema.json "$work/count" > "$work/count-pins"
+read -r catalogue report < "$work/count-pins"
+bin/syneqis-research-check "$work/count" "$catalogue" "$report"
+```
+
+The example returns `CHECKED_SCOPED`. The research checker reports the result and any residuals. The separately runnable `bin/syneqis-verifier` checks exported product evidence.
+
+## Run both Encabulator operations
+
+```sh
+case_dir=share/syneqis/encabulator/affine
+bin/syneqis-re2-check "$case_dir/proof.json" "$case_dir/goal.json" "$case_dir/policy.json"
+bin/syneqis-re2-check rational-add share/syneqis/encabulator/rational.json
+```
+
+The certificate establishes the minimum of −9/2 at (1, 2). The second command adds the example rational operands and returns the reduced pair `["7","30"]`. The distributed example and its source notices are under `share/syneqis/encabulator/`. The build identity and installed file digests are in `install-manifest.json`. The release owner supplies the v1 schemas separately for installations assembled from a public checkout.

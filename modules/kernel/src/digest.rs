@@ -8,6 +8,11 @@ use syneqis_wire::{
 pub struct RawDigest([u8; 32]);
 
 impl RawDigest {
+    /// Parse an externally supplied lowercase raw SHA-256 pin.
+    pub fn from_hex(hex: &str) -> Outcome<Self> {
+        parse_sha256(hex).map(Self)
+    }
+
     pub fn of(bytes: &[u8]) -> Self {
         Self(WireV1::digest_bytes(bytes).sha256)
     }
@@ -67,17 +72,7 @@ impl NativeDigest {
 
     /// Read the exact lowercase hex encoding emitted by the native stores.
     pub fn from_hex(profile: NativeProfile, hex: &str) -> Outcome<Self> {
-        if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(Fault {
-                code: FaultCode::Shape,
-                locus: None,
-            });
-        }
-        let mut sha256 = [0u8; 32];
-        for (index, byte) in sha256.iter_mut().enumerate() {
-            let at = index * 2;
-            *byte = u8::from_str_radix(&hex[at..at + 2], 16).expect("checked ASCII hex pair");
-        }
+        let sha256 = parse_sha256(hex)?;
         Ok(Self { profile, sha256 })
     }
 
@@ -88,6 +83,21 @@ impl NativeDigest {
         }
         Ok(self.sha256 == other.sha256)
     }
+}
+
+fn parse_sha256(hex: &str) -> Outcome<[u8; 32]> {
+    if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(Fault {
+            code: FaultCode::Shape,
+            locus: None,
+        });
+    }
+    let mut sha256 = [0u8; 32];
+    for (index, byte) in sha256.iter_mut().enumerate() {
+        let at = index * 2;
+        *byte = u8::from_str_radix(&hex[at..at + 2], 16).expect("checked ASCII hex pair");
+    }
+    Ok(sha256)
 }
 
 fn profile_fault() -> Fault {

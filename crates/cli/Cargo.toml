@@ -6,6 +6,8 @@ rust-version = "1.85.1"
 publish = false
 
 [dependencies]
+syneqis-identity = { path = "../../modules/authority/identity" }
+syneqis-kernel = { path = "../../modules/kernel" }
 syneqis-export = { path = "../export" }
 syneqis-recipient = { path = "../recipient" }
 syneqis-source = { path = "../source" }

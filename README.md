@@ -2,7 +2,7 @@
 
 SYNEQIS is being built here as a standalone product. Its planned scope includes the Allfather decision engine, business intelligence workflows, evidence exchange and mathematical verification. Product development uses the protected `develop` branch. [Development tree](https://github.com/HMarcusWH/Allfather-SYNEQIS/tree/develop) · [Product roadmap](docs/product-roadmap.md)
 
-The public Rust workspace includes the six original D0 crates, a typed identity kernel and shared SQLite storage. The local record store preserves exact reference and payload bytes across import, retry and readback. The CLI can produce a synthetic case, export its evidence and record local intake and review. The verifier runs as a separate executable. The remaining decision-engine and BI work is mapped in the roadmap. [Workspace](Cargo.toml) · [Local handoff runbook](docs/runbook.md)
+The public Rust workspace includes the six original D0 crates, a typed identity kernel, shared SQLite storage, historical access evaluation and native research contracts. The local record store preserves exact reference and payload bytes across import, retry and readback. The CLI can produce a synthetic case, export its evidence and record local intake and review. The verifier runs as a separate executable. The bounded Encabulator checker verifies exact affine certificates offline. The remaining decision-engine and BI work is mapped in the roadmap. [Workspace](Cargo.toml) · [Local handoff runbook](docs/runbook.md)
 
 ## Build and test
 
@@ -14,6 +14,6 @@ cargo +1.85.1 build --workspace --release --frozen --offline --target x86_64-unk
 cargo +1.85.1 test --workspace --frozen --offline --target x86_64-unknown-linux-gnu
 ```
 
-Public CI checks source and synthetic cases. SYNEQIS will independently qualify the final build. The frozen D0 materials describe the scope and role assignments for the initial seven packets. [Agent instructions](AGENTS.md) · [Public build freeze](docs/build-freeze.md) · [Packet index](build/packet-index.json) · [Claim ceilings](docs/claim-ceilings.md)
+For a runnable local distribution, follow [Install the offline development build](docs/product-install.md). Public CI checks source and synthetic cases. SYNEQIS will independently qualify the final build. The frozen D0 materials describe the scope and role assignments for the initial seven packets. [Agent instructions](AGENTS.md) · [Public build freeze](docs/build-freeze.md) · [Packet index](build/packet-index.json) · [Claim ceilings](docs/claim-ceilings.md)
 
-The repository is public for development and CI. No public license has been granted. Original supplier archives, confidential partner records, private evaluation material, credentials and coordinator ledgers remain outside the repository. Source reuse and publication follow the owner's rights decisions. [Third-party notices](THIRD_PARTY_NOTICES.md)
+The repository is public for development and CI. The original SYNEQIS product code has no public license grant. Included upstream material retains its stated license. Original supplier archives, confidential partner records, private evaluation material, credentials and coordinator ledgers remain outside the repository. Source reuse and publication follow the owner's rights decisions. [Third-party notices](THIRD_PARTY_NOTICES.md)
