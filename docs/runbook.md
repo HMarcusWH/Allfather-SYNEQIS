@@ -27,6 +27,16 @@ A matching record returns exit 0. An absent identity or invalid package returns 
 python3 -B tests/test_public_record_trace.py
 ```
 
+## Check a disclosed bundle against a retained manifest digest
+
+The standalone verifier accepts the canonical manifest SHA-256 and the disclosure policy that the recipient obtained separately. Use the lowercase `bundle_digest.hex` from the retained export receipt or another independently recorded manifest digest. The profile reads one bounded capture and checks its binding to that digest, the policy, audience, member bytes, record identities and disclosed payloads. It accepts transform version 1 and requires the exporter’s exact `POLICY_FIELD` marker for payload fields outside the allow-list.
+
+```sh
+"$VERIFIER" verify-disclosure-v1 --bundle "$BUNDLE" --disclosure "$DISCLOSURE" --manifest-sha256 "$MANIFEST_SHA256"
+```
+
+Exit 0 reports the profile name, canonical manifest and policy digests, member count and whether the captured members contain all declared link targets. A scoped export can omit a link target and still pass its disclosure check. An invalid binding, disallowed disclosure or inconsistent member returns exit 20. The report establishes the disclosed bytes under the supplied inputs. Source origin, expected coverage and an R-017 review receipt require their own evidence.
+
 ## Install the wire schemas in a release
 
 On the Linux build host, set `ARCHIVE` to the operator-supplied v2.2 build ZIP and `RELEASE_ROOT` to the release being assembled. The packet index pins the source archive and names the fifteen files installed under `schemas/v1`. Run the staging command from the checkout.
