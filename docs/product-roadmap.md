@@ -22,6 +22,10 @@ python3 -B tools/replay_public_baseline.py > public-replay.json
 
 The second command builds the pinned revision in two fresh directories and compares all eight release artifacts. The recorded compiler and Cargo identities identify the original build environment. To compare a replay on that environment directly with the committed bytes, run `python3 -B tools/replay_public_baseline.py --check-build build/lineage/baseline.json`. The pinned historical checkout contains zero Rust test cases. New public regressions run against their own revisions.
 
+## Product workspace
+
+The [versioned workspace manifest](../build/product-workspace-v1.json) binds each Rust package to its in-tree location and declared local dependencies. Update it alongside Cargo when adding a product module. The normal build runs `python3 -B tools/check_public_bootstrap.py --workspace` and checks the resolved packages against that manifest. The standalone verifier may link only to wire, which has no dependencies. The original D0 declaration graph and its byte pins are checked with `--declarations` at the historical declaration revision.
+
 ## Work that opens after CORE
 
 | Workstream | Source and work inside SYNEQIS | First observable result |
