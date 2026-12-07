@@ -10,6 +10,7 @@ use syneqis_wire::{ApiB4CD883AE10B, ApiC3938B54D1E7, CliReply, Digest, DigestPro
 mod export;
 mod fixture;
 mod review;
+mod records;
 
 pub struct CliV1;
 
@@ -18,17 +19,7 @@ pub(crate) fn fault(code: FaultCode) -> Fault {
 }
 
 pub(crate) fn limits() -> Limits {
-    Limits {
-        bundle_bytes: 67_108_864,
-        object_bytes: 1_048_576,
-        members: 4096,
-        depth: 32,
-        string_bytes: 16_384,
-        path_bytes: 240,
-        array_items: 4096,
-        object_keys: 256,
-        component_bytes: 64,
-    }
+    Limits::hard()
 }
 
 pub(crate) fn flag_values<'a>(args: &'a [String], names: &[&str]) -> Outcome<BTreeMap<&'a str, &'a str>> {
@@ -190,6 +181,8 @@ pub(crate) fn read_input(path: &Path, cap: u64) -> Outcome<Vec<u8>> {
 impl ApiA35A356E7C04 for CliV1 {
     fn run(argv: &[String]) -> Outcome<CliReply> {
         let result = match argv.split_first().map(|(verb, args)| (verb.as_str(), args)) {
+            Some(("record-import", args)) => records::import(args),
+            Some(("record-inspect", args)) => records::inspect(args),
             Some(("fixture", args)) => Self::run_fixture(args),
             Some(("export", args)) => Self::run_export(args),
             Some(("review", args)) => Self::run_review(args),

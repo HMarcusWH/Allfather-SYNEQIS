@@ -9,6 +9,7 @@ dependencies = [
  "syneqis-export",
  "syneqis-recipient",
  "syneqis-source",
+ "syneqis-storage",
  "syneqis-wire",
 ]
 
@@ -21,9 +22,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "syneqis-kernel"
+version = "0.1.0"
+dependencies = [
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-recipient"
 version = "0.1.0"
 dependencies = [
+ "syneqis-storage",
  "syneqis-wire",
 ]
 
@@ -31,6 +40,15 @@ dependencies = [
 name = "syneqis-source"
 version = "0.1.0"
 dependencies = [
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-storage"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
  "syneqis-wire",
 ]
 

@@ -1,84 +1,9 @@
 use crate::{Api6E83CB2A0868, IntakeState, Intent, RecipientStore, RecipientTx, RecipientV1};
-use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use syneqis_storage::{prepare_database_path, SqlValue, SqliteSession};
 use syneqis_wire::*;
 
 const MIGRATION: &str = include_str!("../migrations/001_intake.sql");
-const SESSION_PROGRAM: &str = r#""""Frozen local D0 SQLite session. Input comes from the owning Rust adapter on its private pipe."""
-import hashlib
-import sqlite3
-import sys
-
-# MIGRATE accepts only the two release-owned scripts.
-MIGRATIONS = {
-    "d520bff570593b0f89aa3ea061826c02583653db61affdec4c0127743e0b879e",
-    "889281ca037ca707b4c8ed82959c6156cdc2282042a2ea487f07d2b5069ac20d",
-}
-
-
-def unpack(field):
-    tag, body = field[:1], field[1:]
-    if tag == "N" and not body:
-        return None
-    if tag == "I":
-        return int(body)
-    if tag in {"T","B"}:
-        raw = bytes.fromhex(body)
-        return raw.decode("utf-8") if tag == "T" else raw
-    raise ValueError("bad value")
-
-
-def pack(value):
-    if value is None:
-        return "N"
-    if type(value) is int:
-        return "I"+str(value)
-    if type(value) is str:
-        return "T"+value.encode("utf-8").hex()
-    if type(value) is bytes:
-        return "B"+value.hex()
-    raise ValueError("unsupported column type")
-
-
-def serve(path):
-    db = sqlite3.connect(path, isolation_level=None, timeout=10)
-    try:
-        db.execute("PRAGMA foreign_keys=ON")
-        db.execute("PRAGMA synchronous=FULL")
-        db.execute("PRAGMA trusted_schema=OFF")
-        for line in sys.stdin:
-            try:
-                op, *values = line.rstrip("\n").split("\t")
-                args = [unpack(v) for v in values]
-                if not args or type(args[0]) is not str:
-                    raise ValueError("missing SQL")
-                sql,*params = args
-                if op == "MIGRATE" and not params and not db.in_transaction and hashlib.sha256(sql.encode()).hexdigest() in MIGRATIONS:
-                    db.executescript(sql)
-                    rows = ()
-                elif op == "SQL":
-                    rows = db.execute(sql, params)
-                else:
-                    raise ValueError("invalid request")
-                for row in rows:
-                    print("ROW"+"".join("\t"+pack(v) for v in row))
-                print("END", flush=True)
-            except (OverflowError,ValueError,sqlite3.Error) as exc:
-                code = getattr(exc,"sqlite_errorcode",0) or 0
-                print("BUSY" if (code & 0xff) in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) else "ERR", flush=True)
-    finally:
-        db.close()
-
-
-if __name__ == "__main__":
-    serve(sys.argv[1])
-"#;
-
-const MAX_FRAME: usize = 2 * 67_108_864 + 4096;
 const SCHEMA: &str = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name";
 const FIND_INTENT: &str = "SELECT intent_id,key_json,envelope_digest,bundle_digest,expected_digest,policy_digest,trust_digest,verifier_release,observed_at,receipt_digest,state FROM intake_intents WHERE key_json=?";
 const FIND_ACK: &str = "SELECT ack_id,ack_json FROM acknowledgements WHERE intent_id=?";
@@ -87,14 +12,6 @@ const FIND_BOUND: &str = "SELECT intent_id,review_id,predecessor,review_json FRO
 const FIND_SUCCESSOR: &str = "SELECT intent_id,review_id,predecessor,review_json FROM review_records WHERE intent_id=? AND predecessor=?";
 const FIND_WITHDRAWAL: &str = "SELECT e.sequence,e.identity_json,e.basis_json,e.status FROM reliance_events e JOIN review_records r ON e.review_id=r.review_id WHERE r.intent_id=? AND r.review_id=?";
 const FIND_EVENT: &str = "SELECT event_kind,envelope_digest,receipt_digest FROM intake_events WHERE intent_id=? AND event_kind='CONFLICT' AND envelope_digest=? AND receipt_digest=?";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SqlValue {
-    Null,
-    Integer(i64),
-    Text(String),
-    Blob(Vec<u8>),
-}
 
 fn fault(code: FaultCode) -> Fault { Fault { code, locus: None } }
 fn storage() -> Fault { fault(FaultCode::Storage) }
@@ -133,164 +50,6 @@ fn unhex(bytes: &[u8]) -> Outcome<Vec<u8>> {
     }
     if bytes.len() % 2 != 0 { return Err(storage()); }
     bytes.chunks_exact(2).map(|p| Ok((nibble(p[0])? << 4) | nibble(p[1])?)).collect()
-}
-
-fn pack(param: &SqlValue, frame: &mut String) -> Outcome<()> {
-    let size = match param {
-        SqlValue::Null => 1,
-        SqlValue::Integer(_) => 22,
-        SqlValue::Text(s) => s.len().checked_mul(2).and_then(|n| n.checked_add(1)).ok_or_else(storage)?,
-        SqlValue::Blob(b) => b.len().checked_mul(2).and_then(|n| n.checked_add(1)).ok_or_else(storage)?,
-    };
-    if frame.len().checked_add(size).and_then(|n| n.checked_add(2)).is_none_or(|n| n > MAX_FRAME) {
-        return Err(storage());
-    }
-    frame.push('\t');
-    match param {
-        SqlValue::Null => frame.push('N'),
-        SqlValue::Integer(i) => { frame.push('I'); frame.push_str(&i.to_string()); }
-        SqlValue::Text(s) => { frame.push('T'); frame.push_str(&hex(s.as_bytes())); }
-        SqlValue::Blob(b) => { frame.push('B'); frame.push_str(&hex(b)); }
-    }
-    Ok(())
-}
-
-fn unpack(field: &[u8]) -> Outcome<SqlValue> {
-    let (tag, body) = field.split_first().ok_or_else(storage)?;
-    match *tag {
-        b'N' if body.is_empty() => Ok(SqlValue::Null),
-        b'I' => {
-            let digits = std::str::from_utf8(body).map_err(|_| storage())?;
-            let value = digits.parse::<i64>().map_err(|_| storage())?;
-            if value.to_string() != digits { return Err(storage()); }
-            Ok(SqlValue::Integer(value))
-        }
-        b'T' => Ok(SqlValue::Text(String::from_utf8(unhex(body)?).map_err(|_| storage())?)),
-        b'B' => Ok(SqlValue::Blob(unhex(body)?)),
-        _ => Err(storage()),
-    }
-}
-
-fn prepare_path(path: &Path) -> Outcome<PathBuf> {
-    let path = path.file_name().and_then(|_| path.to_str()).ok_or_else(|| fault(FaultCode::InvalidPath))?;
-    let path = Path::new(path);
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.file_type().is_file() => return Err(fault(FaultCode::InvalidPath)),
-        Ok(_) => (),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path) {
-                Ok(_) => (),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
-                Err(_) => return Err(fault(FaultCode::Io)),
-            }
-        }
-        Err(_) => return Err(fault(FaultCode::Io)),
-    }
-    let metadata = fs::symlink_metadata(path).map_err(|_| fault(FaultCode::Io))?;
-    if !metadata.file_type().is_file() { return Err(fault(FaultCode::InvalidPath)); }
-    path.canonicalize().map_err(|_| fault(FaultCode::Io))
-}
-
-/// One private pipe and one SQLite connection for the lifetime of a transaction.
-/// SQL supplied to this adapter is an application constant. Values travel separately.
-pub struct SqliteSession {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-}
-
-impl SqliteSession {
-    pub fn open(path: &Path) -> Outcome<Self> {
-        let canonical = prepare_path(path)?;
-        Self::spawn(canonical.as_os_str())
-    }
-
-    fn spawn(db_path: &OsStr) -> Outcome<Self> {
-        let mut child = Command::new("/usr/bin/python3")
-            .args(["-I", "-S", "-u", "-B", "-c", SESSION_PROGRAM])
-            .arg(db_path)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| fault(FaultCode::Io))?;
-        let Some(input) = child.stdin.take() else {
-            let _ = child.kill(); let _ = child.wait(); return Err(fault(FaultCode::Io));
-        };
-        let Some(output) = child.stdout.take() else {
-            let _ = child.kill(); let _ = child.wait(); return Err(fault(FaultCode::Io));
-        };
-        Ok(Self { child, input: Some(input), output: BufReader::new(output) })
-    }
-
-    pub fn execute(&mut self, sql: &str, params: &[SqlValue]) -> Outcome<Vec<Vec<SqlValue>>> {
-        self.request("SQL", sql, params)
-    }
-
-    pub fn migrate(&mut self, script: &str) -> Outcome<()> {
-        empty(self.request("MIGRATE", script, &[])?)
-    }
-
-    fn request(&mut self, command: &str, sql: &str, params: &[SqlValue]) -> Outcome<Vec<Vec<SqlValue>>> {
-        let mut frame = command.to_owned();
-        pack(&text(sql), &mut frame)?;
-        for param in params { pack(param, &mut frame)?; }
-        frame.push('\n');
-        let Some(stdin) = self.input.as_mut() else { return Err(storage()); };
-        if stdin.write_all(frame.as_bytes()).and_then(|_| stdin.flush()).is_err() {
-            self.stop();
-            return Err(storage());
-        }
-        self.reply()
-    }
-
-    fn reply(&mut self) -> Outcome<Vec<Vec<SqlValue>>> {
-        let mut budget = MAX_FRAME;
-        let mut line = Vec::new();
-        let mut rows = Vec::new();
-        loop {
-            line.clear();
-            let count = (&mut self.output).take(budget as u64)
-                .read_until(b'\n', &mut line).unwrap_or_default();
-            if count == 0 || !line.ends_with(b"\n") {
-                self.stop();
-                return Err(storage());
-            }
-            budget -= count;
-            let bytes = &line[..count - 1];
-            match bytes {
-                b"END" => return Ok(rows),
-                b"BUSY" => return Err(fault(FaultCode::Busy)),
-                b"ERR" => return Err(storage()),
-                _ => {
-                    let Some(payload) = bytes.strip_prefix(b"ROW\t") else {
-                        self.stop(); return Err(storage());
-                    };
-                    let parsed = payload.split(|b| *b == b'\t').map(unpack).collect::<Outcome<Vec<_>>>();
-                    match parsed {
-                        Ok(row) => rows.push(row),
-                        Err(err) => { self.stop(); return Err(err); }
-                    }
-                }
-            }
-        }
-    }
-
-    fn stop(&mut self) {
-        self.input.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for SqliteSession {
-    fn drop(&mut self) {
-        if self.input.take().is_some() {
-            // End of input lets the fixed worker close its connection and roll back.
-            let _ = self.child.wait();
-        }
-    }
 }
 
 fn empty(rows: Vec<Vec<SqlValue>>) -> Outcome<()> {
@@ -339,8 +98,8 @@ struct Store { path: PathBuf }
 
 impl Store {
     fn open(path: &Path) -> Outcome<Self> {
-        let path = prepare_path(path)?;
-        let mut expected = SqliteSession::spawn(OsStr::new(":memory:"))?;
+        let path = prepare_database_path(path)?;
+        let mut expected = SqliteSession::in_memory()?;
         expected.migrate(MIGRATION)?;
         let expected = expected.execute(SCHEMA, &[])?;
         let mut session = SqliteSession::open(&path)?;

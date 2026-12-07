@@ -14,6 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "e282b0fc3cebb0c30a1c1f8854a9f8af4c7c4dd0"
 FORMAT = "syneqis-public-build-lineage/v1"
+PRODUCT_FORMAT = "syneqis-product-build-lineage/v1"
 ARTIFACTS = ("syneqis-cli", "syneqis-verifier", "libsyneqis_cli.rlib",
              "libsyneqis_export.rlib", "libsyneqis_recipient.rlib", "libsyneqis_source.rlib",
              "libsyneqis_verifier.rlib", "libsyneqis_wire.rlib")
@@ -57,9 +58,20 @@ def check_toolchain(compiler, cargo, pins):
             "Cargo version differs from the public pin")
 
 
-def read_receipt(path, source, pins):
+def product_artifacts(revision):
+    manifest = json.loads(git(ROOT, "show", revision + ":build/product-workspace-v1.json"))
+    require(manifest.get("schema") == "syneqis-product-workspace/v1", "Unknown product workspace")
+    names = manifest.get("release_artifacts")
+    require(isinstance(names, list) and names and all(isinstance(name, str) and
+            re.fullmatch(r"[a-z][a-z0-9_-]*(?:\.rlib)?", name) for name in names),
+            "Invalid product release artifact names")
+    require(len(set(names)) == len(names), "Duplicate product release artifact")
+    return tuple(sorted(names))
+
+
+def read_receipt(path, source, pins, names=ARTIFACTS, schema=FORMAT):
     receipt = json.loads(path.read_bytes())
-    require(isinstance(receipt, dict) and receipt.get("schema") == FORMAT, "Unknown receipt format")
+    require(isinstance(receipt, dict) and receipt.get("schema") == schema, "Unknown receipt format")
     require(receipt.get("source") == source, "Receipt source differs from the selected Git revision")
     builds = receipt.get("builds")
     require(isinstance(builds, list) and len(builds) == 2, "Expected two build observations")
@@ -71,15 +83,15 @@ def read_receipt(path, source, pins):
         passed = build.get("cargo_test_passed")
         require(type(passed) is int and passed >= 0, "Invalid Cargo test count")
         artifacts = build.get("artifacts_sha256")
-        require(isinstance(artifacts, dict) and set(artifacts) == set(ARTIFACTS),
-                "Expected exactly eight named release artifacts")
+        require(isinstance(artifacts, dict) and set(artifacts) == set(names),
+                "Expected all named release artifacts")
         require(all(isinstance(d, str) and re.fullmatch("[0-9a-f]{64}", d) for d in artifacts.values()),
                 "Invalid release artifact SHA-256")
     require(builds[0] == builds[1], "Recorded builds differ")
     return builds
 
 
-def build_once(root, revision, pins):
+def build_once(root, revision, pins, names=ARTIFACTS, product=False):
     checkout = root / "checkout"
     checkout.mkdir(parents=True)
     git(checkout, "init", "-q")
@@ -111,7 +123,13 @@ def build_once(root, revision, pins):
     counts = re.findall(r"^test result: ok\. (\d+) passed;", output, re.MULTILINE)
     require(counts, "Cargo reported no test harness summaries")
     release = target_dir / target / "release"
-    artifacts = {name: hashlib.sha256((release / name).read_bytes()).hexdigest() for name in ARTIFACTS}
+    if product:
+        # A fresh target directory contains only this build's outputs. Exclude
+        # Cargo dependency files and its lock, and account for every distributable.
+        actual = {f.name for f in release.iterdir() if f.is_file() and
+                  f.name != ".cargo-lock" and f.suffix != ".d"}
+        require(actual == set(names), f"Release artifact inventory differs: {sorted(actual ^ set(names))}")
+    artifacts = {name: hashlib.sha256((release / name).read_bytes()).hexdigest() for name in names}
     require(not git(checkout, "status", "--porcelain"), "Build changed the checkout")
     return {"rustc": compiler, "cargo": cargo, "target": target, "profile": "release",
             "cargo_test_passed": sum(map(int, counts)), "artifacts_sha256": artifacts}
@@ -119,22 +137,28 @@ def build_once(root, revision, pins):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("revision", nargs="?", default=BASELINE, help="full SHA (default: pinned baseline)")
+    parser.add_argument("revision", nargs="?", help="full SHA (default: pinned D0 baseline)")
+    parser.add_argument("--product", action="store_true", help="replay the complete versioned product release")
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--check-source", type=Path, metavar="RECEIPT",
                         help="verify the source inventory and receipt structure without running Rust")
     checks.add_argument("--check-build", type=Path, metavar="RECEIPT",
                         help="also reproduce both builds and compare with the recorded distribution")
     args = parser.parse_args()
+    if args.product and args.revision is None:
+        parser.error("--product requires a full product revision")
+    args.revision = args.revision or BASELINE
     source = source_record(args.revision)
+    names = product_artifacts(args.revision) if args.product else ARTIFACTS
+    schema = PRODUCT_FORMAT if args.product else FORMAT
     pins = json.loads(git(ROOT, "show", args.revision + ":build/declaration-pins.json"))
     if args.check_source or args.check_build:
-        recorded = read_receipt(args.check_source or args.check_build, source, pins)
+        recorded = read_receipt(args.check_source or args.check_build, source, pins, names, schema)
     if args.check_source:
         print(f"Verified {len(source['files'])} tracked entries at {args.revision}")
         return
     with tempfile.TemporaryDirectory(prefix="syneqis-public-build-") as temp:
-        builds = [build_once(Path(temp) / run, args.revision, pins) for run in ("first", "second")]
+        builds = [build_once(Path(temp) / run, args.revision, pins, names, args.product) for run in ("first", "second")]
     if builds[0] != builds[1]:
         raise ValueError("Clean build observations differed:\n" + json.dumps(builds, indent=2))
     if args.check_build:
@@ -142,7 +166,7 @@ def main():
             raise ValueError("Fresh builds differ from the receipt:\n" + json.dumps(builds, indent=2))
         print(f"Reproduced both recorded release builds at {args.revision}")
         return
-    json.dump({"schema": FORMAT, "source": source, "builds": builds}, sys.stdout,
+    json.dump({"schema": schema, "source": source, "builds": builds}, sys.stdout,
               sort_keys=True, indent=2)
     print()
 

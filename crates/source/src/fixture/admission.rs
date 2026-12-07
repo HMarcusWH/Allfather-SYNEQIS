@@ -12,9 +12,12 @@ pub(crate) fn recorded_case(store: &dyn SourceStore, request: &Request) -> Outco
 
 pub(crate) fn decision(store: &dyn SourceStore, request: &Request, context: &FixtureContext) -> Outcome<Decision> {
     let Some(grant) = &context.grant else { return refused("EXECUTION_GRANT_NOT_FOUND") };
-    if !same_scope(&request.scope, &grant.scope) || !same_scope(&context.scope, &grant.scope)
-        || store.inspect(&grant.identity)?.is_none() {
+    if !same_scope(&request.scope, &grant.scope) || !same_scope(&context.scope, &grant.scope) {
         return refused("EXECUTION_GRANT_NOT_FOUND");
+    }
+    let Some(stored) = store.inspect(&grant.identity)? else { return refused("EXECUTION_GRANT_NOT_FOUND"); };
+    if super::grants::persisted_revocation(&stored) {
+        return refused(super::grants::REVOKED_REASON);
     }
     let Some(owner) = &context.independent_decision else { return refused("EXECUTION_OWNER_DECISION_INELIGIBLE") };
     if !matches!(ProducerV1::check_owner_decision(owner, grant)?, Decision::Allow) {

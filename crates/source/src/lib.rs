@@ -20,7 +20,7 @@ pub use simulator_store::FixtureStore;
 
 pub struct ProducerV1;
 
-pub enum SqlValue { Null, Integer(i64), Text(String), Blob(Vec<u8>) }
+pub use syneqis_storage::SqlValue;
 pub trait SqlSession {
     fn migrate(&self, script: &str) -> Outcome<()>;
     fn statement(&self, sql: &str, bound: &[SqlValue]) -> Outcome<Vec<Vec<SqlValue>>>;

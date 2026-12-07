@@ -26,6 +26,20 @@ The second command builds the pinned revision in two fresh directories and compa
 
 The [versioned workspace manifest](../build/product-workspace-v1.json) binds each Rust package to its in-tree location and declared local dependencies. Update it alongside Cargo when adding a product module. The normal build runs `python3 -B tools/check_public_bootstrap.py --workspace` and checks the resolved packages against that manifest. The standalone verifier may link only to wire, which has no dependencies. The original D0 declaration graph and its byte pins are checked with `--declarations` at the historical declaration revision.
 
+To reproduce a product revision, run the same lineage tool with the product profile. It compares every top-level release binary and library from two fresh offline builds against the product manifest, and records the full source inventory and the number of passing Cargo tests.
+
+```sh
+REV=$(git rev-parse HEAD)
+python3 -B tools/replay_public_baseline.py --product "$REV" > /tmp/syneqis-product-replay.json
+python3 -B tools/replay_public_baseline.py --product "$REV" --check-source /tmp/syneqis-product-replay.json
+```
+
+### Native identity and storage
+
+The [identity kernel](../modules/kernel/) preserves the six-field wire reference, optional workspace and native version spelling. It distinguishes B01 TypeScript and B02 PHP digest operations and gives new product callers typed IDs. The public [Loopia source revision](https://github.com/HMarcusWH/allfather-loopia-p01/tree/f0a622f5ae12d52438a654ef82eed34f84c47e77) supplies the lowercase UUIDv4 convention. Existing references are decoded with the original wire contract.
+
+The [storage module](../modules/storage/) owns the local SQLite session used by both producer and recipient. Their original databases retain their respective schemas. A dedicated record store adds ordered batch import and readback of native revisions. The producer fixture observes a persisted pre-claim revocation before creating any effect. The product still needs mapping and migration of donor tables, authenticated identity and the decision lifecycle.
+
 ## Work that opens after CORE
 
 | Workstream | Source and work inside SYNEQIS | First observable result |

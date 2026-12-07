@@ -13,6 +13,11 @@ pub(crate) const HARD: Limits = Limits {
     component_bytes: 64,
 };
 
+impl Limits {
+    /// Maximum resource limits supported by the v1 decoder and checked documents.
+    pub const fn hard() -> Self { HARD }
+}
+
 fn fields(limits: &Limits) -> [u64; 9] {
     [
         limits.bundle_bytes,

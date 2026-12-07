@@ -158,7 +158,13 @@ fn current(store: &dyn SourceStore, seed: &Seed) -> Outcome<Option<&'static str>
         || string(field(&facts, "principal")?)? != seed.request.principal.as_str()
         || string(field(&facts, "bound_digest")?)? != digest
         || digest != hex(&seed.bound_request_digest)
-        || string(field(&facts, "grant_state")?)? != "ADMITTED"
+    {
+        return Ok(Some(BINDING));
+    }
+    if super::grants::persisted_revocation(&row) {
+        return Ok(Some(super::grants::REVOKED_REASON));
+    }
+    if string(field(&facts, "grant_state")?)? != "ADMITTED"
         || seed.at.as_str() < string(field(&facts, "valid_from")?)?
         || seed.at.as_str() >= string(field(&facts, "valid_until")?)?
     {
