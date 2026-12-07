@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use syneqis_wire::{
@@ -425,39 +426,45 @@ impl Api29768AFF84A6 for VerifierV1 {
     }
 }
 
-fn read_document(path: &str) -> VerifyResult<Vec<u8>> {
-    let io_failure = |_| Problem { fault: fault(FaultCode::Io), exit: 30, code: "LOCAL_IO", stage: "IO" };
+fn io_failure(_: std::io::Error) -> Problem {
+    Problem { fault: fault(FaultCode::Io), exit: 30, code: "LOCAL_IO", stage: "IO" }
+}
+
+fn read_limited(input: File) -> VerifyResult<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path).map_err(io_failure)?.take(HARD.object_bytes + 1).read_to_end(&mut bytes).map_err(io_failure)?;
+    input.take(HARD.object_bytes + 1).read_to_end(&mut bytes).map_err(io_failure)?;
     if bytes.len() as u64 > HARD.object_bytes {
         return Err(parse_failure(fault(FaultCode::Limit)));
     }
     Ok(bytes)
 }
 
+fn read_document(path: &str) -> VerifyResult<Vec<u8>> {
+    read_limited(File::open(path).map_err(io_failure)?)
+}
+
 fn read_record<T: FromCheckedWire>(path: &str) -> VerifyResult<T> {
     T::try_from_wire(&read_document(path)?, &HARD).map_err(parse_failure)
 }
 
-fn arguments(argv: &[String]) -> VerifyResult<BTreeMap<&str, &str>> {
+fn arguments<'a>(argv: &'a [String], required: &[&str], optional: &[&str]) -> VerifyResult<BTreeMap<&'a str, &'a str>> {
     let bad_arguments = || Problem { fault: fault(FaultCode::BadArguments), exit: 64, code: "USAGE", stage: "ARGS" };
     let mut pairs = argv.chunks_exact(2);
     let mut options = BTreeMap::new();
-    let needed = ["--bundle", "--expected", "--policy", "--disclosure", "--as-of"];
     for pair in pairs.by_ref() {
         let key = pair[0].as_str();
-        if (!needed.contains(&key) && key != "--trust") || options.insert(key, pair[1].as_str()).is_some() {
+        if (!required.contains(&key) && !optional.contains(&key)) || options.insert(key, pair[1].as_str()).is_some() {
             return Err(bad_arguments());
         }
     }
-    if !pairs.remainder().is_empty() || needed.iter().any(|key| !options.contains_key(key)) {
+    if !pairs.remainder().is_empty() || required.iter().any(|key| !options.contains_key(key)) {
         return Err(bad_arguments());
     }
     Ok(options)
 }
 
 fn process(argv: &[String]) -> VerifyResult<Inspection> {
-    let args = arguments(argv)?;
+    let args = arguments(argv, &["--bundle", "--expected", "--policy", "--disclosure", "--as-of"], &["--trust"])?;
     let policy_input = WireV1::parse_strict(&read_document(args["--policy"])?, &HARD).map_err(parse_failure)?;
     demand(hex(&wire_digest(&policy_input).map_err(parse_failure)?.sha256) == POLICY_PIN, "PROFILE", "POLICY")?;
     let policy = read_policy(&policy_input).map_err(|_| invalid("PROFILE", "POLICY"))?;
@@ -472,16 +479,49 @@ fn process(argv: &[String]) -> VerifyResult<Inspection> {
     inspect(&package, &expected, &policy, &at, &verifier, &prepared, TrustInput::File(args.get("--trust").copied()))
 }
 
+/// Report byte-level observations from a single immutable capture. This route has
+/// no expected set or trust policy and never constructs a verification receipt.
+fn inspect_record(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
+    let args = arguments(argv, &["--bundle", "--identity"], &[])?;
+    // A selector is an ordinary file. Inspect its opened descriptor without
+    // waiting for a writer if the supplied path names a FIFO.
+    const O_NONBLOCK: i32 = 0o4000;
+    let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK)
+        .open(args["--identity"]).map_err(io_failure)?;
+    demand(file.metadata().map_err(io_failure)?.is_file(), "CONTRACT", "PARSE")?;
+    let requested = NativeRef::try_from_wire(&read_limited(file)?, &HARD).map_err(parse_failure)?;
+    let package = VerifierV1::open_bounded_bundle(Path::new(args["--bundle"]), &HARD)
+        .map_err(package_failure)?;
+    VerifierV1::check_disclosed_bytes(&package).map_err(package_failure)?;
+
+    let member = package.members().iter().find(|member| member.identity().same_identity(&requested))
+        .ok_or_else(|| invalid("RECORD_ABSENT", "LOOKUP"))?;
+    let envelope = decoded(member.envelope()).map_err(package_failure)?;
+    let payload = field(&envelope, "payload").map_err(package_failure)?;
+    let observation = obj([
+        ("source_ref", decoded(member.identity()).map_err(package_failure)?),
+        ("member_digest", digest_value(&WireV1::digest_bytes(member.raw()))),
+        ("disclosed_digest", digest_value(&wire_digest(payload).map_err(package_failure)?)),
+    ]);
+    Ok((0, WireV1::canonical_wire(&observation, &HARD).map_err(package_failure)?))
+}
+
 impl Api73E38FA00F15 for VerifierV1 {
     fn run_verify(argv: &[String]) -> Outcome<CliReply> {
-        let reply = match process(argv) {
-            Ok(inspection) => {
-                let mut bytes = inspection.receipt.canonical_wire_bytes().to_vec();
+        let result = match argv.split_first() {
+            Some((command, args)) if command == "inspect-record" => inspect_record(args),
+            _ => process(argv).map(|inspection| {
+                let exit = if inspection.incomplete { 10 } else { 0 };
+                (exit, inspection.receipt.canonical_wire_bytes().to_vec())
+            }),
+        };
+        let reply = match result {
+            Ok((exit_code, mut bytes)) => {
                 if bytes.len() >= HARD.object_bytes as usize {
                     return Err(fault(FaultCode::Limit));
                 }
                 bytes.push(b'\n');
-                CliReply { exit_code: if inspection.incomplete { 10 } else { 0 }, stdout_json: Some(bytes), diagnostic_code: None }
+                CliReply { exit_code, stdout_json: Some(bytes), diagnostic_code: None }
             }
             Err(problem) => {
                 let json = format!("{{\"code\":\"{}\",\"stage\":\"{}\"}}\n", problem.code, problem.stage);
