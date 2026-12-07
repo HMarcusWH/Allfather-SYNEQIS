@@ -9,6 +9,8 @@ The [implementation order](build-order.md) lists all 52 packages, their prerequi
 1. **BASE — reproduce the public starting point.** Record the public Git revision and tree, the files used to build it, the locked toolchain and the resulting release artifacts. Verify that another checkout of that revision derives the same inventory and reproduces the recorded artifacts under the same build conditions. This covers the six-crate public workspace. Keep the D0 declaration pins and historical packet release manifest bound to their original revisions.
 2. **CORE — establish the record boundary the rest of the product will share.** Start in `crates/wire`, whose value, digest, identity, reference and record implementations already serve both the CLI and verifier. Exercise their public entry points with synthetic examples for accepted records, malformed bytes, wrong digest profiles and broken references. A producer and a separate verifier should agree on the identity and interpretation of the same bytes. Dependents use these types and checks directly.
 
+The first [public wire contract tests](../crates/wire/tests/public_wire_contracts.rs) cover canonical bytes, reference identity, digest profiles and envelope binding. Run them with `cargo +1.85.1 test --frozen --offline -p syneqis-wire --test public_wire_contracts`. The next CORE check follows a record from the producer through export to the separately launched verifier and compares the reported identity and digest.
+
 ### Replay the public baseline
 
 The [baseline receipt](../build/lineage/baseline.json) binds the integrated public D0 source at `e282b0fc3cebb0c30a1c1f8854a9f8af4c7c4dd0`. From a full `develop` checkout, check the inventory or reproduce the build on Linux x86-64.
