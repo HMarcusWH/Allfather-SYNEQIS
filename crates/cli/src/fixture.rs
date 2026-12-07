@@ -390,6 +390,8 @@ mod store_admission_tests {
             .iter().map(|sql| db.execute(sql, &[]).ok().expect("inspect database metadata")).collect()
     }
 
+    mod restart;
+
     #[test]
     fn foreign_unversioned_database_is_untouched() {
         let file = Database::new("foreign-schema");

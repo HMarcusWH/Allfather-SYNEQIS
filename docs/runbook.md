@@ -51,6 +51,10 @@ python3 -B "$PACKET/handoff.py" candidate --repo "$PRODUCT" --base "$BASE" --rev
 
 T01 records one claim, one reservation, one callback and one accepted outcome. T04 records zero of each, with an explicit wrong-workspace refusal. Their scoped exports disclose one request apiece. Their expected sets fall outside the pinned R-017 verifier profile, which returns a binding diagnostic. The independent reviewer retains the source observations, exported bytes, verifier receipts or diagnostics and recipient readbacks with the build identity. Full qualification requires the remaining scenario matrix, independent clean-host egress observation and separate native review.
 
+### Recover an interrupted synthetic reservation
+
+Run `cargo test --frozen --offline -p syneqis-cli --bin syneqis-cli interrupted_reservation_reopens` to exercise the public producer API against SQLite. The test closes the original owner after callback entry and before a durable observation, reopens the store and calls `run_fixture_attempt` followed by `record_outcome`. Independent SQLite readback shows one reservation and one immutable `UNKNOWN` outcome linked to it. A second recovery returns the same bytes. The unattended fixture command exits 20 with `INVALID_TRANSITION` and leaves the stored rows intact. The durable prefix alone cannot establish whether the first producer has stopped.
+
 ## Development and independent review
 
 Keep each candidate commit, executable digest and raw observation in the private development handoff. The frozen candidate observer verifies internal behavior on the identified local Linux profile. Reproduce the release from its recorded Git tree and locked inputs, then transfer a private review package to SYNEQIS for independent verification. Partner acceptance is recorded only from the actual partner disposition. Keep fixture databases, unpublished observations, private mirrors and reviewer inputs outside Git.
