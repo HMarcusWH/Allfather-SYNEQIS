@@ -10,3 +10,4 @@ syneqis-export = { path = "../export" }
 syneqis-recipient = { path = "../recipient" }
 syneqis-source = { path = "../source" }
 syneqis-wire = { path = "../wire" }
+syneqis-storage = { path = "../../modules/storage" }

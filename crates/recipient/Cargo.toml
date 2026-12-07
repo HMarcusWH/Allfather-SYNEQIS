@@ -7,3 +7,4 @@ publish = false
 
 [dependencies]
 syneqis-wire = { path = "../wire" }
+syneqis-storage = { path = "../../modules/storage" }

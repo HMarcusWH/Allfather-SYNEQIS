@@ -8,6 +8,7 @@
         "syneqis-export",
         "syneqis-recipient",
         "syneqis-source",
+        "syneqis-storage",
         "syneqis-wire"
       ]
     },
@@ -18,15 +19,30 @@
         "syneqis-wire"
       ]
     },
+    "syneqis-kernel": {
+      "path": "modules/kernel",
+      "requires": [
+        "syneqis-wire"
+      ]
+    },
     "syneqis-recipient": {
       "path": "crates/recipient",
       "requires": [
+        "syneqis-storage",
         "syneqis-wire"
       ]
     },
     "syneqis-source": {
       "path": "crates/source",
       "requires": [
+        "syneqis-storage",
+        "syneqis-wire"
+      ]
+    },
+    "syneqis-storage": {
+      "path": "modules/storage",
+      "requires": [
+        "syneqis-kernel",
         "syneqis-wire"
       ]
     },
@@ -40,5 +56,17 @@
       "path": "crates/wire",
       "requires": []
     }
-  }
+  },
+  "release_artifacts": [
+    "libsyneqis_cli.rlib",
+    "libsyneqis_export.rlib",
+    "libsyneqis_kernel.rlib",
+    "libsyneqis_recipient.rlib",
+    "libsyneqis_source.rlib",
+    "libsyneqis_storage.rlib",
+    "libsyneqis_verifier.rlib",
+    "libsyneqis_wire.rlib",
+    "syneqis-cli",
+    "syneqis-verifier"
+  ]
 }

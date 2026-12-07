@@ -67,6 +67,8 @@ jobs:
         run: |
           python3 -B tests/test_public_record_trace.py
           python3 -B tests/test_public_export_scope.py
+          python3 -B tests/test_native_record_store.py
+          python3 -B tests/test_public_revoked_fixture.py
       - name: Reproduce the public baseline when its receipt or replay tools change
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -80,5 +82,18 @@ jobs:
           fi
           python3 -B tools/replay_public_baseline.py > "$RUNNER_TEMP/public-baseline.json"
           python3 -B tools/replay_public_baseline.py --check-source "$RUNNER_TEMP/public-baseline.json"
+      - name: Reproduce the complete product distribution when its manifest changes
+        env:
+          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null &&
+            git diff --quiet "$PREVIOUS" HEAD -- build/product-workspace-v1.json tools/replay_public_baseline.py
+          then
+            exit 0
+          fi
+          revision=$(git rev-parse HEAD)
+          receipt="$RUNNER_TEMP/product-build-receipt.json"
+          python3 -B tools/replay_public_baseline.py --product "$revision" > "$receipt"
+          python3 -B tools/replay_public_baseline.py --product "$revision" --check-source "$receipt"
       - name: Claim ceiling
         run: echo 'Public build/test observations only; no owner authorization or product qualification.'

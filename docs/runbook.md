@@ -27,6 +27,17 @@ A matching record returns exit 0. An absent identity or invalid package returns 
 python3 -B tests/test_public_record_trace.py
 ```
 
+## Store and inspect an immutable native revision
+
+On the local Linux host, set `DB` to a dedicated product record store, `IDENTITY` to a JSON file containing the six-field NativeRef and `PAYLOAD` to the file to preserve. The CLI accepts bounded binary payloads. Record import retains the exact input bytes, including the original spelling of the reference. Repeating both files returns the existing revision. Different bytes under an existing identity cause a conflict. A new native version gets its own position in import order.
+
+```sh
+"$CLI" record-import --db "$DB" --identity "$IDENTITY" --payload "$PAYLOAD"
+"$CLI" record-inspect --db "$DB" --identity "$IDENTITY"
+```
+
+Inspection opens the store read-only and returns its position, six-field identity, byte count and the raw SHA-256 of each retained file. A differently formatted selector resolves the same identity. The Rust `RecordStore::import` API imports a batch in one transaction. The [process tests](../tests/test_native_record_store.py) exercise retries, a conflict, a backup restored to another file and a synthetic producer envelope.
+
 ## Check a disclosed bundle against a retained manifest digest
 
 The standalone verifier accepts the canonical manifest SHA-256 and the disclosure policy that the recipient obtained separately. Use the lowercase `bundle_digest.hex` from the retained export receipt or another independently recorded manifest digest. The profile reads one bounded capture and checks its binding to that digest, the policy, audience, member bytes, record identities and disclosed payloads. It accepts transform version 1 and requires the exporter’s exact `POLICY_FIELD` marker for payload fields outside the allow-list.
@@ -75,6 +86,16 @@ T01 records one claim, one reservation, one callback and one accepted outcome. T
 ### Recover an interrupted synthetic reservation
 
 Run `cargo test --frozen --offline -p syneqis-cli --bin syneqis-cli interrupted_reservation_reopens` to exercise the public producer API against SQLite. The test closes the original owner after callback entry and before a durable observation, reopens the store and calls `run_fixture_attempt` followed by `record_outcome`. Independent SQLite readback shows one reservation and one immutable `UNKNOWN` outcome linked to it. A second recovery returns the same bytes. The unattended fixture command exits 20 with `INVALID_TRANSITION` and leaves the stored rows intact. The durable prefix alone cannot establish whether the first producer has stopped.
+
+### Observe revocation before a fixture claim
+
+Run the following check after building the CLI. An independent SQLite connection supplies a synthetic revocation on the matching fixture grant. The ordinary scoped request then records `EXECUTION_GRANT_REVOKED` at `SCOPE_CHECK`, with zero dispatch claims, reservations, callbacks or accepted outcomes. A second process returns the same snapshot. If the grant was revoked after a recorded acceptance, replay returns the original observation and performs no further callback.
+
+```sh
+python3 -B tests/test_public_revoked_fixture.py
+```
+
+This exercises the pre-claim boundary of T07 using the existing T01 request. The snapshot retains that request’s case ID. The test supplies a persisted lifecycle state and models no authenticated revocation service.
 
 ## Development and independent review
 

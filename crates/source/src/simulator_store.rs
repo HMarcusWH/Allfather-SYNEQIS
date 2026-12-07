@@ -162,7 +162,14 @@ impl SourceStore for FixtureStore {
         values.extend(expected);
         self.sql.statement("INSERT INTO fixture_grants VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", &values)?;
         let existing = self.grant_row(&seed.scope, &seed.grant_id)?.ok_or_else(|| fault(FaultCode::Storage))?;
-        if !existing.iter().zip(&values[4..]).all(|(stored, wanted)| equal_sql(stored, wanted)) || existing.len() != 6 {
+        // Fixture setup owns the original binding. A later revocation belongs
+        // to the persisted lifecycle and must be observed when admitting work.
+        let [principal, SqlValue::Text(state), rest @ ..] = existing.as_slice() else {
+            return Err(fault(FaultCode::Storage));
+        };
+        if !matches!(state.as_str(), "ADMITTED" | "REVOKED") || !equal_sql(principal, &values[4])
+            || rest.len() != 4 || !rest.iter().zip(&values[6..]).all(|(stored, wanted)| equal_sql(stored, wanted))
+        {
             return Err(fault(FaultCode::Conflict));
         }
         self.seed = Some(seed);

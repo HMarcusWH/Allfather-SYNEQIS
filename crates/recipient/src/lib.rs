@@ -13,7 +13,7 @@ mod receipt_binding;
 mod review;
 mod store;
 
-pub use store::{SqliteSession, SqlValue};
+pub use syneqis_storage::{SqliteSession, SqlValue};
 
 pub struct RecipientV1;
 

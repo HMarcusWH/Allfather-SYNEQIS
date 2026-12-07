@@ -1,6 +1,13 @@
 use crate::error::fault;
 use crate::*;
 
+pub(crate) const REVOKED_REASON: &str = "EXECUTION_GRANT_REVOKED";
+
+pub(crate) fn persisted_revocation(row: &NativeRow) -> bool {
+    matches!(&row.fields, NativeValue::Object(fields)
+        if matches!(fields.get("grant_state"), Some(Some(NativeValue::Text(state))) if state == "REVOKED"))
+}
+
 impl Api6B91AE134F61 for ProducerV1 {
     fn grant_status(grant: &Grant, history: &[GrantEvent], at: &Timestamp) -> Outcome<GrantStatus> {
         if grant.valid_from.as_str() >= grant.valid_until.as_str() { return Err(fault(FaultCode::Shape)); }

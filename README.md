@@ -2,7 +2,7 @@
 
 SYNEQIS is being built here as a standalone product. Its planned scope includes the Allfather decision engine, business intelligence workflows, evidence exchange and mathematical verification. Product development uses the protected `develop` branch. [Development tree](https://github.com/HMarcusWH/Allfather-SYNEQIS/tree/develop) · [Product roadmap](docs/product-roadmap.md)
 
-The public Rust workspace already contains six crates for wire types, synthetic input, scoped export, offline verification, recipient intake and the CLI. The CLI can produce a synthetic case, export its evidence and record local intake and review. The verifier runs as a separate executable. The remaining decision-engine and BI work is mapped in the roadmap. [Workspace](Cargo.toml) · [Local handoff runbook](docs/runbook.md)
+The public Rust workspace includes the six original D0 crates, a typed identity kernel and shared SQLite storage. The local record store preserves exact reference and payload bytes across import, retry and readback. The CLI can produce a synthetic case, export its evidence and record local intake and review. The verifier runs as a separate executable. The remaining decision-engine and BI work is mapped in the roadmap. [Workspace](Cargo.toml) · [Local handoff runbook](docs/runbook.md)
 
 ## Build and test
 

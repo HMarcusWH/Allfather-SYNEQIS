@@ -9,9 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use syneqis_cli::Api4B5C3ADE17C6;
-use syneqis_recipient::{SqlValue, SqliteSession};
+use syneqis_storage::{SqlValue, SqliteSession};
 use syneqis_source::{Api5D2A88FA6F59, FixtureStore, LocalCallback, ProducerV1, SourceStep, SourceStimulus,
-    SqlSession, SqlValue as SourceSqlValue};
+    SqlSession};
 use syneqis_wire::{Api43BE90E95A9E, B02Php, CaseSpec, CliReply, Digest, DigestProfile,
     FaultCode, FromCheckedWire, Id, NativeRef, Outcome, ScopedNativeId, ValidatedText, Value, WireRead, WireV1};
 
@@ -188,19 +188,8 @@ impl SqlSession for SourceSession {
         self.0.borrow_mut().migrate(script)
     }
 
-    fn statement(&self, sql: &str, params: &[SourceSqlValue]) -> Outcome<Vec<Vec<SourceSqlValue>>> {
-        let params = params.iter().map(|value| match value {
-            SourceSqlValue::Null => SqlValue::Null,
-            SourceSqlValue::Integer(value) => SqlValue::Integer(*value),
-            SourceSqlValue::Text(value) => SqlValue::Text(value.clone()),
-            SourceSqlValue::Blob(value) => SqlValue::Blob(value.clone()),
-        }).collect::<Vec<_>>();
-        Ok(self.0.borrow_mut().execute(sql, &params)?.into_iter().map(|row| row.into_iter().map(|value| match value {
-            SqlValue::Null => SourceSqlValue::Null,
-            SqlValue::Integer(value) => SourceSqlValue::Integer(value),
-            SqlValue::Text(value) => SourceSqlValue::Text(value),
-            SqlValue::Blob(value) => SourceSqlValue::Blob(value),
-        }).collect()).collect())
+    fn statement(&self, sql: &str, params: &[SqlValue]) -> Outcome<Vec<Vec<SqlValue>>> {
+        self.0.borrow_mut().execute(sql, params)
     }
 }
 
@@ -433,7 +422,7 @@ mod store_admission_tests {
         impl SqlSession for InterruptedSession {
             fn migrate(&self, script: &str) -> Outcome<()> { self.0.migrate(script) }
 
-            fn statement(&self, sql: &str, params: &[SourceSqlValue]) -> Outcome<Vec<Vec<SourceSqlValue>>> {
+            fn statement(&self, sql: &str, params: &[SqlValue]) -> Outcome<Vec<Vec<SqlValue>>> {
                 if sql.starts_with("CREATE TABLE IF NOT EXISTS fixture_rows ") {
                     return Err(fault(FaultCode::Storage));
                 }
