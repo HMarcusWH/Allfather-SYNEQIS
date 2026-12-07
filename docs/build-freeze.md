@@ -1,6 +1,6 @@
 # Public build freeze — preparation, not admission
 
-Repository: `HMarcusWH/Allfather-SYNEQIS` (public). Integration branch: `main`. Git SHA-1 object identity; SHA-256 for release and input byte pins. The private master archive retains original v2.2/v2.3/v2.4 engineering materials and reviewer evidence. No private Drive link or credential is needed by public CI.
+Historical D0 repository: `HMarcusWH/Allfather-SYNEQIS` (public). The original packet integration ref was `main`. Native product development uses protected `develop` and the [versioned workspace manifest](../build/product-workspace-v1.json). Replay this freeze against its recorded revisions. Git SHA-1 object identity; SHA-256 for release and input byte pins. The private master archive retains original v2.2/v2.3/v2.4 engineering materials and reviewer evidence. No private Drive link or credential is needed by public CI.
 
 ## Public baseline
 
