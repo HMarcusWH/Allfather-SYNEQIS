@@ -19,6 +19,36 @@ def git(*args):
 def load(path):
     return json.loads((ROOT / path).read_text(encoding="utf-8"))
 
+def check_graph(metadata, members, root):
+    packages = metadata["packages"]
+    require(set(metadata["workspace_members"]) == {p["id"] for p in packages}, "non-member dependency")
+    require(len(packages) == len(members) and {p["name"] for p in packages} == set(members),
+            "unexpected workspace packages")
+    require(members["syneqis-wire"]["requires"] == [] and
+            members["syneqis-verifier"]["requires"] == ["syneqis-wire"],
+            "independent verifier may depend only on wire")
+    locations = {}
+    for name, member in members.items():
+        path = PurePosixPath(member["path"])
+        require(path.parts and not path.is_absolute() and ".." not in path.parts
+                and path.as_posix() == member["path"], "invalid member path: " + name)
+        locations[name] = root / path
+        require(locations[name].resolve() == locations[name], "symlink in member path: " + name)
+    require(len(set(locations.values())) == len(members), "duplicate member path")
+    for package in packages:
+        name = package["name"]
+        require(package["source"] is None and
+                Path(package["manifest_path"]) == locations[name] / "Cargo.toml",
+                "unexpected package source or path: " + name)
+        actual = []
+        for dep in package["dependencies"]:
+            target = dep["name"]
+            require(target in locations and dep["source"] is None and dep.get("path") is not None and
+                    Path(dep["path"]) == locations[target], "external or unexpected dependency: " + target)
+            actual.append(target)
+        require(sorted(actual) == sorted(members[name]["requires"]), "dependency graph changed: " + name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--declarations", action="store_true", help="require exact v2.2 declaration bytes")
@@ -66,17 +96,22 @@ def main():
         compiler = subprocess.check_output(["rustc", "+1.85.1", "-Vv"], cwd=ROOT, text=True)
         require("release: 1.85.1\n" in compiler and "commit-hash: " + pins["rustc_commit"] + "\n" in compiler and "host: " + pins["target"] + "\n" in compiler, "unexpected compiler identity")
         metadata = json.loads(subprocess.check_output(["cargo", "+1.85.1", "metadata", "--format-version", "1", "--frozen"], cwd=ROOT))
-        expected = {"syneqis-" + k: {"syneqis-" + d for d in v} for k, v in pins["dependency_graph"].items()}
-        require(len(metadata["packages"]) == 6 and len(metadata["workspace_members"]) == 6, "workspace package count changed")
-        require(set(p["id"] for p in metadata["packages"]) == set(metadata["workspace_members"]), "non-member dependency")
-        actual = {}
-        for p in metadata["packages"]:
-            require(p["source"] is None and p["name"] not in actual, "external or duplicate package")
-            require(all(d["source"] is None and d.get("path") is not None for d in p["dependencies"]), "external package declaration")
-            actual[p["name"]] = {d["name"] for d in p["dependencies"]}
-        require(actual == expected, "Cargo dependency graph changed")
+        if args.declarations:
+            members = {
+                "syneqis-" + name: {"path": "crates/" + name, "requires": ["syneqis-" + d for d in deps]}
+                for name, deps in pins["dependency_graph"].items()
+            }
+            profile = "D0 declaration"
+        else:
+            product = load("build/product-workspace-v1.json")
+            require(product["schema"] == "syneqis-product-workspace/v1", "unknown product workspace manifest")
+            git("merge-base", "--is-ancestor", product["base_commit"], "HEAD")
+            members = product["members"]
+            profile = "product v1"
+        check_graph(metadata, members, ROOT)
+        edge_count = sum(len(member["requires"]) for member in members.values())
         print(compiler.rstrip())
-        print("Exact six-member, nine-edge path-only Cargo graph: PASS")
+        print(f"{profile}: {len(members)} members, {edge_count} local dependency edges verified")
     print("PUBLIC_CONTROL_PASS; " + ("15 pinned declaration files verified" if args.declarations else "no original-byte claim") + "; product qualification OPEN")
 
 if __name__ == "__main__":
