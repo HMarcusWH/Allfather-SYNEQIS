@@ -27,6 +27,17 @@ A matching record returns exit 0. An absent identity or invalid package returns 
 python3 -B tests/test_public_record_trace.py
 ```
 
+## Install the wire schemas in a release
+
+On the Linux build host, set `ARCHIVE` to the operator-supplied v2.2 build ZIP and `RELEASE_ROOT` to the release being assembled. The packet index pins the source archive and names the fifteen files installed under `schemas/v1`. Run the staging command from the checkout.
+
+```sh
+mkdir -p "$RELEASE_ROOT/schemas"
+python3 -B tools/stage_wire_schemas.py --archive "$ARCHIVE" --output "$RELEASE_ROOT/schemas/v1"
+```
+
+The command checks the fourteen contract schemas and their shared definitions, resolves their references locally, and publishes the complete directory in one operation. Its JSON output records the archive SHA-256, each installed file’s SHA-256 and the number of resolved references. Keep this output with the build evidence. An existing destination causes the command to fail. Installed consumers can read the schemas offline without the source archive. The release owner controls distribution of the staged files.
+
 ## Exercise the R-017 handoff
 
 Set `PACKET` to the extracted engineering kit. Set `INPUT` to a new directory name for the independent fixture inputs. Set `BUNDLE` to a new directory name on the adopted publication filesystem, `INBOX` to a fresh recipient database on the adopted storage filesystem, and `RECEIPT` to a new local file in a trusted working directory. The fixture input helper obtains the expected set, clock and trust bindings from the pinned engineering releases. It checks the source and package digests before preparing the inputs.
