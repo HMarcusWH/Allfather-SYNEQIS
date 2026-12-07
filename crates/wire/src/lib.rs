@@ -8,6 +8,20 @@ mod native_digest;
 mod version;
 mod wire_digest;
 
+mod control_binding;
+mod envelope;
+mod expected;
+mod ids;
+mod manifest;
+mod references;
+mod review_record;
+mod scope;
+mod snapshot;
+mod timestamps;
+mod trust;
+mod validation;
+mod verification_receipt;
+
 /// The strict SYNEQIS wire serialization receiver.
 pub struct WireV1;
 /// The 64-bit PHP native serialization receiver.
