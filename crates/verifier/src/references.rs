@@ -25,7 +25,7 @@ pub(crate) fn check_scope(value: &Value, scope: &Scope) -> Outcome<()> {
                 let requested_workspace = scope.workspace.as_ref().map(|value| value.as_str());
                 if string(field(value, "source_system")?)? != scope.source_system.as_str()
                     || string(field(value, "tenant")?)? != scope.tenant.as_str()
-                    || nullable_text(field(value, "workspace")?)?.is_none_or(|value| Some(value) != requested_workspace)
+                    || nullable_text(field(value, "workspace")?)? != requested_workspace
                 {
                     return Err(fault(FaultCode::Scope));
                 }

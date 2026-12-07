@@ -357,7 +357,7 @@ fn inspect(
     let manifest = decoded(package.manifest()).map_err(package_failure)?;
     let scope = field(&manifest, "scope").map_err(package_failure)?;
     let typed_scope = crate::references::scope_value(scope).map_err(package_failure)?;
-    VerifierV1::check_references(package, &typed_scope).map_err(package_failure)?;
+    let mut reference_checks = VerifierV1::check_references(package, &typed_scope).map_err(package_failure)?;
     let manifest_id = string(field(&manifest, "expected_set_id").map_err(package_failure)?).map_err(package_failure)?;
     let expected_id = string(field(&prepared.expected, "set_id").map_err(parse_failure)?).map_err(parse_failure)?;
     let manifest_expected = read_digest(field(&manifest, "expected_set_digest").map_err(package_failure)?).map_err(package_failure)?;
@@ -389,16 +389,19 @@ fn inspect(
     let mut integrity_check = integrity.pop().ok_or_else(|| invalid("RECEIPT_CONTRACT", "RECEIPT"))?;
     integrity_check.refs = copy_refs(&coverage.present).map_err(parse_failure)?;
     let coverage_gap = coverage.missing.first().map(|reference| scoped_gap("MISSING_REQUIRED_REVIEW", Some(reference), "The specified human review is absent.")).transpose().map_err(parse_failure)?;
-    let link_gap = if link { None } else {
-        Some(scoped_gap("REVIEW_LINK_ABSENT", Some(&policy.required_link.from), "The expected review-to-request link is absent.").map_err(parse_failure)?)
-    };
+    let mut link_check = reference_checks.pop().ok_or_else(|| invalid("RECEIPT_CONTRACT", "RECEIPT"))?;
+    link_check.refs = copy_refs(&coverage.present).map_err(parse_failure)?;
+    if !link {
+        link_check.status = Status::Incomplete;
+        link_check.gap = Some(scoped_gap("REVIEW_LINK_ABSENT", Some(&policy.required_link.from), "The expected review-to-request link is absent.").map_err(parse_failure)?);
+    }
+    let links_complete = matches!(link_check.status, Status::Valid);
     let checks = [
         integrity_check,
         trust_check,
         Check { id: id("EXPECTED_COVERAGE").map_err(parse_failure)?, status: if coverage.missing.is_empty() { Status::Valid } else { Status::Incomplete },
             basis: Basis::IndependentlyObserved, refs: copy_refs(&coverage.expected).map_err(parse_failure)?, gap: coverage_gap },
-        Check { id: id("REQUIRED_LINKS").map_err(parse_failure)?, status: if link { Status::Valid } else { Status::Incomplete },
-            basis: Basis::DisclosedRecomputed, refs: copy_refs(&coverage.present).map_err(parse_failure)?, gap: link_gap },
+        link_check,
     ];
     let inputs = ReceiptInputs {
         bundle: WireV1::digest_manifest(package.manifest()).map_err(package_failure)?,
@@ -411,7 +414,7 @@ fn inspect(
     let residual = scoped_gap("SYNTHETIC_R017_ONLY", None, "Synthetic R-017 human-review evidence only.").map_err(parse_failure)?;
     let receipt = VerifierV1::make_receipt(&checks, &coverage, &inputs, &[residual])
         .map_err(|_| invalid("RECEIPT_CONTRACT", "RECEIPT"))?;
-    Ok(Inspection { receipt, incomplete: !trusted || !coverage.missing.is_empty() || !link })
+    Ok(Inspection { receipt, incomplete: !trusted || !coverage.missing.is_empty() || !links_complete })
 }
 
 impl Api29768AFF84A6 for VerifierV1 {
