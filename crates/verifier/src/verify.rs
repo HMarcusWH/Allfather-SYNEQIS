@@ -157,16 +157,17 @@ pub(crate) fn digest_value(value: &Digest) -> Value {
 fn read_limits(value: &Value) -> Outcome<Limits> {
     let component = |key| u32::try_from(number(field(value, key)?)?).map_err(|_| shape());
     let size = |key| u64::try_from(number(field(value, key)?)?).map_err(|_| shape());
+    let path_bytes = component("max_path_bytes")?;
     let limits = Limits {
         bundle_bytes: size("max_bundle_bytes")?,
         object_bytes: size("max_object_bytes")?,
         members: component("max_members")?,
         depth: component("max_depth")?,
         string_bytes: component("max_string_bytes")?,
-        path_bytes: component("max_path_bytes")?,
+        path_bytes,
         array_items: HARD.array_items,
         object_keys: HARD.object_keys,
-        component_bytes: HARD.component_bytes,
+        component_bytes: path_bytes.min(HARD.component_bytes),
     };
     WireV1::validate_limits(&limits, &HARD)?;
     Ok(limits)
@@ -286,7 +287,9 @@ fn prepare(expected: &ExpectedSet, policy: &VerifierPolicy, disclosure: &Disclos
     Ok(Prepared { expected, disclosure, policy_digest, expected_digest, disclosure_digest, limits })
 }
 
-fn disclosure_allowed(manifest: &Value, package: &FrozenPackage, policy: &Value) -> Outcome<bool> {
+fn disclosure_allowed(
+    manifest: &Value, package: &FrozenPackage, policy: &Value, withheld: fn(&Value) -> bool,
+) -> Outcome<bool> {
     if string(field(field(manifest, "scope")?, "audience")?).ok() != Some(string(field(policy, "audience")?)?) {
         return Ok(false);
     }
@@ -300,7 +303,7 @@ fn disclosure_allowed(manifest: &Value, package: &FrozenPackage, policy: &Value)
         }
         let permitted = array(field(fields, kind)?)?;
         for (name, value) in object(field(&envelope, "payload")?)? {
-            if !permitted.iter().any(|entry| string(entry).ok() == Some(name.as_str())) && !is_withheld(value) {
+            if !permitted.iter().any(|entry| string(entry).ok() == Some(name.as_str())) && !withheld(value) {
                 return Ok(false);
             }
         }
@@ -369,7 +372,7 @@ fn inspect(
     demand(scopes_match && same_digest(&manifest_policy, &prepared.disclosure_digest), "DISCLOSURE_BINDING", "POLICY")?;
     let release = string(field(&manifest, "producer_release").map_err(package_failure)?).map_err(package_failure)?;
     demand(release == policy.producer_release.as_str() && typed_scope.source_system.as_str() == policy.producer_id.as_str(), "PRODUCER_BINDING", "INTEGRITY")?;
-    let permitted = disclosure_allowed(&manifest, package, &prepared.disclosure).unwrap_or(false);
+    let permitted = disclosure_allowed(&manifest, package, &prepared.disclosure, is_withheld).unwrap_or(false);
     demand(permitted, "DISCLOSURE_FIELDS", "POLICY")?;
 
     let loaded_trust;
@@ -479,17 +482,69 @@ fn process(argv: &[String]) -> VerifyResult<Inspection> {
     inspect(&package, &expected, &policy, &at, &verifier, &prepared, TrustInput::File(args.get("--trust").copied()))
 }
 
+/// Open before checking the descriptor's type to avoid reopening a different
+/// file. Nonblocking open also lets us reject a FIFO without waiting for a writer.
+fn read_regular_document(path: &str) -> VerifyResult<Vec<u8>> {
+    const O_NONBLOCK: i32 = 0o4000;
+    let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK)
+        .open(path).map_err(io_failure)?;
+    demand(file.metadata().map_err(io_failure)?.is_file(), "CONTRACT", "PARSE")?;
+    read_limited(file)
+}
+
+fn projected_field(value: &Value) -> bool {
+    let Value::Object(marker) = value else { return false; };
+    marker.len() == 2 && is_withheld(value)
+        && matches!(marker.get("reason_code"), Some(Value::Text(reason)) if reason == "POLICY_FIELD")
+}
+
+/// This profile binds an independent manifest pin to the captured package and
+/// evaluates v1 payload disclosure. It does not issue a trust or coverage receipt.
+fn verify_disclosure(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
+    let args = arguments(argv, &["--bundle", "--disclosure", "--manifest-sha256"], &[])?;
+    let pinned = args["--manifest-sha256"];
+    demand(pinned.len() == 64 && pinned.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "MANIFEST_BINDING", "POLICY")?;
+    let policy = DisclosurePolicy::try_from_wire(&read_regular_document(args["--disclosure"])?, &HARD)
+        .map_err(parse_failure)?;
+    let rules = decoded(&policy).map_err(parse_failure)?;
+    demand(string(field(&rules, "transform_version").map_err(parse_failure)?).map_err(parse_failure)? == "1",
+        "PROFILE", "POLICY")?;
+    let limits = read_limits(field(&rules, "limits").map_err(parse_failure)?).map_err(parse_failure)?;
+    let package = VerifierV1::open_bounded_bundle(Path::new(args["--bundle"]), &limits)
+        .map_err(package_failure)?;
+    let manifest_digest = WireV1::digest_manifest(package.manifest()).map_err(package_failure)?;
+    demand(hex(&manifest_digest.sha256) == pinned, "MANIFEST_BINDING", "INTEGRITY")?;
+
+    let manifest = decoded(package.manifest()).map_err(package_failure)?;
+    let declared_policy = read_digest(field(&manifest, "policy_digest").map_err(package_failure)?)
+        .map_err(package_failure)?;
+    let policy_digest = WireV1::digest_checked_wire(&policy);
+    demand(same_digest(&declared_policy, &policy_digest), "DISCLOSURE_BINDING", "POLICY")?;
+    VerifierV1::check_disclosed_bytes(&package).map_err(package_failure)?;
+    let permitted = disclosure_allowed(&manifest, &package, &rules, projected_field).map_err(package_failure)?;
+    demand(permitted, "DISCLOSURE_FIELDS", "POLICY")?;
+
+    let scope = crate::references::scope_value(field(&manifest, "scope").map_err(package_failure)?)
+        .map_err(package_failure)?;
+    let checks = VerifierV1::check_references(&package, &scope).map_err(package_failure)?;
+    let links_present = checks.iter().all(|check| matches!(check.status, Status::Valid));
+    let report = obj([
+        ("profile", text("verify-disclosure-v1")),
+        ("manifest_digest", digest_value(&manifest_digest)),
+        ("disclosure_digest", digest_value(&policy_digest)),
+        ("member_count", Value::Integer(package.members().len() as i64)),
+        ("all_declared_links_present", Value::Bool(links_present)),
+    ]);
+    Ok((0, WireV1::canonical_wire(&report, &HARD).map_err(package_failure)?))
+}
+
 /// Report byte-level observations from a single immutable capture. This route has
 /// no expected set or trust policy and never constructs a verification receipt.
 fn inspect_record(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
     let args = arguments(argv, &["--bundle", "--identity"], &[])?;
-    // A selector is an ordinary file. Inspect its opened descriptor without
-    // waiting for a writer if the supplied path names a FIFO.
-    const O_NONBLOCK: i32 = 0o4000;
-    let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK)
-        .open(args["--identity"]).map_err(io_failure)?;
-    demand(file.metadata().map_err(io_failure)?.is_file(), "CONTRACT", "PARSE")?;
-    let requested = NativeRef::try_from_wire(&read_limited(file)?, &HARD).map_err(parse_failure)?;
+    let requested = NativeRef::try_from_wire(&read_regular_document(args["--identity"])?, &HARD)
+        .map_err(parse_failure)?;
     let package = VerifierV1::open_bounded_bundle(Path::new(args["--bundle"]), &HARD)
         .map_err(package_failure)?;
     VerifierV1::check_disclosed_bytes(&package).map_err(package_failure)?;
@@ -510,6 +565,7 @@ impl Api73E38FA00F15 for VerifierV1 {
     fn run_verify(argv: &[String]) -> Outcome<CliReply> {
         let result = match argv.split_first() {
             Some((command, args)) if command == "inspect-record" => inspect_record(args),
+            Some((command, args)) if command == "verify-disclosure-v1" => verify_disclosure(args),
             _ => process(argv).map(|inspection| {
                 let exit = if inspection.incomplete { 10 } else { 0 };
                 (exit, inspection.receipt.canonical_wire_bytes().to_vec())

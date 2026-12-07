@@ -105,6 +105,7 @@ class PublicRecordTrace(unittest.TestCase):
             "--expected", expected_file, "--out", self.bundle,
         )
         manifest = json.loads((self.bundle / "manifest.json").read_bytes())
+        self.manifest_pin = receipt["bundle_digest"]["hex"]
         self.assertEqual(receipt["count"], 1)
         self.assertEqual(receipt["bundle_id"], manifest["bundle_id"])
         self.assertEqual(receipt["bundle_digest"], digest(canonical(manifest), "syneqis-wire-v1"))
@@ -176,6 +177,84 @@ class PublicRecordTrace(unittest.TestCase):
             "source_ref": self.identity, "member_digest": digest(data, "sha256-raw-v1"),
             "disclosed_digest": digest(canonical(payload), "syneqis-wire-v1"),
         })
+
+    def verify_disclosure(self, pin=None):
+        return run_process("syneqis-verifier", "verify-disclosure-v1",
+                           "--bundle", self.bundle, "--disclosure", self.root / "policy.json",
+                           "--manifest-sha256", self.manifest_pin if pin is None else pin)
+
+    def replace_policy_binding(self, policy):
+        policy_bytes = canonical(policy)
+        (self.root / "policy.json").write_bytes(policy_bytes)
+        manifest_path = self.bundle / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["policy_digest"] = digest(policy_bytes, "syneqis-wire-v1")
+        self.publish_changed_manifest(manifest)
+
+    def publish_changed_manifest(self, manifest):
+        del manifest["bundle_id"]
+        manifest["bundle_id"] = "bundle-" + hashlib.sha256(canonical(manifest)).hexdigest()
+        raw = canonical(manifest)
+        (self.bundle / "manifest.json").write_bytes(raw)
+        self.manifest_pin = hashlib.sha256(raw).hexdigest()
+
+    def assert_profile_refused(self, code, stage, pin=None):
+        result = self.verify_disclosure(pin)
+        self.assertEqual(result.returncode, 20, (result.stdout, result.stderr))
+        self.assertEqual(json.loads(result.stdout), {"code": code, "stage": stage})
+
+    def test_disclosure_profile_compares_independent_inputs_offline(self):
+        self.produce(REFUSED)
+        path, _ = self.export(fields=["request_ref"])
+        self.db.unlink()
+        self.snapshot.unlink()
+        report = self.verify_disclosure()
+        self.assertEqual(report.returncode, 0, report.stdout)
+        envelope = json.loads(path.read_bytes())
+        self.assertEqual(json.loads(report.stdout), {
+            "profile": "verify-disclosure-v1", "member_count": 1,
+            "all_declared_links_present": all(link == self.identity for link in envelope["links"]),
+            "manifest_digest": {"algorithm": "sha256", "profile": "syneqis-wire-v1",
+                                "hex": self.manifest_pin},
+            "disclosure_digest": digest((self.root / "policy.json").read_bytes(), "syneqis-wire-v1"),
+        })
+        self.assert_profile_refused("MANIFEST_BINDING", "INTEGRITY", "0" * 64)
+        self.assert_profile_refused("MANIFEST_BINDING", "POLICY", "ff")
+        policy_path = self.root / "policy.json"
+        policy = json.loads(policy_path.read_bytes())
+        policy["policy_version"] = "other"
+        policy_path.write_bytes(canonical(policy))
+        self.assert_profile_refused("DISCLOSURE_BINDING", "POLICY")
+
+    def test_disclosure_profile_checks_fields_against_the_bound_policy(self):
+        self.produce(ALLOWED)
+        self.export()
+        self.assertEqual(self.verify_disclosure().returncode, 0)
+        policy = json.loads((self.root / "policy.json").read_bytes())
+        policy["allowed_fields"]["REQUEST"] = ["request_ref"]
+        self.replace_policy_binding(policy)
+        self.assert_profile_refused("DISCLOSURE_FIELDS", "POLICY")
+        policy["limits"]["max_members"] = 1   # Manifest plus one member exceed this cap.
+        self.replace_policy_binding(policy)
+        self.assert_profile_refused("PACKAGE_INVALID", "INTEGRITY")
+        policy["transform_version"] = "2"
+        self.replace_policy_binding(policy)
+        self.assert_profile_refused("PROFILE", "POLICY")
+
+    def test_disclosure_profile_checks_redaction_markers_and_member_bytes(self):
+        self.produce(REFUSED)
+        path, _ = self.export(fields=["request_ref"])
+        envelope = json.loads(path.read_bytes())
+        envelope["payload"]["operation_id"]["reason_code"] = "OTHER"
+        envelope["disclosed_digest"] = digest(canonical(envelope["payload"]), "syneqis-wire-v1")
+        member = canonical(envelope)
+        path.write_bytes(member)
+        self.assert_profile_refused("MEMBER_DIGEST", "INTEGRITY")
+        manifest = json.loads((self.bundle / "manifest.json").read_bytes())
+        manifest["members"][0].update(byte_count=len(member), digest=digest(member, "sha256-raw-v1"))
+        manifest["transforms"][0]["disclosed_digest"] = envelope["disclosed_digest"]
+        self.publish_changed_manifest(manifest)
+        self.assert_profile_refused("DISCLOSURE_FIELDS", "POLICY")
 
     def test_missing_and_malformed_selectors(self):
         self.produce(REFUSED)

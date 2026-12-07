@@ -60,10 +60,10 @@ impl<'a> CutScope<'a> {
         Ok(result)
     }
 
-    fn check(&self, identity: &Value) -> Outcome<()> {
-        if text(identity, "source_system")? != self.source_system
-            || text(identity, "tenant")? != self.tenant
-            || text(identity, "workspace").ok() != Some(self.workspace)
+    fn check(&self, value: &Value) -> Outcome<()> {
+        if text(value, "source_system")? != self.source_system
+            || text(value, "tenant")? != self.tenant
+            || text(value, "workspace").ok() != Some(self.workspace)
         {
             return Err(fault(FaultCode::Scope));
         }
@@ -119,6 +119,14 @@ pub(crate) fn index_cut(value: &Value, limits: &Limits) -> Outcome<CutIndex> {
     let records = entries(value, "records")?;
     let mut rows = BTreeMap::new();
     for (index, row) in records.iter().enumerate() {
+        // Owner decisions carry a Scope as well as a NativeRef. An explicit
+        // authority scope must belong to the cut, even when policy omits the row.
+        if text(row, "record_kind")? == "OWNER_DECISION" {
+            let owner_scope = field(field(row, "payload")?, "scope")?;
+            if text(owner_scope, "state").ok() != Some("WITHHELD") {
+                scope.check(owner_scope)?;
+            }
+        }
         let identity = field(row, "source_ref")?;
         check_record(row, identity, release, limits)?;
         let bytes = WireV1::canonical_wire(identity, limits)?;
