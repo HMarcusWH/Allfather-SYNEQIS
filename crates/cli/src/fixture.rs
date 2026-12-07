@@ -15,7 +15,7 @@ use syneqis_source::{Api5D2A88FA6F59, FixtureStore, LocalCallback, ProducerV1, S
 use syneqis_wire::{Api43BE90E95A9E, B02Php, CaseSpec, CliReply, Digest, DigestProfile,
     FaultCode, FromCheckedWire, Id, NativeRef, Outcome, ScopedNativeId, ValidatedText, Value, WireRead, WireV1};
 
-use super::{digest_value, distinct_paths, fault, flag_values, limits, reply, success, CliV1};
+use super::{database_sidecars, digest_value, distinct_paths, fault, flag_values, limits, reply, success, CliV1};
 
 const MIGRATION: &str = include_str!("../../source/migrations/001_fixture.sql");
 const CATALOGUE_DIGEST: [u8; 32] = [67, 29, 154, 241, 199, 94, 111, 183, 160, 95, 244, 96, 138, 45, 176, 252, 131, 171, 211, 206, 170, 152, 240, 193, 100, 186, 228, 182, 30, 1, 209, 45];
@@ -288,12 +288,6 @@ fn check_output(path: &Path) -> Outcome<()> {
     }
 }
 
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
 fn snapshot_file(path: &Path, bytes: &[u8]) -> Outcome<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let lexical_parent = path.parent().ok_or_else(|| fault(FaultCode::Io))?;
@@ -337,7 +331,7 @@ fn command(argv: &[String]) -> Outcome<CliReply> {
     let trace = Path::new(args["--trace"]);
     let release = Id::try_from_text(args["--release"])?;
     check_output(out)?;
-    let database_files = [sidecar(db, "-wal"), sidecar(db, "-shm"), sidecar(db, "-journal")];
+    let database_files = database_sidecars(db);
     distinct_paths(&[db, out, trace, &database_files[0], &database_files[1], &database_files[2]])?;
 
     let limits = limits();

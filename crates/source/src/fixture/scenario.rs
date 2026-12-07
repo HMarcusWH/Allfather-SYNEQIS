@@ -238,12 +238,7 @@ pub(crate) fn run(spec: &CaseSpec, stimulus: &SourceStimulus, store: &mut dyn So
         SameKey::Existing(_) | SameKey::Conflict => return Err(fault(FaultCode::Conflict)),
     };
     still_current(store, &seed)?;
-    let observed = ProducerV1::observe_mock(store, &claim, &reservation, &Id::try_from_text("fixture-observer")?)?;
-    append(store, &seed.row(Event { kind: RecordKind::MockObservation, id: "MO-1", parent: Some(("AT-1", &reservation.attempt)),
-        dispatch: Some("D-1"), units: 0, stage: "MOCK", outcome: None, reason: None,
-        payload: object([("dispatch_ref", text("D-1")), ("attempt_ref", parse(&reservation.attempt)?),
-            ("observer_ref", text(observed.observer.as_str())), ("observed_count", Value::Integer(i64::try_from(observed.count).map_err(|_| fault(FaultCode::OutOfRange))?))]),
-    })?)?;
+    ProducerV1::observe_mock(store, &claim, &reservation, &Id::try_from_text("fixture-observer")?)?;
     still_current(store, &seed)?;
     let observation = reference(&seed.request.scope, RecordKind::MockObservation, "MO-1")?;
     append(store, &outcome(&seed, ("MO-1", &observation), Some("D-1"), "ACCEPT", "ACCEPTED", ALLOW)?)?;

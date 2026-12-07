@@ -13,7 +13,18 @@ impl Api8DCBE76DC2EE for ProducerV1 {
             workspace: scope.workspace, native_id: Id::try_from_text("D-1")? };
         let claim = match ProducerV1::claim_dispatch(store, &admission, &dispatch, &request.request_digest)? {
             SameKey::Created(claim) => claim,
-            SameKey::Existing(claim) => { result.claim = Some(claim); result.completion = Completion::Unknown; return Ok(result); }
+            SameKey::Existing(claim) => {
+                let attempt = reference(&request.scope, RecordKind::AttemptReservation, "AT-1")?;
+                let snapshot = ProducerV1::open_snapshot(store, &request.scope)?;
+                let mut prior = ProducerV1::inspect_prior_attempt(&snapshot, &attempt)?;
+                if let Some(stored) = &prior.claim {
+                    if !super::mock_transport::same_claim(stored, &claim) { return Err(fault(FaultCode::Conflict)); }
+                } else if prior.reservation.is_some() {
+                    return Err(fault(FaultCode::Conflict));
+                }
+                prior.claim = Some(claim);
+                return Ok(prior);
+            }
             SameKey::Conflict => return Err(fault(FaultCode::Conflict)),
         };
         result.claim = Some(claim);

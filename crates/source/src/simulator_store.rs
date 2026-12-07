@@ -16,6 +16,10 @@ pub struct FixtureStore {
     callback: Box<dyn LocalCallback>,
     release: String,
     seed: Option<Seed>,
+    // Only the connection that committed a new reservation can enter its callback.
+    // A reopen cannot recreate a permit from a durable reservation.
+    mock_permits: BTreeSet<(Vec<u8>, [u8; 32])>,
+    pending_permit: Option<(Vec<u8>, [u8; 32])>,
 }
 
 fn sql_text(value: &str) -> SqlValue { SqlValue::Text(value.to_owned()) }
@@ -64,7 +68,7 @@ impl FixtureStore {
         let expected = MIGRATION.split(";\n").map(str::trim).filter(|ddl| ddl.starts_with("CREATE "))
             .map(|ddl| normalize_ddl(&ddl.replace(" IF NOT EXISTS", ""))).collect::<BTreeSet<_>>();
         if schema_rows(sql.as_ref())? != expected { return Err(fault(FaultCode::Storage)); }
-        Ok(Self { sql, callback, release: release.to_owned(), seed: None })
+        Ok(Self { sql, callback, release: release.to_owned(), seed: None, mock_permits: BTreeSet::new(), pending_permit: None })
     }
 
     fn seed(&self) -> Outcome<&Seed> { self.seed.as_ref().ok_or_else(|| fault(FaultCode::MissingPrerequisite)) }
@@ -144,7 +148,8 @@ impl SourceStore for FixtureStore {
         let (keys, kind) = native_fields(key)?;
         let data = parse(key)?;
         if kind == "GRANT_DEFINITION" {
-            let mut query = native_fields(key)?.0;
+            if string(field(&data, "version")?)? != "1" { return Ok(None); }
+            let mut query = keys;
             query.remove(5);
             query.remove(3);
             let Some(state) = one(self.sql.statement(GRANT, &query)?)? else { return Ok(None) };
@@ -172,6 +177,8 @@ impl SourceStore for FixtureStore {
         let reserve = self.dispatch_row(&seed.request.scope, "ATTEMPT_RESERVATION", "D-1")?;
         let observed = self.dispatch_row(&seed.request.scope, "MOCK_OBSERVATION", "D-1")?;
         if claim.is_none() || reserve.is_none() || observed.is_some() { return Err(fault(FaultCode::InvalidTransition)); }
+        let permit = (attempt.canonical_wire_bytes().to_vec(), request.sha256);
+        if !self.mock_permits.remove(&permit) { return Err(fault(FaultCode::InvalidTransition)); }
         self.callback.entered(dispatch, attempt, request)
     }
 }
@@ -216,6 +223,7 @@ struct Transaction<'a> { store: &'a mut FixtureStore, active: bool }
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
         if self.active { let _ = self.store.sql.statement("ROLLBACK", &[]); }
+        self.store.pending_permit = None;
     }
 }
 
@@ -228,6 +236,16 @@ impl SourceTx for Transaction<'_> {
         let data = from_native(&row.fields)?;
         let request_digest = string(field(&data, "request_digest")?)?;
         if request_digest != hex(&seed.request.request_digest) { return Err(fault(FaultCode::Conflict)); }
+        if matches!(row.kind, RecordKind::Checkpoint | RecordKind::Outcome) {
+            if let Some(prior) = self.store.inspect(&row.identity)? {
+                let position = i64::try_from(prior.sequence).map_err(|_| fault(FaultCode::OutOfRange))?;
+                let incoming = make_envelope(row, position, &self.store.release, &data)?;
+                let stored = crate::owned_records::project(&prior, None)?;
+                return if incoming.canonical_wire_bytes() == stored.canonical_wire_bytes() {
+                    Ok(())
+                } else { Err(fault(FaultCode::Conflict)) };
+            }
+        }
         let position = self.store.next_position()?;
         if row.sequence != 0 && u64::try_from(position).ok() != Some(row.sequence) { return Err(fault(FaultCode::Conflict)); }
         let envelope = make_envelope(row, position, &self.store.release, &data)?;
@@ -311,11 +329,15 @@ impl SourceTx for Transaction<'_> {
         })?;
         let created = reservation(seed, grant, NativeRef::try_from_wire(attempt.canonical_wire_bytes(), &limits())?, position as u64)?;
         self.append(&row)?;
+        self.store.pending_permit = Some((attempt.canonical_wire_bytes().to_vec(), claim.digest.sha256));
         Ok(SameKey::Created(created))
     }
 
     fn commit(mut self: Box<Self>) -> Outcome<()> {
         self.store.sql.statement("COMMIT", &[])?;
+        if let Some(permit) = self.store.pending_permit.take() {
+            self.store.mock_permits.insert(permit);
+        }
         self.active = false;
         Ok(())
     }
