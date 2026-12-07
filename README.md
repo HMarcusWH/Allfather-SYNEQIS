@@ -1,9 +1,19 @@
 # Allfather-SYNEQIS
 
-Public engineering repository for the local synthetic D0 evidence bridge: a standalone Rust wire library, source simulator, scoped export, independent offline verifier, recipient and CLI.
+SYNEQIS is being built here as a standalone product. Its planned scope includes the Allfather decision engine, business intelligence workflows, evidence exchange and mathematical verification. Product development uses the protected `develop` branch. [Development tree](https://github.com/HMarcusWH/Allfather-SYNEQIS/tree/develop) · [Product roadmap](docs/product-roadmap.md)
 
-**Status: build preparation.** No product qualification, native partner integration, security certification or live execution authority is claimed. Research and partner lanes are separate.
+The public Rust workspace already contains six crates for wire types, synthetic input, scoped export, offline verification, recipient intake and the CLI. The CLI can produce a synthetic case, export its evidence and record local intake and review. The verifier runs as a separate executable. The remaining decision-engine and BI work is mapped in the roadmap. [Workspace](Cargo.toml) · [Local handoff runbook](docs/runbook.md)
 
-Start with [agent instructions](AGENTS.md), [public build freeze](docs/build-freeze.md), [claim ceilings](docs/claim-ceilings.md), and the [public packet index](build/packet-index.json). The authoritative engineering contracts and independent qualification material are supplied privately by the project operator. The original v2.3 ledger is the source of live assignment state; this public index is not a grant. The initial seven packets do not cover the full D0 release.
+## Build and test
 
-The repository is public for development and CI. No public license has been granted. Original supplier archives, confidential partner records, private evaluation material, credentials and coordinator ledgers must remain outside the repository. Publication and source-use rights require separate owner review.
+From a checkout of `develop` on Linux x86-64 with Rust 1.85.1 and the GNU target installed, run these checks.
+
+```sh
+python3 -B tools/check_public_bootstrap.py --workspace
+cargo +1.85.1 build --workspace --release --frozen --offline --target x86_64-unknown-linux-gnu
+cargo +1.85.1 test --workspace --frozen --offline --target x86_64-unknown-linux-gnu
+```
+
+Public CI checks source and synthetic cases. SYNEQIS will independently qualify the final build. The frozen D0 materials describe the scope and role assignments for the initial seven packets. [Agent instructions](AGENTS.md) · [Public build freeze](docs/build-freeze.md) · [Packet index](build/packet-index.json) · [Claim ceilings](docs/claim-ceilings.md)
+
+The repository is public for development and CI. No public license has been granted. Original supplier archives, confidential partner records, private evaluation material, credentials and coordinator ledgers remain outside the repository. Source reuse and publication follow the owner's rights decisions. [Third-party notices](THIRD_PARTY_NOTICES.md)
