@@ -56,18 +56,53 @@ fn schema_rows(sql: &dyn SqlSession) -> Outcome<BTreeSet<String>> {
 
 fn normalize_ddl(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ") }
 
+fn pragma_integer(sql: &dyn SqlSession, pragma: &str) -> Outcome<i64> {
+    match one(sql.statement(pragma, &[])?)?.as_deref() {
+        Some([SqlValue::Integer(value)]) => Ok(*value),
+        _ => Err(fault(FaultCode::Storage)),
+    }
+}
+
+fn admit_schema(sql: &dyn SqlSession) -> Outcome<()> {
+    if pragma_integer(sql, "PRAGMA application_id")? != 0 {
+        return Err(fault(FaultCode::Storage));
+    }
+    // The pinned migration terminates each top-level statement with a semicolon and LF.
+    // Keep its DDL and version update inside the same transaction as the admission check.
+    let body = MIGRATION.strip_prefix("BEGIN IMMEDIATE;\n")
+        .and_then(|script| script.strip_suffix("COMMIT;\n"))
+        .ok_or_else(|| fault(FaultCode::Storage))?;
+    let statements = body.split_terminator(";\n");
+    let expected: BTreeSet<_> = statements.clone().filter(|ddl| ddl.starts_with("CREATE "))
+        .map(|ddl| normalize_ddl(&ddl.replace(" IF NOT EXISTS", ""))).collect();
+    let mut schema = schema_rows(sql)?;
+    match pragma_integer(sql, "PRAGMA user_version")? {
+        0 => {
+            if !schema.is_empty() { return Err(fault(FaultCode::Storage)); }
+            for statement in statements {
+                sql.statement(statement, &[])?;
+            }
+            if pragma_integer(sql, "PRAGMA user_version")? != 1 { return Err(fault(FaultCode::Storage)); }
+            schema = schema_rows(sql)?;
+        }
+        1 => (),
+        _ => return Err(fault(FaultCode::Unsupported)),
+    }
+    if schema != expected { return Err(fault(FaultCode::Storage)); }
+    Ok(())
+}
+
 impl FixtureStore {
     pub fn open(sql: Box<dyn SqlSession>, callback: Box<dyn LocalCallback>, release: &str) -> Outcome<Self> {
         Id::try_from_text(release)?;
-        let version = one(sql.statement("PRAGMA user_version", &[])?)?.ok_or_else(|| fault(FaultCode::Storage))?;
-        match version.as_slice() {
-            [SqlValue::Integer(0)] => sql.migrate(MIGRATION)?,
-            [SqlValue::Integer(1)] => (),
-            _ => return Err(fault(FaultCode::Unsupported)),
+        // Reserve the writer for competing initializers. Ordinary compatible reopens need only a read transaction.
+        let begin = if pragma_integer(sql.as_ref(), "PRAGMA user_version")? == 0 { "BEGIN IMMEDIATE" } else { "BEGIN" };
+        sql.statement(begin, &[])?;
+        let result = admit_schema(sql.as_ref()).and_then(|()| sql.statement("COMMIT", &[]));
+        if let Err(error) = result {
+            let _ = sql.statement("ROLLBACK", &[]);
+            return Err(error);
         }
-        let expected = MIGRATION.split(";\n").map(str::trim).filter(|ddl| ddl.starts_with("CREATE "))
-            .map(|ddl| normalize_ddl(&ddl.replace(" IF NOT EXISTS", ""))).collect::<BTreeSet<_>>();
-        if schema_rows(sql.as_ref())? != expected { return Err(fault(FaultCode::Storage)); }
         Ok(Self { sql, callback, release: release.to_owned(), seed: None, mock_permits: BTreeSet::new(), pending_permit: None })
     }
 
