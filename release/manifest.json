@@ -1,6 +1,6 @@
 {
   "format": "syneqis-local-handoff-manifest-1",
-  "integration_base": "e282b0fc3cebb0c30a1c1f8854a9f8af4c7c4dd0",
+  "integration_base": "5def1e5ebb67e68433bf96f7dad1d5d290063c31",
   "native_partner_review": "PENDING",
   "packet": "07-handoff",
   "processes": [

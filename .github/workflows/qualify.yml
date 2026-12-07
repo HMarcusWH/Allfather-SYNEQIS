@@ -21,6 +21,10 @@ jobs:
           fetch-depth: 0
       - name: Check public control and disclosure boundaries
         run: python3 -B tools/check_public_bootstrap.py
+      - name: Check the recorded public baseline
+        run: |
+          python3 -B tools/replay_public_baseline.py --check-source build/lineage/baseline.json
+          python3 -B -m unittest discover -s tests -p 'test_public_baseline.py'
       - name: Detect workspace
         id: state
         run: |
@@ -56,5 +60,18 @@ jobs:
         run: cargo +1.85.1 build --workspace --release --frozen --target x86_64-unknown-linux-gnu
       - name: Public build and unit test smoke check (not independent qualification)
         run: cargo +1.85.1 test --workspace --frozen --target x86_64-unknown-linux-gnu
+      - name: Reproduce the public baseline when its receipt or replay tools change
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" != workflow_dispatch ] &&
+            git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null &&
+            git diff --quiet "$PREVIOUS" HEAD -- build/lineage/baseline.json tools/replay_public_baseline.py tests/test_public_baseline.py .github/workflows/qualify.yml
+          then
+            exit 0
+          fi
+          python3 -B tools/replay_public_baseline.py > "$RUNNER_TEMP/public-baseline.json"
+          python3 -B tools/replay_public_baseline.py --check-source "$RUNNER_TEMP/public-baseline.json"
       - name: Claim ceiling
         run: echo 'Public build/test observations only; no owner authorization or product qualification.'

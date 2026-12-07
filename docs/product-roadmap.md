@@ -1,0 +1,38 @@
+# SYNEQIS product roadmap
+
+Integrate product work through pull requests to the protected `develop` branch of `HMarcusWH/Allfather-SYNEQIS`. The release will deliver the Allfather decision engine, BI workflows, evidence handling and selected mathematical methods as one installable product built from its own source tree. A release test will run the installed product with the earlier subsystem deployments offline.
+
+The [implementation order](build-order.md) lists all 52 packages, their prerequisites, product directories and first observable tests across 16 waves.
+
+## First two packages
+
+1. **BASE — reproduce the public starting point.** Record the public Git revision and tree, the files used to build it, the locked toolchain and the resulting release artifacts. Verify that another checkout of that revision derives the same inventory and reproduces the recorded artifacts under the same build conditions. This covers the six-crate public workspace. Keep the D0 declaration pins and historical packet release manifest bound to their original revisions.
+2. **CORE — establish the record boundary the rest of the product will share.** Start in `crates/wire`, whose value, digest, identity, reference and record implementations already serve both the CLI and verifier. Exercise their public entry points with synthetic examples for accepted records, malformed bytes, wrong digest profiles and broken references. A producer and a separate verifier should agree on the identity and interpretation of the same bytes. Dependents use these types and checks directly.
+
+### Replay the public baseline
+
+The [baseline receipt](../build/lineage/baseline.json) binds the integrated public D0 source at `e282b0fc3cebb0c30a1c1f8854a9f8af4c7c4dd0`. From a full `develop` checkout, check the inventory or reproduce the build on Linux x86-64.
+
+```sh
+python3 -B tools/replay_public_baseline.py --check-source build/lineage/baseline.json
+python3 -B tools/replay_public_baseline.py > public-replay.json
+```
+
+The second command builds the pinned revision in two fresh directories and compares all eight release artifacts. The recorded compiler and Cargo identities identify the original build environment. To compare a replay on that environment directly with the committed bytes, run `python3 -B tools/replay_public_baseline.py --check-build build/lineage/baseline.json`. The pinned historical checkout contains zero Rust test cases. New public regressions run against their own revisions.
+
+## Work that opens after CORE
+
+| Workstream | Source and work inside SYNEQIS | First observable result |
+| --- | --- | --- |
+| Evidence, storage and recovery | Extend the existing source, export and recipient crates. Keep durable intake, version history, human review and scoped disclosure available to other product modules. | Restart after an interrupted handoff, replay it, and recover one durable result with its original evidence and review history. |
+| Allfather decision engine | Move or rebuild the mission and evidence model, council deliberation, arbiter, human approval, action execution and decision ledger. The Loopia projection's `app/Workflow`, `app/Jobs` and conformance tests supply observable behavior. The actual decision and approval logic belongs in the product. | Run one synthetic mission from proposal through an approved local action. Replay the decision and its recorded outcome. A denied action leaves no execution effect. |
+| Business intelligence and operator interfaces | Rebuild ingestion, analytical jobs and reporting over product-owned records. Use the projection's `app/Ingestion`, `app/Product`, `frontend` and acceptance cases to identify user-visible behavior. Connect CLI, UI and scheduled jobs to the shared decision and evidence code. | An operator can follow a report back to its source observations, examine the decision it informed, and recover the history after restart. |
+| Research and formal assurance | For each selected paper, identify the definition or theorem, assumptions, implementing module and independent checker. Public starting points include FFBBP's formal foundations and examples, PermanssonLean's strategic and probability modules, Encabulator's finite certificate checks, and Zeta's manuscript-to-Lean correspondence and verification records. | Reproduce a documented example under its stated assumptions and challenge it with a counterexample, rejected witness or out-of-domain input. Record the exact scope of each result. |
+
+Storage and standalone research checks can progress alongside decision-engine work once their CORE inputs are available. Reports and interfaces that consume decisions follow the corresponding decision records. For each implementation PR, record the source revision and paths, the destination module, the public behavior to preserve or derive, and a runnable acceptance case. Check source-use terms before publishing an implementation drawn from another repository.
+
+**Public source references.** [Loopia projection and scope](https://github.com/HMarcusWH/allfather-loopia-p01/blob/main/PROJECT_BOUNDARY.md) · [FFBBP](https://github.com/HMarcusWH/FFBBP) · [PermanssonLean](https://github.com/HMarcusWH/PermanssonLean) · [Riemann Encabulator](https://github.com/HMarcusWH/Riemann-Encabulator-2) · [Zeta verification records](https://github.com/HMarcusWH/zeta-23-lean/tree/main/verification)
+
+## Release and partner testing
+
+Build the complete product from a clean checkout. Install it on a clean host, restore representative synthetic records and exercise the ordinary CLI, UI and job paths. Keep the verifier independently runnable against exported evidence. Partner-native intake and control mapping require examples and expected interpretations supplied by SYNEQIS. The final handoff should give SYNEQIS the build identity, installation instructions, supported platform, reproducible test commands and the remaining claims for independent qualification.
