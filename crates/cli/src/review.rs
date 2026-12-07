@@ -1,4 +1,4 @@
-use super::{digest_value, distinct_paths, fault, flag_values, hex, limits, read_input, reply, success, CliV1};
+use super::{database_sidecars, digest_value, distinct_paths, fault, flag_values, hex, limits, read_input, reply, success, CliV1};
 use std::collections::BTreeMap;
 use std::path::Path;
 use syneqis_cli::Api4D94DFD25FAA;
@@ -55,6 +55,8 @@ fn review(args: &[String]) -> Outcome<CliReply> {
     let trust_path = (flags["--trust"] != "-").then(|| Path::new(flags["--trust"]));
     let mut guarded = vec![bundle, receipt_path, expected_path, policy_path, subject_path, db];
     guarded.extend(trust_path);
+    let database_files = database_sidecars(db);
+    guarded.extend(database_files.iter().map(|path| path.as_path()));
     distinct_paths(&guarded)?;
 
     let observed_at = WireV1::parse_timestamp(flags["--at"])?;

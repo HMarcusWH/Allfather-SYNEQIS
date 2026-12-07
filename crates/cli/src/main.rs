@@ -132,6 +132,14 @@ fn path_fact(path: &Path) -> Outcome<(PathBuf, Option<(u64, u64)>, bool)> {
     }
 }
 
+fn database_sidecars(path: &Path) -> [PathBuf; 3] {
+    ["-wal", "-shm", "-journal"].map(|suffix| {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    })
+}
+
 pub(crate) fn distinct_paths(paths: &[&Path]) -> Outcome<()> {
     let mut seen: Vec<(PathBuf, Option<(u64, u64)>, bool)> = Vec::new();
     for path in paths {
