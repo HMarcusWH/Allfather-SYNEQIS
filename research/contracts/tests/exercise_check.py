@@ -45,11 +45,16 @@ def public(root):
 
 
 def full(root):
-    docs, blobs, pins = example(Path(os.environ["SYNEQIS_RESULT_SCHEMA"]).read_bytes())
-    demo = root / "public"
-    write_bundle(demo, docs, blobs)
-    receipt = run(demo, pins)
-    assert receipt["status"] == "CHECKED_SCOPED" and receipt["result_wire"] == digest(canonical(docs['result']), 'syneqis-wire-v1')['hex']
+    schema = Path(os.environ["SYNEQIS_RESULT_SCHEMA"]).read_bytes()
+    cases = [(b"2\n", "CHECKED_SCOPED", None), (b"2 \n", "CHECKED_SCOPED", "OUTPUT_BUDGET_EXCEEDED")]
+    cases.extend((b"2 \n", status, None) for status in ("INVALID", "EXHAUSTED", "INCOMPLETE", "UNVERIFIED"))
+    for index, (output, status, error) in enumerate(cases):
+        docs, blobs, pins = example(schema, output_bytes=2, output_value=output, status=status)
+        case = root / f"budget-{index}"
+        write_bundle(case, docs, blobs)
+        receipt = run(case, pins, error)
+        if error is None:
+            assert receipt["status"] == status and receipt["result_wire"] == digest(canonical(docs['result']), 'syneqis-wire-v1')['hex']
     vectors = Path(os.environ["SYNEQIS_R00_VECTORS"])
     for index, folder in enumerate((vectors, vectors / 'covered')):
         synthetic = json.loads((folder/'synthetic.json').read_bytes())

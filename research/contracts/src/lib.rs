@@ -21,6 +21,7 @@ pub enum Error {
     Limit,
     Binding,
     MissingBytes,
+    OutputBudget,
     Catalogue,
     Checker,
     Residual,
@@ -286,6 +287,25 @@ fn residuals(
     Ok(residuals)
 }
 
+fn check_output(
+    pin: &Value,
+    output_ref: &Value,
+    status: Status,
+    budget: &Budget,
+    inputs: &Inputs,
+) -> Result<()> {
+    if matches!((pin, output_ref), (Value::Null, Value::Null)) {
+        return Ok(());
+    }
+    let digest = ProfileDigest::expect(pin, Profile::Raw)?;
+    let bytes = inputs.payload(&digest)?;
+    check(digest == reference(output_ref)?, Error::Binding)?;
+    if status == Status::CheckedScoped && bytes.len() as u64 > budget.output_bytes {
+        return Err(Error::OutputBudget);
+    }
+    Ok(())
+}
+
 fn reference(value: &Value) -> Result<Hash> {
     from_hex(text(value)?.strip_prefix("sha256:").ok_or(Error::Shape)?)
 }
@@ -451,10 +471,13 @@ pub fn compare(submission: &Submission, pins: &TrustPins, limits: &Limits) -> Re
         refs.len() == 1 && reference(&refs[0])? == inputs.raw(&rep["observation"])?,
         Error::Binding,
     )?;
-    match (&rep["output"], &result["output_ref"]) {
-        (Value::Null, Value::Null) => {}
-        (pin, value) => check(inputs.raw(pin)? == reference(value)?, Error::Binding)?,
-    }
+    check_output(
+        &rep["output"],
+        &result["output_ref"],
+        status,
+        &request.budget,
+        &inputs,
+    )?;
     let residuals = residuals(&rep["residuals"], &result["residuals"], target_raw, &inputs)?;
     if status == Status::CheckedScoped {
         check(residuals.is_empty(), Error::Residual)?;
@@ -486,6 +509,49 @@ mod tests {
     fn hex(v: Hash) -> String {
         v.iter().map(|b| format!("{b:02x}")).collect()
     }
+    #[test]
+    fn checked_output_limit_counts_raw_bytes_including_whitespace() {
+        let limits = Limits::hard();
+        let budget = Budget {
+            steps: 1,
+            wall_ms: 1,
+            memory_bytes: 512,
+            output_bytes: 2,
+        };
+        for (bytes, expected) in [
+            (b"2\n".as_slice(), Ok(())),
+            (b"2 \n", Err(Error::OutputBudget)),
+        ] {
+            let digest = hash(bytes);
+            let payloads = BTreeMap::from([(digest, bytes.to_vec())]);
+            let inputs = Inputs {
+                blobs: &payloads,
+                limits: &limits,
+            };
+            let pin = format!(
+                r#"{{"algorithm":"sha256","hex":"{}","profile":"sha256-raw-v1"}}"#,
+                hex(digest)
+            );
+            let pin = parse(pin.as_bytes(), &limits).unwrap();
+            let reference = Value::Text(format!("sha256:{}", hex(digest)));
+            assert_eq!(
+                check_output(&pin, &reference, Status::CheckedScoped, &budget, &inputs),
+                expected
+            );
+            for other in [
+                Status::Invalid,
+                Status::Exhausted,
+                Status::Incomplete,
+                Status::Unverified,
+            ] {
+                assert_eq!(
+                    check_output(&pin, &reference, other, &budget, &inputs),
+                    Ok(())
+                );
+            }
+        }
+    }
+
     #[test]
     fn residual_identity_covers_the_whole_gap_and_separates_seen_from_missing() {
         let limits = Limits {

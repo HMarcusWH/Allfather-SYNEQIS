@@ -93,7 +93,7 @@ pub fn replay_evidence_read(
     if Timestamp::try_from_text(text(fields, "observed_at")?)?.as_str() != at.as_str() {
         return Err(fault(FaultCode::InconsistentCut));
     }
-    evaluate(fields, scope, operator, at)
+    Projection::read(fields)?.evaluate(scope, operator, at)
 }
 
 fn fault(code: FaultCode) -> Fault {
@@ -134,99 +134,216 @@ fn rows<'a>(tables: &'a Row, table: &str) -> Outcome<&'a [Value]> {
         Err(shape())
     }
 }
-fn index<'a>(tables: &'a Row, table: &str, key: &str) -> Outcome<BTreeMap<&'a str, &'a Row>> {
+// Column widths, status vocabularies and primary keys are from migration 001.
+// Validate the complete snapshot before interpreting any subject's access.
+fn bounded_text<'a>(row: &'a Row, key: &str, max: usize) -> Outcome<&'a str> {
+    let value = text(row, key)?;
+    if value.is_empty() || value.chars().count() > max {
+        Err(shape())
+    } else {
+        Ok(value)
+    }
+}
+
+fn id<'a>(row: &'a Row, key: &str) -> Outcome<&'a str> {
+    bounded_text(row, key, 36)
+}
+
+fn active(row: &Row, allowed: &[&str]) -> Outcome<bool> {
+    let status = text(row, "status")?;
+    if allowed.contains(&status) {
+        Ok(status == "ACTIVE")
+    } else {
+        Err(shape())
+    }
+}
+
+fn keyed<'a, T>(
+    tables: &'a Row,
+    name: &str,
+    key: &str,
+    decode: impl Fn(&'a Row) -> Outcome<T>,
+) -> Outcome<BTreeMap<&'a str, T>> {
     let mut result = BTreeMap::new();
-    for value in rows(tables, table)? {
+    for value in rows(tables, name)? {
         let row = object(value)?;
-        let id = text(row, key)?;
-        if id.is_empty() || result.insert(id, row).is_some() {
+        let id = id(row, key)?;
+        if result.insert(id, decode(row)?).is_some() {
             return Err(fault(FaultCode::Conflict));
         }
     }
     Ok(result)
 }
 
-fn evaluate(
-    tables: &Row,
-    scope: &ProductScope,
-    operator: &OperatorId,
-    at: &Timestamp,
-) -> Outcome<AccessFinding> {
-    use AccessFinding::Denied;
-    use Denial::*;
-    let tenants = index(tables, "tenants", "tenant_id")?;
-    let tenant = scope.tenant.as_str();
-    if tenants.get(tenant).map(|r| text(r, "status")).transpose()? != Some("ACTIVE") {
-        return Ok(Denied(TenantNotActive));
-    }
-    let operators = index(tables, "operators", "operator_id")?;
-    let Some(actor) = operators.get(operator.as_str()) else {
-        return Ok(Denied(IdentityNotMapped));
-    };
-    if text(actor, "tenant_id")? != tenant {
-        return Ok(Denied(TenantScopeMismatch));
-    }
-    if text(actor, "status")? != "ACTIVE" {
-        return Ok(Denied(IdentityNotActive));
-    }
+struct Subject<'a> {
+    tenant: &'a str,
+    active: bool,
+}
 
-    let Some(workspace) = &scope.workspace else {
-        return Ok(Denied(WorkspaceRequired));
-    };
-    let workspaces = index(tables, "workspaces", "workspace_id")?;
-    let Some(ws) = workspaces.get(workspace.as_str()) else {
-        return Ok(Denied(WorkspaceScopeMismatch));
-    };
-    if text(ws, "tenant_id")? != tenant {
-        return Ok(Denied(WorkspaceScopeMismatch));
-    }
-    if text(ws, "status")? != "ACTIVE" {
-        return Ok(Denied(WorkspaceNotActive));
-    }
-
-    let memberships = index(tables, "workspace_memberships", "membership_id")?;
-    let mut held = BTreeSet::new();
-    for membership in memberships.values() {
-        if text(membership, "workspace_id")? != workspace.as_str()
-            || text(membership, "principal_type")? != "OPERATOR"
-            || text(membership, "principal_id")? != operator.as_str()
-            || text(membership, "status")? != "ACTIVE"
-        {
-            continue;
-        }
-        if text(membership, "tenant_id")? != tenant {
-            return Err(fault(FaultCode::Scope));
-        }
-        let from = Timestamp::try_from_text(text(membership, "valid_from")?)?;
-        let until = nullable_text(membership, "valid_until")?
-            .map(Timestamp::try_from_text)
-            .transpose()?;
-        if from.as_str() <= at.as_str()
-            && until.as_ref().is_none_or(|end| at.as_str() < end.as_str())
-        {
-            held.insert(text(membership, "role_id")?);
-        }
-    }
-    if held.is_empty() {
-        return Ok(Denied(RoleAssignmentNotActive));
-    }
-    let roles = index(tables, "roles", "role_id")?;
-    let mut matched = BTreeSet::new();
-    for permission in rows(tables, "role_permissions")? {
-        let permission = object(permission)?;
-        let id = text(permission, "role_id")?;
-        if text(permission, "permission_key")? == PERMISSION
-            && held.contains(id)
-            && roles.get(id).map(|r| text(r, "status")).transpose()? == Some("ACTIVE")
-        {
-            matched.insert(id.to_owned());
-        }
-    }
-    if matched.is_empty() {
-        Ok(Denied(PermissionNotGranted))
-    } else {
-        Ok(AccessFinding::Matched {
-            role_ids: matched.into_iter().collect(),
+impl<'a> Subject<'a> {
+    fn read(row: &'a Row, statuses: &[&str]) -> Outcome<Self> {
+        Ok(Self {
+            tenant: id(row, "tenant_id")?,
+            active: active(row, statuses)?,
         })
+    }
+}
+
+struct Membership<'a> {
+    tenant: &'a str,
+    workspace: &'a str,
+    is_operator: bool,
+    principal: &'a str,
+    role: &'a str,
+    active: bool,
+    from: Timestamp,
+    until: Option<Timestamp>,
+}
+
+impl<'a> Membership<'a> {
+    fn read(row: &'a Row) -> Outcome<Self> {
+        let is_operator = match text(row, "principal_type")? {
+            "OPERATOR" => true,
+            "SERVICE" => false,
+            _ => return Err(shape()),
+        };
+        Ok(Self {
+            tenant: id(row, "tenant_id")?,
+            workspace: id(row, "workspace_id")?,
+            is_operator,
+            principal: id(row, "principal_id")?,
+            role: id(row, "role_id")?,
+            active: active(row, &["DRAFT", "ACTIVE", "SUSPENDED", "REVOKED", "EXPIRED"])?,
+            from: Timestamp::try_from_text(text(row, "valid_from")?)?,
+            until: nullable_text(row, "valid_until")?
+                .map(Timestamp::try_from_text)
+                .transpose()?,
+        })
+    }
+}
+
+struct Projection<'a> {
+    tenants: BTreeMap<&'a str, bool>,
+    operators: BTreeMap<&'a str, Subject<'a>>,
+    workspaces: BTreeMap<&'a str, Subject<'a>>,
+    memberships: BTreeMap<&'a str, Membership<'a>>,
+    roles: BTreeMap<&'a str, bool>,
+    permissions: BTreeSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Projection<'a> {
+    fn read(tables: &'a Row) -> Outcome<Self> {
+        let tenants = keyed(tables, "tenants", "tenant_id", |r| {
+            active(r, &["DRAFT", "ACTIVE", "SUSPENDED", "RETIRED"])
+        })?;
+        let operators = keyed(tables, "operators", "operator_id", |r| {
+            Subject::read(r, &["DRAFT", "ACTIVE", "SUSPENDED", "REVOKED", "RETIRED"])
+        })?;
+        let workspaces = keyed(tables, "workspaces", "workspace_id", |r| {
+            Subject::read(r, &["ACTIVE", "SUSPENDED", "CLOSED"])
+        })?;
+        let memberships = keyed(
+            tables,
+            "workspace_memberships",
+            "membership_id",
+            Membership::read,
+        )?;
+        let roles = keyed(tables, "roles", "role_id", |r| {
+            active(
+                r,
+                &["DRAFT", "ACTIVE", "SUPERSEDED", "SUSPENDED", "REVOKED"],
+            )
+        })?;
+        let mut permissions = BTreeSet::new();
+        for value in rows(tables, "role_permissions")? {
+            let row = object(value)?;
+            let pair = (
+                id(row, "role_id")?,
+                bounded_text(row, "permission_key", 191)?,
+            );
+            if !permissions.insert(pair) {
+                return Err(fault(FaultCode::Conflict));
+            }
+        }
+        Ok(Self {
+            tenants,
+            operators,
+            workspaces,
+            memberships,
+            roles,
+            permissions,
+        })
+    }
+
+    fn evaluate(
+        &self,
+        scope: &ProductScope,
+        operator: &OperatorId,
+        at: &Timestamp,
+    ) -> Outcome<AccessFinding> {
+        use AccessFinding::Denied;
+        use Denial::*;
+        let tenant = scope.tenant.as_str();
+        if self.tenants.get(tenant) != Some(&true) {
+            return Ok(Denied(TenantNotActive));
+        }
+        let Some(actor) = self.operators.get(operator.as_str()) else {
+            return Ok(Denied(IdentityNotMapped));
+        };
+        if actor.tenant != tenant {
+            return Ok(Denied(TenantScopeMismatch));
+        }
+        if !actor.active {
+            return Ok(Denied(IdentityNotActive));
+        }
+        let Some(workspace) = &scope.workspace else {
+            return Ok(Denied(WorkspaceRequired));
+        };
+        let Some(ws) = self.workspaces.get(workspace.as_str()) else {
+            return Ok(Denied(WorkspaceScopeMismatch));
+        };
+        if ws.tenant != tenant {
+            return Ok(Denied(WorkspaceScopeMismatch));
+        }
+        if !ws.active {
+            return Ok(Denied(WorkspaceNotActive));
+        }
+        let mut held = BTreeSet::new();
+        for membership in self.memberships.values() {
+            if membership.workspace != workspace.as_str()
+                || !membership.is_operator
+                || membership.principal != operator.as_str()
+                || !membership.active
+            {
+                continue;
+            }
+            if membership.tenant != tenant {
+                return Err(fault(FaultCode::Scope));
+            }
+            if membership.from.as_str() <= at.as_str()
+                && membership
+                    .until
+                    .as_ref()
+                    .is_none_or(|end| at.as_str() < end.as_str())
+            {
+                held.insert(membership.role);
+            }
+        }
+        if held.is_empty() {
+            return Ok(Denied(RoleAssignmentNotActive));
+        }
+        let role_ids: Vec<String> = held
+            .into_iter()
+            .filter(|role| {
+                self.roles.get(role) == Some(&true)
+                    && self.permissions.contains(&(role, PERMISSION))
+            })
+            .map(str::to_owned)
+            .collect();
+        if role_ids.is_empty() {
+            Ok(Denied(PermissionNotGranted))
+        } else {
+            Ok(AccessFinding::Matched { role_ids })
+        }
     }
 }

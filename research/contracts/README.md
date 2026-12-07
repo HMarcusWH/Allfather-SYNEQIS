@@ -4,6 +4,8 @@
 
 The v1 receiver uses the sealed `syneqis-wire` ResearchResult decoder. Its offline input schema vocabulary covers closed objects of bounded integers, with an absolute HTTPS schema ID, the Draft 2020-12 dialect and explicit required keys. Unsupported schema vocabularies return an error. The comparison preserves the reported outcome, resource budget and gaps. It operates on local bytes and has no execution or effect interface.
 
+For a `CHECKED_SCOPED` report the receiver counts the raw bytes of the referenced output and requires that count to fit the request's `output_bytes` ceiling. It accepts an output exactly at the limit and rejects an oversized one with `OUTPUT_BUDGET_EXCEEDED`. Reports with an exhausted, incomplete, invalid or unverified status can preserve oversized output as evidence. The receiver binds the declared wall time, memory and step ceilings to the request. Evidence of actual time, peak memory and executed steps comes from external observation.
+
 Run `cargo test --frozen -p syneqis-research-contracts` in the product workspace. To replay the externally stored covered and exhausted R00-v1 development vectors, set `SYNEQIS_R00_VECTORS` to the companion’s `r00-profile/vectors` directory and run `cargo test --frozen -p syneqis-research-contracts --test frozen_vectors -- --ignored`. The replay compares canonical bytes and digests for all nine stored preimages.
 
 ## Local checker

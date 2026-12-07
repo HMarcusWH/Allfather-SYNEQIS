@@ -95,6 +95,7 @@ fn diagnostic(e: Error) -> &'static str {
         Error::Wire => "INVALID_WIRE",
         Error::Shape => "INVALID_SHAPE",
         Error::Limit => "LIMIT",
+        Error::OutputBudget => "OUTPUT_BUDGET_EXCEEDED",
         Error::Binding => "BINDING_MISMATCH",
         Error::MissingBytes => "MISSING_PAYLOAD",
         Error::Catalogue => "CATALOGUE_MISMATCH",

@@ -132,7 +132,7 @@ fn roles_from_other_actors_workspaces_or_inactive_assignments_cannot_supply_a_ma
         ),
         (
             r#""roles": [{"role_id":"reviewer","status":"ACTIVE"}]"#,
-            r#""roles": [{"role_id":"reviewer","status":"RETIRED"}]"#,
+            r#""roles": [{"role_id":"reviewer","status":"SUPERSEDED"}]"#,
             Denial::PermissionNotGranted,
         ),
         (
@@ -192,7 +192,7 @@ fn missing_foreign_and_suspended_principals_or_workspaces_preserve_refusal_order
         ),
         (
             r#""workspace_id":"lab","tenant_id":"north","status":"ACTIVE""#,
-            r#""workspace_id":"lab","tenant_id":"north","status":"RETIRED""#,
+            r#""workspace_id":"lab","tenant_id":"north","status":"CLOSED""#,
             Denial::WorkspaceNotActive,
         ),
     ] {
@@ -281,4 +281,132 @@ fn ambiguous_rows_and_inconsistent_membership_tenancy_are_rejected() {
             ..
         })
     ));
+}
+
+#[test]
+fn every_declared_table_must_arrive_even_for_a_missing_tenant() {
+    let empty_tenants = SAMPLE.replace(r#"[{"tenant_id":"north","status":"ACTIVE"}]"#, "[]");
+    assert_eq!(
+        accepted(evaluate(&empty_tenants)),
+        AccessFinding::Denied(Denial::TenantNotActive)
+    );
+    for table in [
+        "operators",
+        "workspaces",
+        "workspace_memberships",
+        "roles",
+        "role_permissions",
+    ] {
+        let missing =
+            empty_tenants.replace(&format!(r#""{table}":"#), &format!(r#""absent_{table}":"#));
+        assert!(
+            matches!(
+                evaluate(&missing),
+                Err(Fault {
+                    code: FaultCode::Shape,
+                    ..
+                })
+            ),
+            "accepted absent {table}"
+        );
+    }
+}
+
+#[test]
+fn malformed_unmatched_facts_invalidate_the_whole_projection() {
+    let other_actor = SAMPLE.replace(r#""principal_id":"auditor""#, r#""principal_id":"other""#);
+    for (old, new) in [
+        (
+            r#""principal_type":"OPERATOR""#,
+            r#""principal_type":"SYSTEM""#,
+        ),
+        (
+            r#""valid_from":"2030-01-01T12:00:00.000Z""#,
+            r#""valid_from":"2030-02-30T12:00:00.000Z""#,
+        ),
+        (
+            r#""valid_until":"2030-01-01T13:00:00.000Z""#,
+            r#""valid_until":10"#,
+        ),
+        (
+            r#""operator_id":"auditor","tenant_id":"north""#,
+            r#""operator_id":"auditor","tenant_id":false"#,
+        ),
+        (
+            r#""workspace_id":"lab","tenant_id":"north","status":"ACTIVE""#,
+            r#""workspace_id":"lab","tenant_id":"north","status":"RETIRED""#,
+        ),
+        (
+            r#""roles": [{"role_id":"reviewer","status":"ACTIVE"}]"#,
+            r#""roles": [{"role_id":"reviewer","status":null}]"#,
+        ),
+        (
+            r#""roles": [{"role_id":"reviewer","status":"ACTIVE"}]"#,
+            r#""roles": [{"role_id":"reviewer","status":"RETIRED"}]"#,
+        ),
+        (
+            r#""role_permissions": [{"role_id":"reviewer","permission_key":"evidence.read"}]"#,
+            r#""role_permissions": [{"role_id":"reviewer","permission_key":12}]"#,
+        ),
+    ] {
+        let changed = other_actor.replace(old, new);
+        assert_ne!(changed, other_actor);
+        assert!(
+            matches!(
+                evaluate(&changed),
+                Err(Fault {
+                    code: FaultCode::Shape,
+                    ..
+                })
+            ),
+            "accepted malformed {new}"
+        );
+    }
+    let other_workspace = SAMPLE.replace(
+        r#""workspaces": ["#,
+        r#""workspaces": [{"workspace_id":"elsewhere","tenant_id":7,"status":false},"#,
+    );
+    assert!(matches!(
+        evaluate(&other_workspace),
+        Err(Fault {
+            code: FaultCode::Shape,
+            ..
+        })
+    ));
+    let overwidth = other_actor.replace(
+        r#""principal_id":"other""#,
+        &format!(r#""principal_id":"{}""#, "é".repeat(37)),
+    );
+    assert!(matches!(
+        evaluate(&overwidth),
+        Err(Fault {
+            code: FaultCode::Shape,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn every_primary_key_is_checked_before_evaluating_authority() {
+    let empty_tenants = SAMPLE.replace(r#"[{"tenant_id":"north","status":"ACTIVE"}]"#, "[]");
+    let grant = r#"{"role_id":"reviewer","permission_key":"evidence.read"}"#;
+    for document in [SAMPLE, &empty_tenants] {
+        let duplicate = document.replace(grant, &format!("{grant},{grant}"));
+        assert!(matches!(
+            evaluate(&duplicate),
+            Err(Fault {
+                code: FaultCode::Conflict,
+                ..
+            })
+        ));
+    }
+    let other_method = r#"{"role_id":"reviewer","permission_key":"mission.read"}"#;
+    let other_role = r#"{"role_id":"other-role","permission_key":"evidence.read"}"#;
+    let distinct_pairs = SAMPLE.replace(grant, &format!("{grant},{other_method},{other_role}"));
+    assert_eq!(
+        accepted(evaluate(&distinct_pairs)),
+        AccessFinding::Matched {
+            role_ids: vec!["reviewer".into()]
+        }
+    );
 }

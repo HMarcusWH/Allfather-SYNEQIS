@@ -17,7 +17,7 @@ def wire(value):
     return digest(canonical(value), "syneqis-wire-v1")
 
 
-def example(result_schema):
+def example(result_schema, *, output_bytes=128, output_value=b"2", status="CHECKED_SCOPED"):
     payloads = {}
 
     def raw(data):
@@ -35,7 +35,7 @@ def example(result_schema):
         "type": "r00.policy.v1", "declared_input": input_, "operation_revision": "1",
         "model": model, "assumptions": [],
     }))
-    budget = {"steps": 4, "wall_ms": 100, "output_bytes": 128, "memory_bytes": 4096}
+    budget = {"steps": 4, "wall_ms": 100, "output_bytes": output_bytes, "memory_bytes": 4096}
     request = {"type": "r00.request.v1", "service": "example-count", "operation": "count",
                "revision": "1", "budget": budget, "policy": policy, "target": target, "input": input_}
     schema = {"$id": "https://example.invalid/count/v1", "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -48,11 +48,11 @@ def example(result_schema):
           "input_schema": raw(canonical(schema)), "output_schema": raw(result_schema)}
     catalogue = {"type": "r00.catalogue.v1", "entries": [op]}
     observation = raw(b"The independently counted value was two")
-    output = raw(b"2")
+    output = raw(output_value)
     result = {"schema_version": "1.0", "result_id": "finite-count-example", "service_id": "example-count",
               "service_release": "1", "operation_id": "count", "target_digest": target["digest"],
               "input_digest": input_["digest"], "assumptions": [], "resource_budget": budget,
-              "result_status": "CHECKED_SCOPED", "output_ref": "sha256:" + output["hex"], "checker_release": checker,
+              "result_status": status, "output_ref": "sha256:" + output["hex"], "checker_release": checker,
               "receipt_refs": ["sha256:" + observation["hex"]], "residuals": []}
     report = {"type": "r00.checker-report.v1", "checker": checker, "checker_source": source,
               "catalogue": wire(catalogue), "request": wire(request), "result": wire(result), "policy": policy["digest"],
