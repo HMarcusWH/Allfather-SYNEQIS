@@ -1,0 +1,15 @@
+{
+  "schema": "syneqis-m02-evidence-read/v1",
+  "observed_at": "2030-01-01T12:00:00.000Z",
+  "scope": {"source_system":"demo", "tenant":"north", "workspace":"lab"},
+  "tenants": [{"tenant_id":"north","status":"ACTIVE"}],
+  "operators": [{"operator_id":"auditor","tenant_id":"north","status":"ACTIVE"}],
+  "workspaces": [{"workspace_id":"lab","tenant_id":"north","status":"ACTIVE"}],
+  "workspace_memberships": [{
+    "membership_id":"member-1","tenant_id":"north","workspace_id":"lab","principal_type":"OPERATOR",
+    "principal_id":"auditor","role_id":"reviewer","status":"ACTIVE",
+    "valid_from":"2030-01-01T12:00:00.000Z","valid_until":"2030-01-01T13:00:00.000Z"
+  }],
+  "roles": [{"role_id":"reviewer","status":"ACTIVE"}],
+  "role_permissions": [{"role_id":"reviewer","permission_key":"evidence.read"}]
+}

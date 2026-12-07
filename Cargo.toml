@@ -7,6 +7,8 @@ members = [
     "crates/source",
     "crates/verifier",
     "crates/wire",
+    "modules/authority/identity",
     "modules/kernel",
     "modules/storage",
+    "research/contracts",
 ]

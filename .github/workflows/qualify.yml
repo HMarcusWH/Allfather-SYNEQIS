@@ -26,6 +26,8 @@ jobs:
           python3 -B tools/replay_public_baseline.py --check-source build/lineage/baseline.json
           python3 -B -m unittest discover -s tests -p 'test_public_baseline.py'
           python3 -B tests/test_product_workspace.py
+          python3 -B tests/test_stage_product.py
+          python3 -B -m unittest discover -s math/encabulator -p 'test_*.py'
       - name: Exercise offline wire schema staging with public examples
         run: python3 -B tests/test_stage_wire_schemas.py
       - name: Detect workspace
@@ -60,7 +62,9 @@ jobs:
             python3 -B tools/check_public_bootstrap.py --workspace
           fi
       - name: Build locked offline workspace
-        run: cargo +1.85.1 build --workspace --release --frozen --target x86_64-unknown-linux-gnu
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$PWD=/syneqis-core" cargo +1.85.1 build \
+            --workspace --release --frozen --offline --target x86_64-unknown-linux-gnu
       - name: Public build and unit test smoke check (not independent qualification)
         run: cargo +1.85.1 test --workspace --frozen --target x86_64-unknown-linux-gnu
       - name: Trace a synthetic producer record through export and offline inspection
@@ -69,6 +73,7 @@ jobs:
           python3 -B tests/test_public_export_scope.py
           python3 -B tests/test_native_record_store.py
           python3 -B tests/test_public_revoked_fixture.py
+          python3 -B tests/test_access_replay.py
       - name: Reproduce the public baseline when its receipt or replay tools change
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -87,7 +92,7 @@ jobs:
           PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null &&
-            git diff --quiet "$PREVIOUS" HEAD -- build/product-workspace-v1.json tools/replay_public_baseline.py
+            git diff --quiet "$PREVIOUS" HEAD -- build/product-workspace-v1.json tools/replay_public_baseline.py tools/stage_product.py math/encabulator docs/installed-development-build.md
           then
             exit 0
           fi
@@ -95,5 +100,11 @@ jobs:
           receipt="$RUNNER_TEMP/product-build-receipt.json"
           python3 -B tools/replay_public_baseline.py --product "$revision" > "$receipt"
           python3 -B tools/replay_public_baseline.py --product "$revision" --check-source "$receipt"
+          install="$RUNNER_TEMP/syneqis-product"
+          python3 -B tools/stage_product.py --revision "$revision" --receipt "$receipt" \
+            --release-dir target/x86_64-unknown-linux-gnu/release --output "$install"
+          case_dir="$install/share/syneqis/encabulator/affine"
+          "$install/bin/syneqis-re2-check" "$case_dir/proof.json" "$case_dir/goal.json" "$case_dir/policy.json"
+          "$install/bin/syneqis-re2-check" rational-add "$install/share/syneqis/encabulator/rational.json"
       - name: Claim ceiling
         run: echo 'Public build/test observations only; no owner authorization or product qualification.'

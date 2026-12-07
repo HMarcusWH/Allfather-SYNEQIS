@@ -40,6 +40,16 @@ The [identity kernel](../modules/kernel/) preserves the six-field wire reference
 
 The [storage module](../modules/storage/) owns the local SQLite session used by both producer and recipient. Their original databases retain their respective schemas. A dedicated record store adds ordered batch import and readback of native revisions. The producer fixture observes a persisted pre-claim revocation before creating any effect. The product still needs mapping and migration of donor tables, authenticated identity and the decision lifecycle.
 
+### Native research contracts
+
+The [R00 receiver](../research/contracts/) checks a research submission against separately supplied commitments for its catalogue and checker report. The standalone `syneqis-research-check` command verifies the bindings to the submitted request, result, evidence and residuals within the supported input schema. The crate includes a runnable finite-count example. An exhausted or incomplete run retains its reported status.
+
+### Evidence access and exact computation
+
+The [native identity module](../modules/authority/identity/) evaluates a recorded operator’s `evidence.read` permission using an independently pinned snapshot of the M02 tables. `syneqis-cli inspect-access` opens the store read-only and returns the historical match or refusal at the supplied instant. Current caller authentication and issuing an approval remain open.
+
+The [Encabulator checker](../math/encabulator/README.md) replays the six rules of a bounded affine minimum certificate and implements the donor’s bounded exact rational addition contract. Its example, source provenance and Apache-2.0 notices ship in the [offline development distribution](product-install.md).
+
 ## Work that opens after CORE
 
 | Workstream | Source and work inside SYNEQIS | First observable result |

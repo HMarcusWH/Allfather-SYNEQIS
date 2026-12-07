@@ -1,0 +1,152 @@
+{
+  "conclusion": "minimum",
+  "format": "riemann-encabulator/proof-v1",
+  "statement": {
+    "point": [
+      "1",
+      "2"
+    ],
+    "problem": {
+      "constraints": [
+        [
+          "1",
+          "0"
+        ],
+        [
+          "2",
+          "0"
+        ]
+      ],
+      "hessian": [
+        [
+          "-1",
+          "0"
+        ],
+        [
+          "0",
+          "2"
+        ]
+      ],
+      "linear": [
+        "0",
+        "-4"
+      ],
+      "rhs": [
+        "1",
+        "2"
+      ]
+    },
+    "type": "uniqueGlobalMinimum",
+    "value": "-9/2"
+  },
+  "steps": [
+    {
+      "id": "problem",
+      "premises": [],
+      "rule": "quadraticProblem",
+      "witness": {
+        "constraints": [
+          [
+            "1",
+            "0"
+          ],
+          [
+            "2",
+            "0"
+          ]
+        ],
+        "hessian": [
+          [
+            "-1",
+            "0"
+          ],
+          [
+            "0",
+            "2"
+          ]
+        ],
+        "linear": [
+          "0",
+          "-4"
+        ],
+        "rhs": [
+          "1",
+          "2"
+        ]
+      }
+    },
+    {
+      "id": "feasible",
+      "premises": [
+        "problem"
+      ],
+      "rule": "affineFeasibility",
+      "witness": {
+        "point": [
+          "1",
+          "2"
+        ]
+      }
+    },
+    {
+      "id": "basis",
+      "premises": [
+        "problem"
+      ],
+      "rule": "kernelBasis",
+      "witness": {
+        "basisRows": [
+          1
+        ],
+        "columns": [
+          [
+            "0",
+            "1"
+          ]
+        ],
+        "constraintColumns": [
+          0
+        ],
+        "constraintRows": [
+          0
+        ]
+      }
+    },
+    {
+      "id": "positive",
+      "premises": [
+        "basis"
+      ],
+      "rule": "positiveOnKernel",
+      "witness": {
+        "diagonal": [
+          "2"
+        ],
+        "lower": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "stationary",
+      "premises": [
+        "feasible",
+        "basis"
+      ],
+      "rule": "stationaryOnKernel",
+      "witness": null
+    },
+    {
+      "id": "minimum",
+      "premises": [
+        "feasible",
+        "positive",
+        "stationary"
+      ],
+      "rule": "uniqueGlobalMinimum",
+      "witness": null
+    }
+  ]
+}

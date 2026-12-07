@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -69,12 +69,44 @@ def product_artifacts(revision):
     return tuple(sorted(names))
 
 
+def product_source_assets(revision):
+    manifest = json.loads(git(ROOT, "show", revision + ":build/product-workspace-v1.json"))
+    assets = manifest.get("source_assets", {})
+    require(isinstance(assets, dict), "Invalid source asset inventory")
+    used = {("lib/" if n.endswith(".rlib") else "bin/") + n for n in product_artifacts(revision)}
+    for dest, src in assets.items():
+        for name in (dest, src):
+            require(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_./-]+", name),
+                    "Invalid source asset path")
+            path = PurePosixPath(name)
+            require(path.parts and not path.is_absolute() and ".." not in path.parts
+                    and str(path) == name, "Invalid source asset path")
+        path = PurePosixPath(dest)
+        require(len(path.parts) >= 2 and path.parts[0] in {"bin", "share"}, "Invalid asset destination")
+        require(dest not in used, "Duplicate asset destination")
+        used.add(dest)
+    require(not any(str(p) in used for name in used for p in PurePosixPath(name).parents),
+            "Overlapping asset destinations")
+    return assets
+
+
+def source_asset_hashes(source):
+    inventory = {f["path"]: f for f in source["files"]}
+    hashes = {}
+    for dest, src in product_source_assets(source["commit"]).items():
+        entry = inventory.get(src)
+        require(entry and entry["mode"] in {"100644", "100755"}, f"Missing regular source asset: {src}")
+        hashes[dest] = entry["sha256"]
+    return hashes
+
+
 def read_receipt(path, source, pins, names=ARTIFACTS, schema=FORMAT):
     receipt = json.loads(path.read_bytes())
     require(isinstance(receipt, dict) and receipt.get("schema") == schema, "Unknown receipt format")
     require(receipt.get("source") == source, "Receipt source differs from the selected Git revision")
     builds = receipt.get("builds")
     require(isinstance(builds, list) and len(builds) == 2, "Expected two build observations")
+    expected_assets = source_asset_hashes(source) if schema == PRODUCT_FORMAT else {}
     for build in builds:
         require(isinstance(build, dict), "Invalid build observation")
         check_toolchain(build.get("rustc"), build.get("cargo"), pins)
@@ -82,6 +114,8 @@ def read_receipt(path, source, pins, names=ARTIFACTS, schema=FORMAT):
                 "Wrong build target or profile")
         passed = build.get("cargo_test_passed")
         require(type(passed) is int and passed >= 0, "Invalid Cargo test count")
+        if schema == PRODUCT_FORMAT:
+            require(build.get("source_assets_sha256", {}) == expected_assets, "Product source asset SHA-256 mismatch")
         artifacts = build.get("artifacts_sha256")
         require(isinstance(artifacts, dict) and set(artifacts) == set(names),
                 "Expected all named release artifacts")
@@ -131,8 +165,15 @@ def build_once(root, revision, pins, names=ARTIFACTS, product=False):
         require(actual == set(names), f"Release artifact inventory differs: {sorted(actual ^ set(names))}")
     artifacts = {name: hashlib.sha256((release / name).read_bytes()).hexdigest() for name in names}
     require(not git(checkout, "status", "--porcelain"), "Build changed the checkout")
-    return {"rustc": compiler, "cargo": cargo, "target": target, "profile": "release",
-            "cargo_test_passed": sum(map(int, counts)), "artifacts_sha256": artifacts}
+    result = {"rustc": compiler, "cargo": cargo, "target": target, "profile": "release",
+              "cargo_test_passed": sum(map(int, counts)), "artifacts_sha256": artifacts}
+    if product:
+        result["source_assets_sha256"] = {}
+        for dest, src in product_source_assets(revision).items():
+            path = checkout / src
+            require(path.resolve() == path and path.is_file(), f"Missing regular source asset: {src}")
+            result["source_assets_sha256"][dest] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
 
 
 def main():
