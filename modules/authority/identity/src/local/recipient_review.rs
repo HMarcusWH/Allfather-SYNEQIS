@@ -698,4 +698,53 @@ mod tests {
         assert_eq!(again.review.expect("historical root").canonical_wire_bytes(),root.canonical_wire_bytes());
         assert_eq!(count(&mut upgraded,"recipient_review_corrections"),0);
     }
+
+    #[test]
+    fn exact_syrv_v2_upgrade_preserves_correction_and_authority_history() {
+        let f=Fixture::new();
+        let inbox=ok(InboxIdentity::capture(&f.inbox));
+        let path=inbox.review_path();
+        let mut authority=LocalAuthority{db:ok(SqliteSession::open(&path)),poisoned:false};
+        ok(authority.db.execute("PRAGMA recursive_triggers=ON",&[]));
+        ok(authority.db.execute("PRAGMA journal_mode=WAL",&[]));
+        ok(authority.tx(|db|{
+            create_schema(db,v2_schema())?;
+            db.execute("PRAGMA application_id=0x53595256",&[])?;
+            db.execute("PRAGMA user_version=2",&[])?;
+            db.execute("INSERT INTO recipient_review_config(singleton,inbox_path,inbox_device,inbox_inode) VALUES(1,?,?,?)",&inbox.row()?)?;
+            Ok(())
+        }));
+        let mut a=RecipientReviewAuthority{authority,inbox};
+        ok(a.install_policy(None,f.policy.as_bytes(),&RawDigest::of(f.policy.as_bytes())));
+        let session=ok(a.issue_session(&reviewer(),300));
+        let scope=ok(fixture_scope());
+        let root=ok(a.submit_initial_review(&session.secret,&scope,&f.request())).review.expect("v2-store initial review");
+        let (id,pin)=review_identity(&root);
+        let session=enable_correction(&mut a,&f);
+        let request=correction_request(&f,&id,&pin);
+        let correction=ok(a.submit_correction(&session.secret,&scope,&request)).review.expect("v2-store correction");
+        let mut saved=Vec::new();
+        for table in ["authority_policies","authority_sessions","authority_revocations","authority_evaluations",
+            "recipient_review_config","recipient_initial_reviews","recipient_review_attempts",
+            "recipient_review_corrections","recipient_correction_attempts"] {
+            saved.push((table,ok(a.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[]))));
+        }
+        let guard=ok(one(ok(a.authority.db.execute("SELECT sql FROM sqlite_schema WHERE name='recipient_correction_authority'",&[]))));
+        let [SqlValue::Text(guard)]=guard.as_slice() else{panic!("old guard text")};
+        ok(a.authority.db.execute("DROP TRIGGER recipient_correction_authority",&[]));
+        assert!(a.authority.tx(|db|admit(db,&a.inbox)).is_err());
+        assert_eq!(ok(number(&mut a.authority.db,"PRAGMA user_version")),2);
+        assert_eq!(ok(number(&mut a.authority.db,"SELECT count(*) FROM sqlite_schema WHERE name='recipient_release_supersessions'")),0);
+        ok(a.authority.db.execute(guard,&[]));
+        drop(a);
+        let mut upgraded=ok(RecipientReviewAuthority::open(&f.inbox));
+        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),3);
+        for (table,rows) in saved {
+            assert_eq!(ok(upgraded.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);
+        }
+        let replay=ok(upgraded.submit_correction(&session.secret,&scope,&request));
+        assert_eq!(replay.result,"EXISTING");
+        assert_eq!(replay.review.expect("retained correction").canonical_wire_bytes(),correction.canonical_wire_bytes());
+        assert_eq!(count(&mut upgraded,"recipient_release_supersessions"),0);
+    }
 }

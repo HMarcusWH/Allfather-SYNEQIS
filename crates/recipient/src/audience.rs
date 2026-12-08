@@ -455,3 +455,31 @@ mod tests {
             format!("intent-{}",hexadecimal(&WireV1::digest_checked_wire(&subject).sha256)));
     }
 }
+
+#[cfg(test)]
+mod versioned_identity_tests {
+    use super::*;
+    #[test]
+    fn fixed_audience_and_version_keys_are_distinct_and_not_interchangeable() {
+        let ids=[
+            ("review-full",ReleaseVersion::V1,"intent-9dfd6b68febc3783d12a92c21bc7a4c2068dcd5398c8c5a7587d1b2e4de5184e"),
+            ("review-full",ReleaseVersion::V2,"intent-53ede8826f419fe30fe4c7605a225787ced2cd1bd3271c6a379cf30ed3a93855"),
+            ("review-limited",ReleaseVersion::V1,"intent-5f642bb6056723a5a8adc6a774b19dae8557ab968ba3c08a3538ec901d79cf1f"),
+            ("review-limited",ReleaseVersion::V2,"intent-6b81da302c6cb4ab4be46832874de8d74c12c4f642c574e411f2eb62707c90ce"),
+        ];
+        for (audience,version,wanted) in ids {
+            let ns=n10_for(audience,version).ok().expect("fixed namespace");
+            let subject=NativeRef::try_from_wire(version.subject_bytes(),&limits()).ok().expect("native reference");
+            let key=ns.key(&subject).ok().expect("canonical key");
+            assert_eq!(ns.id(&subject).ok().expect("intent"),wanted);
+            assert_eq!(ns.decode_key(&key).ok().expect("decode").canonical_wire_bytes(),version.subject_bytes());
+            for (other_audience,other_version,_) in ids {
+                if audience!=other_audience||version!=other_version {
+                    assert!(n10_for(other_audience,other_version).ok().unwrap().decode_key(&key).is_err());
+                }
+            }
+            assert!(Namespace::Legacy.decode_key(&key).is_err());
+            assert!(ns.require_review_profile().is_err());
+        }
+    }
+}
