@@ -12,7 +12,7 @@ use super::demo_authority::{open_new_at, DATABASE};
 use super::{fault, hex, limits, success};
 
 pub(super) const POLICY: &[u8] = include_bytes!("approval_demo_policy.json");
-const POLICY_PIN: &str = "a37d738029b8afc5ea14ea16e4b5f845fb8f9eeddfc6cc57f7da30a16a2cdb5a";
+pub(super) const POLICY_PIN: &str = "a37d738029b8afc5ea14ea16e4b5f845fb8f9eeddfc6cc57f7da30a16a2cdb5a";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {

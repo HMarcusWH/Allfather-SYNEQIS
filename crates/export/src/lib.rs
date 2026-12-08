@@ -17,6 +17,8 @@ mod error;
 mod joins;
 mod package_paths;
 
+pub use bundle::PreparedBundle;
+
 pub struct ExportV1;
 
 impl ApiFBBD9BFE814A for ExportV1 {

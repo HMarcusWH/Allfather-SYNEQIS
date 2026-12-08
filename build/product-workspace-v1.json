@@ -18,6 +18,7 @@
         "syneqis-identity",
         "syneqis-kernel",
         "syneqis-recipient",
+        "syneqis-release",
         "syneqis-source",
         "syneqis-storage",
         "syneqis-wire"
@@ -93,6 +94,14 @@
         "syneqis-wire"
       ]
     },
+    "syneqis-release": {
+      "path": "modules/release",
+      "requires": [
+        "syneqis-export",
+        "syneqis-kernel",
+        "syneqis-wire"
+      ]
+    },
     "syneqis-research-contracts": {
       "path": "research/contracts",
       "requires": [
@@ -135,6 +144,7 @@
     "libsyneqis_monitoring.rlib",
     "libsyneqis_proposals.rlib",
     "libsyneqis_recipient.rlib",
+    "libsyneqis_release.rlib",
     "libsyneqis_research_contracts.rlib",
     "libsyneqis_source.rlib",
     "libsyneqis_storage.rlib",
@@ -149,20 +159,22 @@
     "bin/syneqis-ffbbp-check": "math/ffbbp/finite_observation.py",
     "bin/syneqis-permansson": "math/permansson/residence.py",
     "bin/syneqis-re2-check": "math/encabulator/verify_affine.py",
-    "share/syneqis/START-HERE.md": "docs/installed-development-build.md",
+    "bin/syneqis-release-check": "modules/release/check_release.py",
     "share/syneqis/assurance/README.md": "modules/assurance/replay/README.md",
-    "share/syneqis/encabulator/LICENSE": "math/encabulator/LICENSE",
-    "share/syneqis/encabulator/NOTICE": "math/encabulator/NOTICE",
-    "share/syneqis/encabulator/README.md": "math/encabulator/README.md",
     "share/syneqis/encabulator/affine/goal.json": "math/encabulator/examples/affine/goal.json",
     "share/syneqis/encabulator/affine/policy.json": "math/encabulator/examples/affine/policy.json",
     "share/syneqis/encabulator/affine/proof.json": "math/encabulator/examples/affine/proof.json",
+    "share/syneqis/encabulator/LICENSE": "math/encabulator/LICENSE",
+    "share/syneqis/encabulator/NOTICE": "math/encabulator/NOTICE",
     "share/syneqis/encabulator/rational.json": "math/encabulator/examples/rational.json",
+    "share/syneqis/encabulator/README.md": "math/encabulator/README.md",
     "share/syneqis/examples/evidence_read.json": "modules/authority/identity/tests/fixtures/evidence_read.json",
     "share/syneqis/examples/finite_count.py": "research/contracts/examples/finite_count.py",
-    "share/syneqis/ffbbp/README.md": "math/ffbbp/README.md",
     "share/syneqis/ffbbp/erasing-channel.json": "math/ffbbp/erasing-channel.json",
+    "share/syneqis/ffbbp/README.md": "math/ffbbp/README.md",
     "share/syneqis/permansson/README.md": "math/permansson/README.md",
-    "share/syneqis/permansson/residence.json": "math/permansson/examples/residence.json"
+    "share/syneqis/permansson/residence.json": "math/permansson/examples/residence.json",
+    "share/syneqis/release/README.md": "modules/release/README.md",
+    "share/syneqis/START-HERE.md": "docs/installed-development-build.md"
   }
 }

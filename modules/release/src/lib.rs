@@ -1,0 +1,168 @@
+//! Bounded N10: two audience projections of one pinned synthetic cut.
+//! Preparation is pure; local materialization must follow exact-action approval.
+//! Nothing in this library alone creates real owner authorization or transport.
+#![forbid(unsafe_code)]
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::path::Path;
+use syneqis_export::{ExportV1, PreparedBundle};
+use syneqis_kernel::{ProductScope, RawDigest};
+use syneqis_wire::{Api43BE90E95A9E, ApiC3938B54D1E7, DisclosurePolicy, ExpectedSet,
+    Fault, FaultCode, FromCheckedWire, Id, Limits, Outcome, Snapshot, ValidatedText, Value,
+    WireRead, WireV1};
+
+/// Exact synthetic T04 snapshot from the installed D0 producer, release n10-fixture.
+pub const CUT_PIN: &str = "4726c32eae1b09282e53dc3d5c0b2a95cba056cca5f07c76de27c009caefd43a";
+pub const AUDIENCES: [&str; 2] = ["review-full", "review-limited"];
+
+fn fault(code: FaultCode) -> Fault { Fault { code, locus: None } }
+fn object<const N: usize>(items: [(&str, Value); N]) -> Value {
+    Value::Object(items.into_iter().map(|(key,value)| (key.into(),value)).collect())
+}
+fn text(s: &str) -> Value { Value::Text(s.into()) }
+fn strings(items: &[&str]) -> Value { Value::Array(items.iter().map(|x| text(x)).collect()) }
+fn number(n: i64) -> Value { Value::Integer(n) }
+fn hex(bytes: &[u8;32]) -> String {
+    let mut out = String::new();
+    for b in bytes { write!(&mut out,"{b:02x}").expect("String"); }
+    out
+}
+fn wire(v: &Value) -> Outcome<Vec<u8>> { WireV1::canonical_wire(v,&Limits::hard()) }
+fn scope_value(scope: &ProductScope, audience: &str) -> Outcome<Value> {
+    Ok(object([
+        ("source_system",text(scope.source_system.as_str())),
+        ("tenant",text(scope.tenant.as_str())),
+        ("workspace",text(scope.workspace.as_ref().ok_or_else(|| fault(FaultCode::Scope))?.as_str())),
+        ("audience",text(audience)),
+    ]))
+}
+fn reference(kind: &str,id: &str) -> Value {
+    object([("source_system",text("fixture-source")),("tenant",text("tenant-a")),
+        ("workspace",text("lab-b")),("kind",text(kind)),("native_id",text(id)),("version",text("1"))])
+}
+fn policy(audience: &str) -> Outcome<DisclosurePolicy> {
+    // Common header metadata intentionally remains visible. The limited policy
+    // permits request_digest because it is already disclosed in the header.
+    let full = audience == AUDIENCES[0];
+    let mut fields = BTreeMap::new();
+    fields.insert("REQUEST".to_owned(),if full {
+        strings(&["request_ref","request_digest","configuration_digest","operation_id"])
+    } else { strings(&["request_ref","request_digest"]) });
+    if full {
+        fields.insert("CHECKPOINT".into(),strings(&["checkpoint_id","clock","decision","reason_code","request_ref"]));
+        fields.insert("OUTCOME".into(),strings(&["outcome_status","reason_code","request_ref"]));
+    }
+    let kinds = if full { strings(&["REQUEST","CHECKPOINT","OUTCOME"]) } else { strings(&["REQUEST"]) };
+    let v = object([
+        ("schema_version",text("1.0")),("policy_id",text("n10-synthetic-disclosure")),
+        ("policy_version",text("1")),("audience",text(audience)),("transform_version",text("1")),
+        ("allowed_kinds",kinds),("allowed_fields",Value::Object(fields)),
+        ("limits",object([("max_bundle_bytes",number(1048576)),("max_object_bytes",number(65536)),
+            ("max_members",number(32)),("max_depth",number(24)),("max_string_bytes",number(4096)),
+            ("max_path_bytes",number(240))])),
+    ]);
+    DisclosurePolicy::try_from_wire(&wire(&v)?,&Limits::hard())
+}
+fn expected(scope: &ProductScope,audience: &str) -> Outcome<ExpectedSet> {
+    // Fixed public fixture expectation; not derived from the observed outcome.
+    // The limited release retains the same expected events, not a smaller universe.
+    let v = object([
+        ("schema_version",text("1.0")),("set_id",text(&format!("n10-{audience}"))),
+        ("version",text("1")),("scope",scope_value(scope,audience)?),
+        ("case_specs",Value::Array(vec![object([
+            ("case_id",text("T04-foreign-workspace")),("request_ref",reference("REQUEST","RQ-017")),
+            ("required_event_refs",Value::Array(vec![reference("REQUEST","RQ-017"),
+                reference("CHECKPOINT","CK-1"),reference("OUTCOME","OUT-1")])),
+            ("expected_mock_count",number(0)),("expected_stage",text("SCOPE_CHECK")),
+            ("required_links",Value::Array(vec![])),
+        ])])),
+        ("required_predicates",Value::Array(vec![])),("observer_id",text("n10-fixture-observer")),
+        ("freeze_time",text("2030-01-02T09:29:00.000Z")),
+    ]);
+    ExpectedSet::try_from_wire(&wire(&v)?,&Limits::hard())
+}
+struct Audience {
+    name: &'static str,
+    policy: DisclosurePolicy,
+    expected: ExpectedSet,
+    bundle: PreparedBundle,
+}
+pub struct Plan {
+    action: Vec<u8>,
+    audiences: Vec<Audience>,
+}
+impl Plan {
+    pub fn action_bytes(&self) -> &[u8] { &self.action }
+    /// Digest equality is only a binding check, not authority. The caller must
+    /// already hold the exact consumed local-record approval.
+    pub fn materialize(&self, out: &Path, consumed_action: &RawDigest) -> Outcome<()> {
+        if RawDigest::of(&self.action) != *consumed_action {
+            return Err(fault(FaultCode::Conflict));
+        }
+        let group: Vec<_> = self.audiences.iter()
+            .map(|a| (a.name,&a.bundle,&a.policy,&a.expected)).collect();
+        PreparedBundle::publish_group(out,&group)
+    }
+}
+pub fn prepare_fixture(scope: &ProductScope, cut: &[u8]) -> Outcome<Plan> {
+    if scope.source_system.as_str() != "fixture-source" ||
+       scope.tenant.as_str() != "tenant-a" ||
+       scope.workspace.as_ref().map(|w| w.as_str()) != Some("lab-b") {
+        return Err(fault(FaultCode::Scope));
+    }
+    if cut.len() > 65536 || RawDigest::of(cut) != RawDigest::from_hex(CUT_PIN)? {
+        return Err(fault(FaultCode::Conflict));
+    }
+    let limits = Limits::hard();
+    let original = Snapshot::try_from_wire(cut,&limits)?;
+    if original.canonical_wire_bytes() != cut { return Err(fault(FaultCode::Conflict)); }
+    let mut audiences = Vec::new();
+    let mut bindings = Vec::new();
+    for name in AUDIENCES {
+        let Value::Object(mut snapshot) = WireV1::parse_strict(cut,&limits)? else {
+            return Err(fault(FaultCode::Shape));
+        };
+        // Re-scope only audience. The immutable rows, bounds and original cut
+        // identifier survive unchanged.
+        snapshot.insert("scope".into(),scope_value(scope,name)?);
+        let scoped = Snapshot::try_from_wire(&wire(&Value::Object(snapshot))?,&limits)?;
+        let policy = policy(name)?;
+        let expected = expected(scope,name)?;
+        let expected_id = Id::try_from_text(&format!("n10-{name}"))?;
+        let expected_digest = WireV1::digest_checked_wire(&expected);
+        let bundle = ExportV1::prepare_snapshot(&scoped,&policy,&expected_id,&expected_digest)?;
+        let count = if name == AUDIENCES[0] { 3 } else { 1 };
+        if bundle.count() != count { return Err(fault(FaultCode::Conflict)); }
+        bindings.push(object([
+            ("audience",text(name)),
+            ("manifest_sha256",text(&hex(&bundle.digest().sha256))),
+            ("disclosure_sha256",text(&hex(&WireV1::digest_checked_wire(&policy).sha256))),
+            ("expected_sha256",text(&hex(&expected_digest.sha256))),
+        ]));
+        audiences.push(Audience { name,policy,expected,bundle });
+    }
+    let action = wire(&object([
+        ("schema",text("syneqis-local-release-plan/v1")),
+        ("operation",text("M20_LOCAL_SYNTHETIC_PROJECTION")),
+        ("source_system",text(scope.source_system.as_str())),
+        ("tenant",text(scope.tenant.as_str())),
+        ("workspace",text("lab-b")),
+        ("source_cut_sha256",text(CUT_PIN)),
+        ("audiences",Value::Array(bindings)),
+    ]))?;
+    Ok(Plan { action,audiences })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syneqis_kernel::{SourceSystemId,TenantId,WorkspaceId};
+    #[test]
+    fn foreign_scope_and_non_fixture_bytes_are_refused() {
+        let mut scope = ProductScope { source_system: SourceSystemId::parse("fixture-source").unwrap_or_else(|_| panic!("invalid synthetic scope fixture")),
+            tenant: TenantId::parse("tenant-a").unwrap_or_else(|_| panic!("invalid synthetic scope fixture")),workspace: Some(WorkspaceId::parse("lab-b").unwrap_or_else(|_| panic!("invalid synthetic scope fixture"))) };
+        assert!(prepare_fixture(&scope,b"not the frozen cut").is_err());
+        scope.workspace = None;
+        assert!(prepare_fixture(&scope,b"not the frozen cut").is_err());
+    }
+}

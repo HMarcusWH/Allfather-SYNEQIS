@@ -196,6 +196,17 @@ pub(super) fn prepare(
         tenant: TenantId::parse("synthetic")?,
         workspace: Some(WorkspaceId::parse("council-lab")?),
     };
+    prepare_named(db, users, payload, pin, scope, (mission, evidence, objective))
+}
+
+pub(super) fn prepare_named(
+    db: &mut LocalAuthority,
+    users: &Operators,
+    payload: &[u8],
+    pin: RawDigest,
+    scope: ProductScope,
+    (mission, evidence, objective): (&str, &str, &str),
+) -> Outcome<Mission> {
     let fixture = Mission {
         id: MissionId::parse(mission)?,
         author_agent: ValkyrieId::parse("author-agent")?,

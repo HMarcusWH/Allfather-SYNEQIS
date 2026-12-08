@@ -20,6 +20,7 @@ dependencies = [
  "syneqis-identity",
  "syneqis-kernel",
  "syneqis-recipient",
+ "syneqis-release",
  "syneqis-source",
  "syneqis-storage",
  "syneqis-wire",
@@ -100,6 +101,15 @@ name = "syneqis-recipient"
 version = "0.1.0"
 dependencies = [
  "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-release"
+version = "0.1.0"
+dependencies = [
+ "syneqis-export",
+ "syneqis-kernel",
  "syneqis-wire",
 ]
 

@@ -307,7 +307,7 @@ fn snapshot_file(path: &Path, bytes: &[u8]) -> Outcome<()> {
     Err(fault(FaultCode::Busy))
 }
 
-fn command(argv: &[String]) -> Outcome<CliReply> {
+pub(super) fn command(argv: &[String]) -> Outcome<CliReply> {
     let args = flag_values(argv, &["--case", "--db", "--snapshot", "--trace", "--release"])?;
     let case_id = args["--case"];
     let (definition, facts, scenario, variant) = match case_id {

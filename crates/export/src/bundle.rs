@@ -146,11 +146,68 @@ fn add_gap(gaps: &mut BTreeMap<Vec<u8>, Value>, limits: &Limits, value: Value) -
     Ok(())
 }
 
-impl ApiC1E88852D965 for ExportV1 {
-    fn assemble_bundle(
+/// Checked in-memory projection. Preparation performs no filesystem writes.
+/// This is disclosed-byte integrity, not permission to release.
+pub struct PreparedBundle {
+    files: BTreeMap<String, Vec<u8>>,
+    digest: Digest,
+    count: u32,
+}
+impl PreparedBundle {
+    pub fn digest(&self) -> &Digest { &self.digest }
+    pub fn count(&self) -> u32 { self.count }
+
+    /// Atomically materialize a bounded group of already-prepared local bundles.
+    /// The only additional files are checked policy and expected-set documents
+    /// bound in the respective manifests.
+    pub fn publish_group(out: &Path,
+        groups: &[(&str, &Self, &DisclosurePolicy, &ExpectedSet)],
+    ) -> Outcome<()> {
+        if groups.is_empty() || groups.len() > 8 { return Err(fault(FaultCode::Limit)); }
+        let mut files = BTreeMap::new();
+        let mut total = 0usize;
+        let hard = Limits::hard();
+        for &(name, bundle, policy, expected) in groups {
+            if name.is_empty() || name.len() > 64 ||
+                !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
+                return Err(fault(FaultCode::InvalidPath));
+            }
+            let manifest = read(&Manifest::try_from_wire(
+                bundle.files.get("manifest.json").ok_or_else(|| fault(FaultCode::Shape))?, &hard)?)?;
+            let scope = field(&manifest, "scope")?;
+            if as_text(field(scope, "audience")?)? != name ||
+                as_text(field(&read(policy)?, "audience")?)? != name ||
+                WireV1::canonical_wire(scope, &hard)? !=
+                    WireV1::canonical_wire(field(&read(expected)?, "scope")?, &hard)? ||
+                as_text(field(&manifest, "expected_set_id")?)? != as_text(field(&read(expected)?, "set_id")?)? ||
+                as_text(field(field(&manifest, "policy_digest")?, "hex")?)? !=
+                    hex(&WireV1::digest_checked_wire(policy)) ||
+                as_text(field(field(&manifest, "expected_set_digest")?, "hex")?)? !=
+                    hex(&WireV1::digest_checked_wire(expected)) {
+                return Err(fault(FaultCode::Scope));
+            }
+            let mut add = |path: String, data: &[u8]| -> Outcome<()> {
+                total = total.checked_add(data.len()).ok_or_else(|| fault(FaultCode::Limit))?;
+                if total > hard.bundle_bytes as usize || files.len() >= hard.members as usize {
+                    return Err(fault(FaultCode::Limit));
+                }
+                if files.insert(path, data.to_vec()).is_some() {
+                    return Err(fault(FaultCode::Conflict));
+                }
+                Ok(())
+            };
+            for (path, data) in &bundle.files { add(format!("{name}/bundle/{path}"), data)?; }
+            add(format!("{name}/disclosure.json"), policy.canonical_wire_bytes())?;
+            add(format!("{name}/expected.json"), expected.canonical_wire_bytes())?;
+        }
+        publish(out, &files)
+    }
+}
+impl ExportV1 {
+    pub fn prepare_snapshot(
         snapshot: &Snapshot, policy: &DisclosurePolicy, expected_set_id: &Id,
-        expected_set_digest: &Digest, out: &Path,
-    ) -> Outcome<ExportReceipt> {
+        expected_set_digest: &Digest,
+    ) -> Outcome<PreparedBundle> {
         let source = read(snapshot)?;
         let rules = read(policy)?;
         let scope = field(&source, "scope")?;
@@ -232,7 +289,16 @@ impl ApiC1E88852D965 for ExportV1 {
         }
         files.insert("manifest.json".to_owned(), bytes);
         let bundle = WireV1::digest_manifest(&manifest)?;
-        publish(out, &files)?;
-        Ok(ExportReceipt { bundle, directory: out.to_owned(), count })
+        Ok(PreparedBundle { files, digest: bundle, count })
+    }
+}
+impl ApiC1E88852D965 for ExportV1 {
+    fn assemble_bundle(
+        snapshot: &Snapshot, policy: &DisclosurePolicy, expected_set_id: &Id,
+        expected_set_digest: &Digest, out: &Path,
+    ) -> Outcome<ExportReceipt> {
+        let prepared = Self::prepare_snapshot(snapshot, policy, expected_set_id, expected_set_digest)?;
+        publish(out, &prepared.files)?;
+        Ok(ExportReceipt { bundle: prepared.digest, directory: out.to_owned(), count: prepared.count })
     }
 }
