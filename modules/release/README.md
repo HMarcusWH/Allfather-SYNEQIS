@@ -336,3 +336,48 @@ untrusted-origin refusal, cross-version substitutions, concurrency,
 restart, direct reuse of consumed authority and immutable history.
 Positive reliance, withdrawal, restoration, general later release
 versions, and partner-native qualification remain outside this slice.
+
+## N10: bounded reliance contract (preparation and pure replay)
+
+The next native slice lives in
+`crates/recipient/src/governed_review/reliance.rs`. It is deliberately
+read-only and has no activation or withdrawal write route yet. The
+prepared basis checks the exact admitted full-audience receipt, eligible
+fictional trust handoff and separate pin, supported-scoped review and
+pin, and actual durable synthetic acknowledgement and pin. The P05
+readback captures the immutable intent and acknowledgement in one
+schema-checked read transaction. No existing P05 or SYRV table is
+changed by this slice.
+
+The bounded fixture uses a separate evaluation cut at
+2030-01-02T09:37:00.000Z, with validity ending at the earlier of the
+handoff expiry and 2030-01-02T09:40:00.000Z. These are synthetic data
+times, not the actual N03 authentication clock and not operational
+trust assertions. A prepared basis is data, never a permission. The
+later N03 transaction must independently re-read the actual current
+review head, verified supersession history and authority evaluation
+before admitting any reliance event.
+
+The pure reducer accepts ordered observations of independently checked
+committed events for one audience. Positive reliance is possible only
+after an explicit activation fact for the eligible current reviewed
+basis. Selection starts at v1; v2 needs an exact supersession event.
+Receipt, acknowledgement, review and supersession alone remain UNKNOWN.
+An intervening review correction or outgoing supersession permanently
+stales the affected activation; expiry derives STALE without rewriting
+history. Explicit withdrawal pins a prior activation and its exact
+basis and produces WITHDRAWN for that activation. No same-basis
+reactivation, duplicate activation, branching supersession, reversed
+authority order or duplicate withdrawal is admitted. A genuinely new
+review head may support a new separately authorized activation.
+Historical queries use an authority-position cutoff and do not examine
+later event payloads.
+
+This first bounded contract permits withdrawal of an actual activation,
+including a stale one; withdrawal of a never-activated proposed basis
+remains a separate future contract decision. Seven pure transition
+regressions are provided. Persisted events, current N03 permissions,
+independent authenticated history capture, transaction failure tests and
+installed-product lifecycle replay remain to be implemented. The
+unintegrated candidate must not be interpreted as positive reliance,
+production permission or partner qualification.

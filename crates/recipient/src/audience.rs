@@ -188,7 +188,7 @@ impl N10Admission {
         })
     }
 
-    fn trust_eligible(&self, inputs: &ReceiptInputs,version:ReleaseVersion) -> Outcome<bool> {
+    pub(crate) fn trust_eligible(&self, inputs: &ReceiptInputs,version:ReleaseVersion) -> Outcome<bool> {
         let Some(trust) = self.trust.as_ref() else { return Ok(false); };
         let value = read(trust)?;
         Ok(as_text(field(&value,"issuer_id")?)? == "fixture-review-custodian"
