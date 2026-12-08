@@ -94,6 +94,7 @@ pub struct RecipientReviewAuthority {
     inbox:InboxIdentity,
 }
 
+#[derive(Clone,Copy)]
 pub struct ReviewRequest<'a> {
     pub audience:Audience,
     pub intent_id:&'a str,

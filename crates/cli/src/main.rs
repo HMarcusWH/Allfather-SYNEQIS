@@ -10,6 +10,7 @@ use syneqis_wire::{ApiB4CD883AE10B, ApiC3938B54D1E7, CliReply, Digest, DigestPro
 mod export;
 mod fixture;
 mod review;
+mod recipient_review_demo;
 mod records;
 mod access;
 mod capability_demo;
@@ -203,6 +204,7 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("review", args)) => Self::run_review(args),
             Some(("n10-intake", args)) => review::n10_intake(args),
             Some(("n10-local-ack", args)) => review::n10_local_ack(args),
+            Some(("n10-review-demo", args)) => recipient_review_demo::run(args),
             _ => Err(fault(FaultCode::BadArguments)),
         };
         reply(result)

@@ -158,3 +158,48 @@ The schema-2 receiving database uses the separately frozen initializer
 retaining both historical migration digests. The v1 schema is not migrated
 or reinterpreted. Regression checks exercise both initializers, reject
 altered script bytes, and reject opening either inbox under the other profile.
+
+## N10-F06: initial governed recipient review (bounded fixture)
+
+The initial review command lives in the native `RecipientReviewAuthority`
+inside N03 and consumes the checked P05 basis from
+`crates/recipient/src/governed_review.rs`. The two explicit role permissions
+are `recipient.review.full` and `recipient.review.limited`. The trusted
+recipient owner selects the existing schema-2 inbox and separately pins the
+recipient policy. The owner provisions current N03 sessions; the reviewer ID
+is derived from the session, never supplied in a review request. A policy
+replacement invalidates older sessions and each audience is evaluated
+independently.
+
+The fixed sibling `<inbox>.n10-review.sqlite3` is the recipient review ledger
+and N03 authority database for this profile (SYRV application ID, schema 1).
+It binds the selected inbox's canonical path and device/inode; aliases and
+other database profiles are refused. The existing inbox is read-only during
+review and still refuses legacy N10 review writes. Under the trusted local
+owner/private-directory assumption, its version-1 intake row is immutable.
+All current authority checks, review/attempt append and readback use one
+recipient authority writer transaction. No reusable authorization finding
+or caller-created typed Review is accepted by the write route.
+
+An initial review is unique to the exact audience, release lineage/version
+and immutable intake identity, with the fixed `n10-t04-required-events:v1`
+binding. The supplied receipt digest must match the admitted receipt;
+coverage and evidence status are recomputed. The full trusted fixture can
+receive a scoped-support disposition; the limited and untrusted fixtures
+cannot. Human disposition does not confer current reliance (UNKNOWN),
+native assessment (null), formal closure or deployment correspondence.
+The review document's event time is frozen for the synthetic fixture;
+current session/policy evaluation uses the N03 SQLite clock. Retry by the
+same currently authorized actor and exact request returns the original
+review; another actor or a changed request records a conflict.
+
+`n10-review-demo` is an installed synthetic witness, not a production
+login or partner operation. The independent installed observer
+`tools/check_n10_review.py` supplies two pinned reviewer policies and
+actual P05 receipts, then independently reads the review/authority history.
+It tests positive and denied requests, cross-audience substitution,
+revocation, current policy replacement, exact retry, concurrent submission,
+incomplete/untrusted evidence and legacy direct-write refusal. Existing
+P05 schemas/receipts/acknowledgements remain unchanged. Review correction,
+new release versions, supersession, withdrawal, restoration to a new
+inbox inode, external transport and partner qualification remain open.
