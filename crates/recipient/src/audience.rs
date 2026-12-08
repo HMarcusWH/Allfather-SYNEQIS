@@ -11,32 +11,63 @@ use syneqis_wire::*;
 pub(crate) const SUBJECT: &[u8] = br#"{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
 pub(crate) const LINEAGE: &str = "n10-t04-release";
 pub(crate) const VERSION: &str = "1";
+const SUBJECT_V2:&[u8]=br#"{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}"#;
+const CHECKPOINT_V2:&[u8]=br#"{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}"#;
+const OUTCOME_V2:&[u8]=br#"{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}"#;
+
+/// Explicit receiving profile. A native source revision is not inferred
+/// from the offered receipt, a trust change, or a requester's version label.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum ReleaseVersion { V1,V2 }
+impl ReleaseVersion {
+    pub fn as_str(self)->&'static str { match self {Self::V1=>VERSION,Self::V2=>"2"} }
+    pub fn clock(self)->&'static str { match self {Self::V1=>CLOCK,Self::V2=>"2030-01-02T09:31:30.000Z"} }
+    pub fn subject_bytes(self)->&'static [u8] {match self {Self::V1=>SUBJECT,Self::V2=>SUBJECT_V2}}
+    pub(crate) fn refs(self)->[&'static [u8];3] {
+        match self {Self::V1=>[SUBJECT,CHECKPOINT,OUTCOME_REF],Self::V2=>[SUBJECT_V2,CHECKPOINT_V2,OUTCOME_V2]}
+    }
+    pub fn pins(self,audience:&str)->Outcome<(&'static str,&'static str,&'static str,bool)> {
+        n10_for(audience,self)?.pins()
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Namespace {
     Legacy,
-    N10(&'static str),
+    N10(&'static str,ReleaseVersion),
 }
 
-pub(crate) fn n10(audience: &str) -> Outcome<Namespace> {
+pub(crate) fn n10(audience: &str) -> Outcome<Namespace> {n10_for(audience,ReleaseVersion::V1)}
+pub(crate) fn n10_for(audience:&str,version:ReleaseVersion)->Outcome<Namespace>{
     match audience {
-        "review-full" => Ok(Namespace::N10("review-full")),
-        "review-limited" => Ok(Namespace::N10("review-limited")),
+        "review-full" => Ok(Namespace::N10("review-full",version)),
+        "review-limited" => Ok(Namespace::N10("review-limited",version)),
         _ => Err(fault(FaultCode::Scope)),
     }
 }
 
 impl Namespace {
+    pub(crate) fn version(self)->Outcome<ReleaseVersion>{
+        match self {Self::N10(_,version)=>Ok(version),Self::Legacy=>Err(fault(FaultCode::Scope))}
+    }
     pub(crate) fn pins(self) -> Outcome<(&'static str,&'static str,&'static str,bool)> {
         match self {
-            Self::N10("review-full") => Ok((
+            Self::N10("review-full",ReleaseVersion::V1) => Ok((
                 "e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6",
                 "b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028",
                 "956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1",true)),
-            Self::N10("review-limited") => Ok((
+            Self::N10("review-limited",ReleaseVersion::V1) => Ok((
                 "c1e1c5aa31163b826e286e1fa74621eed73d89ec8136f97bb54935bca86e83ec",
                 "614c2f94bcd1bc420ece674f7a00f626ab33e4808a7f1be17123f40b750c870e",
                 "2665ba0032f02e7f4c4cbe3a97bd186f431c87018fe57690412f3fe68108ff50",false)),
+            Self::N10("review-full",ReleaseVersion::V2)=>Ok((
+                "4dc7dad002001632675413a4cdf930948bc49dfa1bba98ddfc75c3b85f22fbb8",
+                "124be078ba22b3117d25e559486b0d551b6366ba774e807bc8f37b9efa067e79",
+                "9c9e8844af3c71af88fe8a3b3b9bad07f6befb23afbdf448a1b35c499bc301ec",true)),
+            Self::N10("review-limited",ReleaseVersion::V2)=>Ok((
+                "01df1f0176267832063a3a09bd02625d56ca08c5e286e277f74c6ba5b027f5db",
+                "79b04ab8385a508e4b6f4f78bab8fefcca8322fe524a5883efb9529733e07ef4",
+                "ea128ff13425cd8c67f0cd2a1199a2fbe3174c7347f745bb373deeb9d8674d73",false)),
             _ => Err(fault(FaultCode::Scope)),
         }
     }
@@ -44,12 +75,12 @@ impl Namespace {
     pub(crate) fn require_review_profile(self) -> Outcome<()> {
         match self {
             Self::Legacy => Ok(()),
-            Self::N10(_) => Err(fault(FaultCode::Unsupported)),
+            Self::N10(..) => Err(fault(FaultCode::Unsupported)),
         }
     }
 
     pub(crate) fn validate_local_ack(self, intent: &Intent, value: &Value) -> Outcome<()> {
-        if let Self::N10(_) = self {
+        if let Self::N10(..) = self {
             let local = format!("local-synthetic-{}", self.id(&intent.key)?);
             if intent.id.as_str() != self.id(&intent.key)?
                 || as_text(field(value, "native_record_id")?)? != local
@@ -61,21 +92,21 @@ impl Namespace {
     }
 
     pub(crate) fn schema_version(self) -> i64 {
-        match self { Self::Legacy => 1, Self::N10(_) => 2 }
+        match self { Self::Legacy => 1, Self::N10(..) => 2 }
     }
 
     pub(crate) fn key(self, subject: &NativeRef) -> Outcome<Vec<u8>> {
         match self {
             Self::Legacy => Ok(subject.canonical_wire_bytes().to_vec()),
-            Self::N10(audience) => {
-                if subject.canonical_wire_bytes() != SUBJECT {
+            Self::N10(audience,version) => {
+                if subject.canonical_wire_bytes() != version.subject_bytes() {
                     return Err(fault(FaultCode::Scope));
                 }
                 wire_bytes(&Value::Object([
                     ("profile".to_owned(), Value::Text("syneqis-audience-intake/v1".to_owned())),
                     ("audience".to_owned(), Value::Text(audience.to_owned())),
                     ("release_lineage".to_owned(), Value::Text(LINEAGE.to_owned())),
-                    ("release_version".to_owned(), Value::Text(VERSION.to_owned())),
+                    ("release_version".to_owned(), Value::Text(version.as_str().to_owned())),
                     ("subject".to_owned(), read(subject)?),
                 ].into_iter().collect()))
             }
@@ -85,7 +116,7 @@ impl Namespace {
     pub(crate) fn decode_key(self, bytes: &[u8]) -> Outcome<NativeRef> {
         let subject = match self {
             Self::Legacy => NativeRef::try_from_wire(bytes, &limits())?,
-            Self::N10(_) => {
+            Self::N10(..) => {
                 let key = WireV1::parse_strict(bytes, &limits())?;
                 NativeRef::try_from_wire(&wire_bytes(&copied(field(&key, "subject")?))?, &limits())?
             },
@@ -112,7 +143,7 @@ impl Namespace {
                     return Err(fault(FaultCode::Scope));
                 }
             },
-            Self::N10(audience) => {
+            Self::N10(audience,_) => {
                 let (manifest_pin,_,_,_) = self.pins()?;
                 if producer != "n10-fixture" || as_text(field(scope, "audience")?)? != audience
                     || hexadecimal(&WireV1::digest_manifest(package.manifest())?.sha256) != manifest_pin
@@ -157,7 +188,7 @@ impl N10Admission {
         })
     }
 
-    fn trust_eligible(&self, inputs: &ReceiptInputs) -> Outcome<bool> {
+    fn trust_eligible(&self, inputs: &ReceiptInputs,version:ReleaseVersion) -> Outcome<bool> {
         let Some(trust) = self.trust.as_ref() else { return Ok(false); };
         let value = read(trust)?;
         Ok(as_text(field(&value,"issuer_id")?)? == "fixture-review-custodian"
@@ -165,7 +196,7 @@ impl N10Admission {
             && as_text(field(&value,"producer_id")?)? == "fixture-source"
             && as_text(field(&value,"producer_release")?)? == "n10-fixture"
             && object(&value)?.get("valid_until").and_then(|value| as_text(value).ok())
-                .is_some_and(|until| until > CLOCK)
+                .is_some_and(|until| until > version.clock())
             && same_digest(&digest_from(field(&value,"package_digest")?)?, &inputs.bundle)
             && same_digest(&digest_from(field(&value,"expected_set_digest")?)?, &inputs.expected)
             && same_digest(&digest_from(field(&value,"policy_digest")?)?, &inputs.policy))
@@ -176,7 +207,9 @@ impl N10Admission {
         -> Outcome<()>
     {
         let (_,expected_pin,policy_pin,full) = namespace.pins()?;
-        let subject = NativeRef::try_from_wire(SUBJECT,&limits())?;
+        let version=namespace.version()?;
+        let [subject_bytes,checkpoint,outcome]=version.refs();
+        let subject = NativeRef::try_from_wire(subject_bytes,&limits())?;
         let id = namespace.intake_identity(&subject, package)?;
         let inputs = RecipientV1::bind_receipt(package, receipt, prerequisites)?;
         let receipt_digest = WireV1::digest_checked_wire(receipt);
@@ -186,16 +219,16 @@ impl N10Admission {
             || hexadecimal(&inputs.policy.sha256) != policy_pin
             || !matches!(inputs.expected.profile, DigestProfile::Wire)
             || !matches!(inputs.policy.profile, DigestProfile::Wire)
-            || inputs.verifier.as_str() != VERIFIER || inputs.at.as_str() != CLOCK
+            || inputs.verifier.as_str() != VERIFIER || inputs.at.as_str() != version.clock()
         {
             return Err(fault(FaultCode::Identity));
         }
         let value = read(receipt)?;
         verify_coverage(package,&value)?;
         let coverage = field(&value,"coverage")?;
-        let expected = BTreeSet::from([SUBJECT.to_vec(), CHECKPOINT.to_vec(), OUTCOME_REF.to_vec()]);
+        let expected = BTreeSet::from([subject_bytes.to_vec(),checkpoint.to_vec(),outcome.to_vec()]);
         let withheld = if full { BTreeSet::new() }
-            else { BTreeSet::from([CHECKPOINT.to_vec(), OUTCOME_REF.to_vec()]) };
+            else { BTreeSet::from([checkpoint.to_vec(),outcome.to_vec()]) };
         if ref_set(field(coverage,"expected")?)? != expected
             || ref_set(field(coverage,"withheld")?)? != withheld
             || !ref_set(field(coverage,"missing")?)?.is_empty()
@@ -208,7 +241,7 @@ impl N10Admission {
         let [_, trust_check, coverage_check, links_check] = checks else {
             return Err(fault(FaultCode::Identity));
         };
-        let trusted = self.trust_eligible(&inputs)?;
+        let trusted = self.trust_eligible(&inputs,version)?;
         let status = if full { "VALID" } else { "INCOMPLETE" };
         let trust_status = if trusted { "VALID" } else { "UNVERIFIED" };
         if as_text(field(trust_check,"status")?)? != trust_status
@@ -235,7 +268,12 @@ impl crate::RecipientV1 {
     pub fn open_n10_audience(path: &std::path::Path, audience: &str)
         -> Outcome<Box<dyn crate::RecipientStore>>
     {
-        crate::store::open_n10(path, n10(audience)?, None)
+        Self::open_n10_audience_for(path,audience,ReleaseVersion::V1)
+    }
+    /// A v2 inbox uses the same immutable P05 schema with distinct keys.
+    pub fn open_n10_audience_for(path:&std::path::Path,audience:&str,version:ReleaseVersion)
+        ->Outcome<Box<dyn crate::RecipientStore>> {
+        crate::store::open_n10(path,n10_for(audience,version)?,None)
     }
 
     /// The actual intake path requires the separately retained receipt pin
@@ -245,8 +283,13 @@ impl crate::RecipientV1 {
         receipt_pin: &Digest, trust: Option<&HandoffTrust>, trust_pin: Option<&Digest>)
         -> Outcome<Box<dyn crate::RecipientStore>>
     {
-        let admission = N10Admission::new(receipt_pin, trust, trust_pin)?;
-        crate::store::open_n10(path, n10(audience)?, Some(admission))
+        Self::open_n10_intake_for(path,audience,ReleaseVersion::V1,receipt_pin,trust,trust_pin)
+    }
+    pub fn open_n10_intake_for(path:&std::path::Path,audience:&str,version:ReleaseVersion,
+        receipt_pin:&Digest,trust:Option<&HandoffTrust>,trust_pin:Option<&Digest>)
+        ->Outcome<Box<dyn crate::RecipientStore>> {
+        let admission=N10Admission::new(receipt_pin,trust,trust_pin)?;
+        crate::store::open_n10(path,n10_for(audience,version)?,Some(admission))
     }
 }
 
