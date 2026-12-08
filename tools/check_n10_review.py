@@ -95,7 +95,9 @@ def check_store(path,receipt_rows,report_cases,expected_cases,policies):
     database=Path(str(path.resolve())+".n10-review.sqlite3")
     with closing(sqlite3.connect(database.as_uri()+"?mode=ro",uri=True)) as db:
         require(db.execute("PRAGMA application_id").fetchone()==(0x53595256,),"wrong recipient authority profile")
-        require(db.execute("PRAGMA user_version").fetchone()==(2,),"wrong recipient authority schema")
+        require(db.execute("PRAGMA user_version").fetchone()==(3,),"wrong recipient authority schema")
+        require(db.execute("SELECT count(*) FROM recipient_release_supersessions").fetchone()==(0,),"initial review created supersession")
+        require(db.execute("SELECT count(*) FROM recipient_supersession_attempts").fetchone()==(0,),"initial review created supersession attempt")
         require(db.execute("SELECT count(*) FROM recipient_review_corrections").fetchone()==(0,),"initial review created a correction")
         require(db.execute("SELECT count(*) FROM recipient_correction_attempts").fetchone()==(0,),"initial review created a correction attempt")
         require(db.execute("PRAGMA integrity_check").fetchone()==("ok",),"review database integrity")

@@ -71,9 +71,9 @@ fn complete(db:&mut SqliteSession,auth:Evaluation,request:&CorrectionRequest<'_>
     Ok(ReviewFinding{authority:auth,result:result.to_owned(),review,original_authority_position:position})
 }
 
-struct Retained {
-    id:String,
-    review:Review,
+pub(super) struct Retained {
+    pub(super) id:String,
+    pub(super) review:Review,
     sequence:i64,
     request_pin:Vec<u8>,
     authority_position:i64,
@@ -89,7 +89,7 @@ fn fields(review:&Review)->Outcome<(String,String,Disposition,String)> {
     Ok((field_text(map,"review_id")?.to_owned(),field_text(map,"reviewer_id")?.to_owned(),
         Disposition::parse(field_text(map,"disposition")?)?,field_text(map,"reason")?.to_owned()))
 }
-fn historical_authority(db:&mut SqliteSession,position:i64,actor:&str,permission:&str)->Outcome<()> {
+pub(super) fn historical_authority(db:&mut SqliteSession,position:i64,actor:&str,permission:&str)->Outcome<()> {
     // Historical authority is checked as it was recorded, not re-evaluated
     // using the current policy/session. The new operation has its own check.
     let row=one(db.execute("SELECT e.actor,e.permission,e.reason,e.source_system,e.tenant,e.workspace FROM authority_evaluations e JOIN authority_sessions s ON e.session_id=s.session_id AND e.actor=s.actor AND e.generation=s.generation WHERE e.position=? AND s.issued_at<=e.evaluated_at AND e.evaluated_at<s.expires_at",&[n(position)])?)?;
@@ -100,7 +100,7 @@ fn historical_authority(db:&mut SqliteSession,position:i64,actor:&str,permission
 /// Verify the original review and every bounded successor against the
 /// selected immutable P05 row and separately supplied receipt. Reject
 /// inconsistent history rather than using its last row as authority.
-fn history(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest)->Outcome<Option<Vec<Retained>>> {
+pub(super) fn history(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest)->Outcome<Option<Vec<Retained>>> {
     let rows=db.execute(FIND,&[t(basis.intent_id())])?;
     if rows.is_empty(){return Ok(None);}
     let row=one(rows)?;

@@ -53,6 +53,7 @@ const SUPPORTED: &[&str] = &[
     "decision.read", "decision.verify_integrity", "replay.read", "intake.register_local_schedule", "release.publish_local",
     "recipient.review.full", "recipient.review.limited",
     "recipient.correct.full", "recipient.correct.limited",
+    "recipient.supersede.full", "recipient.supersede.limited",
 ];
 const EXCLUDED: &[&str] = &[
     "crm.send", "campaign.modify", "external_message.approve_or_send",
