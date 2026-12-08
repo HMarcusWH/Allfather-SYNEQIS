@@ -14,7 +14,9 @@ use syneqis_wire::{Api43BE90E95A9E,ApiC3938B54D1E7,Digest,DigestProfile,Fault,Fa
     FromCheckedWire,Id,Limits,Outcome,Receipt,Review,ValidatedText,Value,WireRead,WireV1};
 
 const APP_ID:i64=0x53595256; // SYRV: recipient-owned review authority, not producer SYNA.
-const VERSION:i64=1;
+const VERSION:i64=2;
+mod correction;
+pub use correction::{CorrectionRequest,FULL_CORRECTION_PERMISSION,LIMITED_CORRECTION_PERMISSION};
 pub const FULL_PERMISSION:&str="recipient.review.full";
 pub const LIMITED_PERMISSION:&str="recipient.review.limited";
 const TABLES:&[(&str,&str)]=&[
@@ -63,19 +65,27 @@ impl InboxIdentity {
     }
 }
 
-fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
+fn v1_schema()->super::Schema {
     let mut schema=identity_schema();
     schema.extend(history_schema(TABLES));
     schema.push(("recipient_initial_review_authority".to_owned(),INSERT_GUARD.to_owned()));
-    match (number(db,"PRAGMA application_id")?,number(db,"PRAGMA user_version")?) {
+    schema
+}
+fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
+    let version=number(db,"PRAGMA user_version")?;
+    match (number(db,"PRAGMA application_id")?,version) {
         (0,0)=>{
             verify_schema(db,vec![])?;
-            create_schema(db,schema)?;
+            create_schema(db,v1_schema())?;
             db.execute("PRAGMA application_id=0x53595256",&[])?;
-            db.execute("PRAGMA user_version=1",&[])?;
             db.execute("INSERT INTO recipient_review_config(singleton,inbox_path,inbox_device,inbox_inode) VALUES(1,?,?,?)",&inbox.row()?)?;
         },
-        (APP_ID,VERSION)=>verify_schema(db,schema)?,
+        (APP_ID,1)=>verify_schema(db,v1_schema())?,
+        (APP_ID,VERSION)=>{
+            let mut schema=v1_schema();
+            schema.extend(correction::schema());
+            verify_schema(db,schema)?;
+        },
         _=>return Err(fault(FaultCode::Unsupported)),
     }
     let stored=one(db.execute("SELECT inbox_path,inbox_device,inbox_inode FROM recipient_review_config WHERE singleton=1",&[])?)?;
@@ -83,6 +93,10 @@ fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
     if db.execute("PRAGMA integrity_check",&[])?!=vec![vec![t("ok")]]
         || !db.execute("PRAGMA foreign_key_check",&[])?.is_empty()
     {return Err(storage());}
+    if version<2 {
+        create_schema(db,correction::schema())?;
+        db.execute("PRAGMA user_version=2",&[])?;
+    }
     Ok(())
 }
 
@@ -188,7 +202,7 @@ impl RecipientReviewAuthority {
         let (scope,value)=policy_value(bytes)?;
         if scope!=fixture_scope()? {return Err(fault(FaultCode::Scope));}
         let p=super::Projection::read(object(&value)?)?;
-        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION)) {
+        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION|FULL_CORRECTION_PERMISSION|LIMITED_CORRECTION_PERMISSION)) {
             return Err(fault(FaultCode::Unsupported));
         }
         self.authority.install_policy(expected_generation,bytes,pin)
