@@ -79,3 +79,34 @@ Use the `LocalAuthority` mission, evidence and proposal methods to authenticate 
 ## Scheduled local evidence reads
 
 `LocalAuthority::monitor` registers an approved and consumed local schedule under `intake.register_local_schedule`. Each tick requires the owner’s current `evidence.read` permission. A single writer transaction checks the scoped operator and session, applies the [monitoring profile](../../intake/monitoring/), and records the disposition.
+
+## Recipient-owned N10 reviewer authority
+
+The bounded `local::recipient_review::RecipientReviewAuthority` API shares
+the N03 current-policy, session and evaluation implementation, but opens
+a separate recipient-owned SYRV database, bound to an existing P05
+schema-2 inbox. It admits only explicitly pinned recipient policies for
+the synthetic T04 scope and the two permissions
+`recipient.review.full` / `recipient.review.limited`. Generic producer
+authority databases cannot be opened through this profile. These permission
+names do not add a generic execution route to the producer service.
+
+Initial review derives the actor from the current session inside one
+writer transaction; it checks the exact immutable P05 intent and receipt
+and appends the authority evaluation, typed review and attempt together.
+An insert guard additionally refuses review rows not backed by a granted
+evaluation for the same audience and fixture scope. There is no public raw
+review write method; the legacy P05 N10 guards remain closed. The separate
+recipient authority DB and private inbox directory are under the trusted
+host's control, not exposed to requesters. Authority is evaluated at the
+transaction's current N03 clock while policy replacement and session
+revocation are serialized by the same writer lock. The fixed synthetic
+review event timestamp is not an authentication timestamp.
+
+The new native tests cover current-authority replay, expired sessions and
+membership, failed-attempt rollback, denied-evaluation insertion refusal,
+foreign policy and path alias rejection. The installed witness additionally
+uses real verifier-issued receipts and actual P05 intake. See
+`modules/release/README.md`. This does not yet admit correction, withdrawal,
+new release versions, current reliance, restored inbox identity, or a
+partner-native assessment.

@@ -75,6 +75,7 @@ pub fn check_inbox(path: &Path) -> Outcome<()> {
 }
 
 fn fixed_binding() -> Outcome<Binding> {
+    Id::try_from_text(BINDING_ID)?;
     let mut requirements = Vec::new();
     for (kind,bytes) in [("REQUEST",SUBJECT),("CHECKPOINT",CHECKPOINT),("OUTCOME",OUTCOME_REF)] {
         let reference = WireV1::parse_strict(bytes,&limits())?;
