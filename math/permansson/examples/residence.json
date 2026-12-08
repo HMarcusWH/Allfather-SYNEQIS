@@ -1,0 +1,335 @@
+{
+  "format": "Permansson.App.FiniteResidenceRequest.v1",
+  "model": {
+    "format": "Permansson.App.FiniteStrategicWorld.v1",
+    "states": {
+      "strategic": [
+        "idle",
+        "ready"
+      ],
+      "world": [
+        "dark",
+        "window"
+      ],
+      "actions": [
+        "wait",
+        "sample"
+      ]
+    },
+    "feasible": [
+      {
+        "s": "idle",
+        "x": "dark",
+        "actions": [
+          "wait",
+          "sample"
+        ]
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "actions": [
+          "wait",
+          "sample"
+        ]
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "actions": [
+          "wait",
+          "sample"
+        ]
+      },
+      {
+        "s": "ready",
+        "x": "window",
+        "actions": [
+          "wait"
+        ]
+      }
+    ],
+    "alpha": [
+      {
+        "s": "idle",
+        "x": "dark",
+        "weights": {
+          "wait": "1",
+          "sample": "0"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "weights": {
+          "wait": "1",
+          "sample": "0"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "weights": {
+          "wait": "1",
+          "sample": "0"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "window",
+        "weights": {
+          "wait": "1",
+          "sample": "0"
+        }
+      }
+    ],
+    "P": [
+      {
+        "s": "idle",
+        "x": "dark",
+        "a": "wait",
+        "weights": {
+          "dark": "1/2",
+          "window": "1/2"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "dark",
+        "a": "sample",
+        "weights": {
+          "dark": "1/3",
+          "window": "2/3"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "a": "wait",
+        "weights": {
+          "dark": "1/2",
+          "window": "1/2"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "a": "sample",
+        "weights": {
+          "dark": "1/3",
+          "window": "2/3"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "a": "wait",
+        "weights": {
+          "dark": "1/2",
+          "window": "1/2"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "a": "sample",
+        "weights": {
+          "dark": "1/3",
+          "window": "2/3"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "window",
+        "a": "wait",
+        "weights": {
+          "dark": "1/2",
+          "window": "1/2"
+        }
+      }
+    ],
+    "U": [
+      {
+        "s": "idle",
+        "x": "dark",
+        "a": "wait",
+        "xp": "dark",
+        "weights": {
+          "idle": "1",
+          "ready": "0"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "dark",
+        "a": "wait",
+        "xp": "window",
+        "weights": {
+          "idle": "2/3",
+          "ready": "1/3"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "dark",
+        "a": "sample",
+        "xp": "dark",
+        "weights": {
+          "idle": "1",
+          "ready": "0"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "dark",
+        "a": "sample",
+        "xp": "window",
+        "weights": {
+          "idle": "1/4",
+          "ready": "3/4"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "a": "wait",
+        "xp": "dark",
+        "weights": {
+          "idle": "1",
+          "ready": "0"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "a": "wait",
+        "xp": "window",
+        "weights": {
+          "idle": "2/3",
+          "ready": "1/3"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "a": "sample",
+        "xp": "dark",
+        "weights": {
+          "idle": "1",
+          "ready": "0"
+        }
+      },
+      {
+        "s": "idle",
+        "x": "window",
+        "a": "sample",
+        "xp": "window",
+        "weights": {
+          "idle": "1/4",
+          "ready": "3/4"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "a": "wait",
+        "xp": "dark",
+        "weights": {
+          "idle": "1",
+          "ready": "0"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "a": "wait",
+        "xp": "window",
+        "weights": {
+          "idle": "2/3",
+          "ready": "1/3"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "a": "sample",
+        "xp": "dark",
+        "weights": {
+          "idle": "1",
+          "ready": "0"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "dark",
+        "a": "sample",
+        "xp": "window",
+        "weights": {
+          "idle": "1/4",
+          "ready": "3/4"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "window",
+        "a": "wait",
+        "xp": "dark",
+        "weights": {
+          "idle": "1",
+          "ready": "0"
+        }
+      },
+      {
+        "s": "ready",
+        "x": "window",
+        "a": "wait",
+        "xp": "window",
+        "weights": {
+          "idle": "2/3",
+          "ready": "1/3"
+        }
+      }
+    ]
+  },
+  "target": [
+    {
+      "strategic": "ready",
+      "world": "window"
+    }
+  ],
+  "danger": [],
+  "mode": "retryable",
+  "deadline": 1,
+  "deadline_semantics": "entry_by",
+  "dwell_transitions": 0,
+  "initial_law": [
+    {
+      "state": [
+        "idle",
+        "dark"
+      ],
+      "mass": "1"
+    },
+    {
+      "state": [
+        "idle",
+        "window"
+      ],
+      "mass": "0"
+    },
+    {
+      "state": [
+        "ready",
+        "dark"
+      ],
+      "mass": "0"
+    },
+    {
+      "state": [
+        "ready",
+        "window"
+      ],
+      "mass": "0"
+    }
+  ]
+}

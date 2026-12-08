@@ -2,6 +2,15 @@
   "schema": "syneqis-product-workspace/v1",
   "base_commit": "c9f1a114714242e8195bc0000ac6a44d6cbea7fc",
   "members": {
+    "syneqis-adjudication": {
+      "path": "modules/decision/adjudication",
+      "requires": [
+        "syneqis-kernel",
+        "syneqis-proposals",
+        "syneqis-storage",
+        "syneqis-wire"
+      ]
+    },
     "syneqis-cli": {
       "path": "crates/cli",
       "requires": [
@@ -24,6 +33,7 @@
     "syneqis-identity": {
       "path": "modules/authority/identity",
       "requires": [
+        "syneqis-adjudication",
         "syneqis-kernel",
         "syneqis-proposals",
         "syneqis-storage",
@@ -83,6 +93,7 @@
     }
   },
   "release_artifacts": [
+    "libsyneqis_adjudication.rlib",
     "libsyneqis_cli.rlib",
     "libsyneqis_export.rlib",
     "libsyneqis_identity.rlib",
@@ -99,6 +110,8 @@
     "syneqis-verifier"
   ],
   "source_assets": {
+    "bin/syneqis-ffbbp-check": "math/ffbbp/finite_observation.py",
+    "bin/syneqis-permansson": "math/permansson/residence.py",
     "bin/syneqis-re2-check": "math/encabulator/verify_affine.py",
     "share/syneqis/START-HERE.md": "docs/installed-development-build.md",
     "share/syneqis/encabulator/LICENSE": "math/encabulator/LICENSE",
@@ -109,6 +122,10 @@
     "share/syneqis/encabulator/affine/proof.json": "math/encabulator/examples/affine/proof.json",
     "share/syneqis/encabulator/rational.json": "math/encabulator/examples/rational.json",
     "share/syneqis/examples/evidence_read.json": "modules/authority/identity/tests/fixtures/evidence_read.json",
-    "share/syneqis/examples/finite_count.py": "research/contracts/examples/finite_count.py"
+    "share/syneqis/examples/finite_count.py": "research/contracts/examples/finite_count.py",
+    "share/syneqis/ffbbp/README.md": "math/ffbbp/README.md",
+    "share/syneqis/ffbbp/erasing-channel.json": "math/ffbbp/erasing-channel.json",
+    "share/syneqis/permansson/README.md": "math/permansson/README.md",
+    "share/syneqis/permansson/residence.json": "math/permansson/examples/residence.json"
   }
 }

@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "syneqis-adjudication"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-proposals",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-cli"
 version = "0.1.0"
 dependencies = [
@@ -27,6 +37,7 @@ dependencies = [
 name = "syneqis-identity"
 version = "0.1.0"
 dependencies = [
+ "syneqis-adjudication",
  "syneqis-kernel",
  "syneqis-proposals",
  "syneqis-storage",

@@ -94,3 +94,33 @@ bin/syneqis-cli mission-demo --out "$work/mission"
 ```
 
 Compare the submission and retry digests in the JSON report. Both refer to one stored proposal. The report identifies the missing evidence on the first attempt and records separate refusals after withholding, outside the workspace and after revocation. Its readback includes the original proposal, the evidence before withholding and the refused evidence read after withholding. The SQLite database in the output directory retains the attempts and their authority evaluations.
+
+## Bring a mathematical receipt to council
+
+The binary FFBBP example applies the same information-erasing channel to two disjoint input laws. Its output total variation is zero and each decision error is one half. Generate the receipt and recompute it with the installed checker.
+
+```sh
+ff_example=share/syneqis/ffbbp/erasing-channel.json
+bin/syneqis-ffbbp-check binary_error "$ff_example" > "$work/ffbbp-receipt.json"
+bin/syneqis-ffbbp-check binary_error "$ff_example" --check "$work/ffbbp-receipt.json"
+```
+
+The finite residence example uses the supplied transition model and control actions. The checker verifies the Bellman equations, maximizing actions and initial success probability from the submitted witness.
+
+```sh
+residence=share/syneqis/permansson/residence.json
+bin/syneqis-permansson solve "$residence" > "$work/residence-receipt.json"
+bin/syneqis-permansson check "$residence" "$work/residence-receipt.json"
+```
+
+For each checked example, attach the original receipt to two synthetic proposals and recover the decision after restart. The hash shown here is calculated locally from the example output. A receiving reviewer can instead supply their independently retained pin.
+
+```sh
+for engine in ffbbp residence; do
+  evidence="$work/$engine-receipt.json"
+  pin=$(sha256sum "$evidence" | cut -d' ' -f1)
+  bin/syneqis-cli adjudication-demo --out "$work/$engine-review" --evidence "$evidence" --evidence-sha256 "$pin"
+done
+```
+
+The first critic blocks progression. The second recommends human approval. Each result contains the original proposal, council and verdict identities. The critic decisions in this example are scripted. The mathematics establishes the reported numerical claims for its supplied inputs.

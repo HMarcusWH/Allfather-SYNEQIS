@@ -98,7 +98,9 @@ fn scope_params(scope: &ProductScope) -> Outcome<[SqlValue; 3]> {
     ])
 }
 
-fn proposal(
+/// Verify a frozen proposal through a trusted, already authorized local transaction.
+/// The caller owns the permission decision and audit record for this operation.
+pub fn proposal(
     db: &mut SqliteSession,
     scope: &ProductScope,
     id: &ProposalId,
@@ -162,7 +164,9 @@ fn proposal(
     })
 }
 
-fn evidence(
+/// Verify exact evidence and current restrictions inside an authorized local transaction.
+/// The caller owns the permission decision and audit record for this operation.
+pub fn evidence(
     db: &mut SqliteSession,
     scope: &ProductScope,
     reference: &NativeRef,

@@ -1,5 +1,9 @@
 //! Owner-custodied local current permission service; no executable grants.
 pub mod admission;
+pub mod arbiter_policy;
+pub mod adjudication;
+#[cfg(test)]
+mod adjudication_tests;
 pub mod eligibility;
 pub mod inspection;
 pub mod registry;
@@ -34,8 +38,8 @@ const CLOCK_FENCE_SQL: &str = "SELECT max(at) FROM (SELECT max(installed_at) AS 
 const SUPPORTED: &[&str] = &[
     "valkyrie.read", "valkyrie.register", "valkyrie.administer_contract",
     "evidence.read", "evidence.submit", "evidence.annotate", "mission.read", "mission.create", "mission.activate",
-    "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review",
-    "arbiter.read", "approval.read", "approval.decide_exact_artifact",
+    "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review", "hmwh.assess",
+    "arbiter.read", "arbiter.evaluate", "policy_change.propose", "approval.read", "approval.decide_exact_artifact",
     "decision.read", "decision.verify_integrity", "replay.read",
 ];
 const EXCLUDED: &[&str] = &[
@@ -134,8 +138,15 @@ fn v2_schema() -> Schema {
     schema
 }
 
+fn v3_schema() -> Schema {
+    let mut schema = v2_schema();
+    schema.extend(admission::schema());
+    schema
+}
+
 fn admit(db: &mut SqliteSession) -> Outcome<()> {
-    match (number(db, "PRAGMA application_id")?, number(db, "PRAGMA user_version")?) {
+    let version = number(db, "PRAGMA user_version")?;
+    match (number(db, "PRAGMA application_id")?, version) {
         (0, 0) => {
             verify_schema(db, vec![])?;
             create_schema(db, v2_schema())?;
@@ -146,15 +157,19 @@ fn admit(db: &mut SqliteSession) -> Outcome<()> {
             create_schema(db, capability_schema())?;
         }
         (APP_ID, 2) => verify_schema(db, v2_schema())?,
-        (APP_ID, 3) => {
-            let mut schema = v2_schema();
-            schema.extend(admission::schema());
+        (APP_ID, 3) => verify_schema(db, v3_schema())?,
+        (APP_ID, 4) => {
+            let mut schema = v3_schema();
+            schema.extend(adjudication::schema());
             return verify_schema(db, schema);
         }
         _ => return Err(fault(FaultCode::Unsupported)),
     }
-    create_schema(db, admission::schema())?;
-    db.execute("PRAGMA user_version=3", &[])?;
+    if version < 3 {
+        create_schema(db, admission::schema())?;
+    }
+    create_schema(db, adjudication::schema())?;
+    db.execute("PRAGMA user_version=4", &[])?;
     Ok(())
 }
 
@@ -529,11 +544,11 @@ fn evaluate_at(db: &mut SqliteSession, p: &Policy, secret: &SessionSecret, scope
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn ok<T>(value: Outcome<T>) -> T {
+    pub(super) fn ok<T>(value: Outcome<T>) -> T {
         value.unwrap_or_else(|_| panic!("authority clock test failed"))
     }
 
-    fn assert_schema_pin(db: &mut SqliteSession, expected: &str) {
+    pub(super) fn assert_schema_pin(db: &mut SqliteSession, expected: &str) {
         let rows = ok(db.execute(
             "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name", &[],
         ));
@@ -545,7 +560,7 @@ mod tests {
         assert_eq!(RawDigest::of(description.as_bytes()), ok(RawDigest::from_hex(expected)));
     }
 
-    fn policy_for(permission: &str) -> String {
+    pub(super) fn policy_for(permission: &str) -> String {
         include_str!("../tests/fixtures/evidence_read.json")
             .replace("syneqis-m02-evidence-read/v1","syneqis-m02-local-policy/v1")
             .replace("  \"observed_at\": \"2030-01-01T12:00:00.000Z\",\n", "")
@@ -576,7 +591,7 @@ mod tests {
         let before = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         ok(authority.tx(admit));
         ok(authority.tx(admit));
-        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),3);
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),4);
         let after = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         assert!(before.may_request() && after.may_request());
         assert_eq!((after.position, after.generation, after.policy_digest),(before.position+1,before.generation,pin));
@@ -594,7 +609,7 @@ mod tests {
         assert_eq!(ok(number(&mut authority.db, "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'capability_%'")),0);
     }
 
-    fn previous_capability_store() -> LocalAuthority {
+    pub(super) fn previous_capability_store() -> LocalAuthority {
         let mut db = previous_database();
         ok(create_schema(&mut db, capability_schema()));
         ok(db.execute("PRAGMA user_version=2", &[]));
@@ -637,7 +652,7 @@ mod tests {
 
         ok(authority.tx(admit));
         ok(authority.tx(admit));
-        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 3);
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 4);
         assert_eq!(
             existing,
             ok(authority.db.execute(
