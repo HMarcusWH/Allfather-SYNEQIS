@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independently observe one local record in an offline schema-v5 snapshot.
+"""Independently observe one local record in an offline authority snapshot.
 
 The caller controls custody of the completed, immutable snapshot and obtains the
 scope, request digest and ledger checkpoint through an independent channel. This
@@ -416,7 +416,7 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None):
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
         need(db.execute("PRAGMA application_id").fetchone()[0] == 0x53594E41
-             and db.execute("PRAGMA user_version").fetchone()[0] == 5, "unsupported snapshot schema")
+             and db.execute("PRAGMA user_version").fetchone()[0] in (5, 6), "unsupported snapshot schema")
         actual = {r["name"] for r in db.execute("PRAGMA main.table_list")
                   if r["type"] == "table" and r["strict"] == 1}
         need(TABLES <= actual, "unsupported snapshot tables")

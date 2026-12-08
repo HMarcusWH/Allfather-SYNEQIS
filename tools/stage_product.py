@@ -10,8 +10,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+from zipfile import BadZipFile
 
 import replay_public_baseline as replay
+import stage_wire_schemas as wire
 from stage_wire_schemas import publish_directory
 
 
@@ -33,7 +35,7 @@ def write_artifact(source, destination, expected):
         raise ValueError(f"Release artifact SHA-256 differs: {source.name}")
 
 
-def install(revision, receipt_path, release, destination):
+def install(revision, receipt_path, release, destination, wire_archive=None):
     if os.path.lexists(destination):
         raise FileExistsError(f"Installation destination already exists: {destination}")
     source = replay.source_record(revision)
@@ -82,6 +84,16 @@ def install(revision, receipt_path, release, destination):
             "schema": "syneqis-development-install/v1", "commit": revision, "tree": source["tree"],
             "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(), "files": files,
         }
+        if wire_archive is not None:
+            catalogue = json.loads(replay.git(replay.ROOT, "show", revision + ":build/packet-index.json"))
+            schema_root = stage / "schemas" / "v1"
+            schema_root.parent.mkdir()
+            staged = wire.install(wire_archive, schema_root, *wire.release_inputs(catalogue))
+            inventory["wire_archive_sha256"] = staged["archive_sha256"]
+            for name, digest in staged["files"].items():
+                target = schema_root / name
+                target.chmod(0o644)
+                files[target.relative_to(stage).as_posix()] = {"sha256": digest, "mode": "0644"}
         manifest = stage / INVENTORY
         manifest.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         manifest.chmod(0o644)
@@ -97,10 +109,11 @@ def main():
     parser.add_argument("--receipt", required=True, type=Path, help="retained two-build product receipt")
     parser.add_argument("--release-dir", required=True, type=Path, help="Cargo release artifact directory")
     parser.add_argument("--output", required=True, type=Path, help="new install directory under an existing parent")
+    parser.add_argument("--wire-archive", type=Path, help="owner-supplied v2.2 archive for the pinned v1 wire schemas")
     args = parser.parse_args()
     try:
-        result = install(args.revision, args.receipt, args.release_dir, args.output)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        result = install(args.revision, args.receipt, args.release_dir, args.output, args.wire_archive)
+    except (OSError, ValueError, BadZipFile, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
     print(json.dumps(result, sort_keys=True))
 

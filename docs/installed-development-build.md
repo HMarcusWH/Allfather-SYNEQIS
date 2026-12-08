@@ -83,7 +83,7 @@ bin/syneqis-re2-check "$case_dir/proof.json" "$case_dir/goal.json" "$case_dir/po
 bin/syneqis-re2-check rational-add share/syneqis/encabulator/rational.json
 ```
 
-The certificate establishes the minimum of −9/2 at (1, 2). The second command adds the example rational operands and returns the reduced pair `["7","30"]`. The distributed example and its source notices are under `share/syneqis/encabulator/`. The build identity and installed file digests are in `install-manifest.json`. The release owner supplies the v1 schemas separately for installations assembled from a public checkout.
+The certificate establishes the minimum of −9/2 at (1, 2). The second command adds the example rational operands and returns the reduced pair `["7","30"]`. The distributed example and its source notices are under `share/syneqis/encabulator/`. The build identity and installed file digests are in `install-manifest.json`. Owner builds assembled with `--wire-archive` include the v1 schemas used by the finite-count example. The public download supports those schemas through owner staging.
 
 ## Submit and inspect an evidence-bound proposal
 
@@ -167,3 +167,24 @@ PYTHON
 The approved request has one physical effect across the first write and its retry. The denied, revoked, withheld-evidence and wrong-workspace requests each have zero effects at the retained checkpoint. The checker reads this local snapshot without operator credentials.
 
 The ledger commits the request, human decision, revocation and successful write. For the withheld and wrong-workspace cases, the last committed decision is `APPROVED` and the observed effect count is zero. Their individual refusal reasons are in the local attempt audit. An independently retained whole-snapshot digest also binds those audit bytes.
+
+## Capture a scheduled evidence revision
+
+Use the same finite-probability receipt to exercise native M15 intake. The approved schedule identifies the stored source revision, its digest, its workspace and its time window.
+
+```sh
+evidence="$work/ffbbp-receipt.json"
+pin=$(sha256sum "$evidence" | cut -d' ' -f1)
+bin/syneqis-cli intake-demo --out "$work/intake" --evidence "$evidence" --evidence-sha256 "$pin" > "$work/intake.json"
+python3 - "$work/intake.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+report = json.loads(Path(sys.argv[1]).read_bytes())
+print("Original capture", report["capture"]["capture_sha256"])
+print("Retry after restart", report["retry"]["capture_sha256"])
+print("Corrected capture", report["captured_correction"]["capture"]["capture_sha256"])
+print("Withheld revision", report["correction"]["withheld"]["reason"])
+PYTHON
+```
+
+The original and retried capture share one digest. A second approved revision records a new capture linked to the first. The third approved schedule encounters withheld evidence and creates no capture. Each schedule approval is separately observable in the decision ledger. The intake records retain the exact local source bytes and their revision history.

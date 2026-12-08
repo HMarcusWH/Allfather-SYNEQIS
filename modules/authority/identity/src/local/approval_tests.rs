@@ -2,7 +2,7 @@ use super::adjudication_tests::v3_store;
 use super::tests::{assert_schema_pin, ok, policy_for};
 use super::*;
 
-fn v4_store() -> LocalAuthority {
+pub(super) fn v4_store() -> LocalAuthority {
     let mut store = v3_store();
     ok(create_schema(&mut store.db, adjudication::schema()));
     ok(store.db.execute("PRAGMA user_version=4", &[]));
@@ -44,7 +44,7 @@ fn upgrade_v4_preserves_audited_history_and_rejects_an_altered_predecessor() {
     ok(store.db.execute(original, &[]));
     ok(store.tx(admit));
     ok(store.tx(admit));
-    assert_eq!(ok(number(&mut store.db, "PRAGMA user_version")), 5);
+    assert_eq!(ok(number(&mut store.db, "PRAGMA user_version")), 6);
     assert_eq!(
         ok(store.db.execute("SELECT * FROM authority_evaluations", &[])),
         rows

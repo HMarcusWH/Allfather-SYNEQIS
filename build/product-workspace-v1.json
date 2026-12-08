@@ -55,6 +55,7 @@
         "syneqis-adjudication",
         "syneqis-decision-records",
         "syneqis-kernel",
+        "syneqis-monitoring",
         "syneqis-proposals",
         "syneqis-storage",
         "syneqis-wire"
@@ -63,6 +64,17 @@
     "syneqis-kernel": {
       "path": "modules/kernel",
       "requires": [
+        "syneqis-wire"
+      ]
+    },
+    "syneqis-monitoring": {
+      "path": "modules/intake/monitoring",
+      "requires": [
+        "syneqis-adjudication",
+        "syneqis-execution",
+        "syneqis-kernel",
+        "syneqis-proposals",
+        "syneqis-storage",
         "syneqis-wire"
       ]
     },
@@ -120,6 +132,7 @@
     "libsyneqis_export.rlib",
     "libsyneqis_identity.rlib",
     "libsyneqis_kernel.rlib",
+    "libsyneqis_monitoring.rlib",
     "libsyneqis_proposals.rlib",
     "libsyneqis_recipient.rlib",
     "libsyneqis_research_contracts.rlib",

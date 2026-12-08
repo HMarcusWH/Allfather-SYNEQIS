@@ -34,6 +34,14 @@ mkdir "$CASE_WORK/trace"
   --snapshot "$CASE_WORK/snapshot.json" --trace "$CASE_WORK/trace" --release local-install
 ```
 
-For a release carrying the separately supplied schema archive, follow [Install the wire schemas in a release](runbook.md#install-the-wire-schemas-in-a-release). The packet tool checks its own archive and schema identities and produces its own inventory.
+To assemble an owner build with the wire schemas included, supply the approved archive during staging. Use a fresh installation path for each release.
+
+```sh
+python3 -B "$REPO/tools/stage_product.py" --revision "$REVISION" --receipt "$RECEIPT" \
+  --release-dir "$WORK/target/x86_64-unknown-linux-gnu/release" --output "$INSTALL" \
+  --wire-archive "$WIRE_ARCHIVE"
+```
+
+The installer checks the archive against the selected revision, verifies the schema set and its local references, and records the archive SHA-256 and each installed schema in the product manifest. The private archive stays on the build host. [Wire schema staging](runbook.md#install-the-wire-schemas-in-a-release)
 
 A successful build of protected `develop` publishes a Linux x86-64 development archive in the GitHub Actions run for that commit. Inside the downloaded artifact, extract `syneqis-dev-linux-x86_64.tar.gz` and enter `syneqis-product/`. The manifest identifies the source commit and pins each installed file. The accompanying two-build receipt covers all declared Rust artifacts and source assets. The mathematical checkers and council examples run directly from this archive. The finite-count R00 example also requires the separately supplied research-result schema. [Installed examples](installed-development-build.md)

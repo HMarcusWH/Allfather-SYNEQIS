@@ -58,7 +58,7 @@ Both profiles are limited to `SYNTHETIC_TEST_FIXTURES` and require evidence capt
 
 `capability_commands` retains the operator evaluation, requested command, target, canonical detail bytes and result. Draft details encode the requested version as decimal text to preserve the entire signed input range. Agent and contract state events keep their originating evaluation position. `capability_checks` retains each well-formed request tuple and its outcome, including requests refused by M02 before registry lookup. Operational errors roll back the transaction. Each row joins to `authority_evaluations` for the operator, policy pin, time and scope.
 
-Opening an exact version 1, 2, 3 or 4 authority database upgrades it to version 5 in one writer transaction. The migration preserves policies, sessions, revocations, audit positions, agent contracts and proposal history, then creates the missing proposal, adjudication, approval and local execution tables. A schema mismatch aborts the upgrade. The local owner and filesystem remain the trust boundary. Additional roles, configurable contract rights and production identity still require implementation.
+Opening an exact version 1, 2, 3, 4 or 5 authority database upgrades it to version 6 in one writer transaction. The migration preserves policies, sessions, revocations, audit positions, agent contracts and proposal history, then creates the missing proposal, adjudication, approval, local execution and monitoring tables. A schema mismatch aborts the upgrade. The local owner and filesystem remain the trust boundary. Additional roles, configurable contract rights and production identity still require implementation.
 
 Run the [installed capability demo](../../../docs/installed-development-build.md#exercise-a-versioned-agent-contract) to inspect stored matches and refusals. In a source checkout, `cargo test --offline --frozen -p syneqis-identity` covers lifecycle, stale versions, concurrent writers, denied requests and schema migration.
 
@@ -75,3 +75,7 @@ Use the `LocalAuthority` mission, evidence and proposal methods to authenticate 
 ## Exact local approval and verified history
 
 `LocalAuthority::approval` accepts a pinned proposal and verdict, the original proposal payload as the proposed local record, and its independently expected raw digest. An authenticated independent human can grant, deny or revoke the request. The originating operator can consume a current exact grant once. `verify_decision_history` uses a separate `decision.verify_integrity` permission to verify the hash chain through a chosen sequence and digest. The [decision records module](../../decision/records/) documents supported transitions and current authorization checks.
+
+## Scheduled local evidence reads
+
+`LocalAuthority::monitor` registers an approved and consumed local schedule under `intake.register_local_schedule`. Each tick requires the owner’s current `evidence.read` permission. A single writer transaction checks the scoped operator and session, applies the [monitoring profile](../../intake/monitoring/), and records the disposition.

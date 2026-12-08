@@ -19,6 +19,60 @@ def run(*args):
     return subprocess.run(args, stdout=subprocess.PIPE, check=True).stdout
 
 
+def backup(db, destination):
+    # SQLite's backup includes committed WAL pages and gives the observer a closed standalone file.
+    with closing(sqlite3.connect(destination)) as copy:
+        db.backup(copy)
+    return hashlib.sha256(destination.read_bytes()).hexdigest()
+
+
+def read_effect(cli, snapshot, snapshot_pin, history, request):
+    return json.loads(run(cli.with_name("syneqis-effect-check"), "--snapshot", snapshot,
+                          "--snapshot-sha256", snapshot_pin, "--source-system", "demo",
+                          "--tenant", "synthetic", "--workspace", "council-lab",
+                          "--request-sha256", request, "--sequence", str(history["sequence"]),
+                          "--tip-sha256", history["tip"]))
+
+
+def observe_intake(cli, receipt, directory, pin):
+    report = json.loads(run(cli, "intake-demo", "--out", directory, "--evidence", receipt,
+                            "--evidence-sha256", pin))
+    require(report["evidence_digest"] == pin, "scheduled intake changed the source digest")
+    snapshot = directory / "observer.sqlite3"
+    with closing(sqlite3.connect((directory / report["database"]).as_uri() + "?mode=ro", uri=True)) as db:
+        snapshot_pin = backup(db, snapshot)
+    with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        rows = db.execute("""
+            SELECT s.request_digest, s.supersedes, s.source_digest, c.payload, c.digest, e.payload,
+                   c.source_position, e.attached_at
+              FROM monitor_schedules s JOIN decision_evidence e ON e.reference=s.source_reference
+              LEFT JOIN monitor_captures c ON c.request_digest=s.request_digest
+             ORDER BY s.registered_at
+        """).fetchall()
+        require(len(rows) == 3, "unexpected number of approved schedules")
+    previous = None
+    versions = (report, report["captured_correction"], report["correction"])
+    for i, (row, version) in enumerate(zip(rows, versions)):
+        request, supersedes, source_digest, captured, capture_digest, source_bytes, source_position, attached_at = row
+        require(request.hex() == version["request_digest"] and supersedes == previous,
+                "wrong correction ancestry")
+        require(hashlib.sha256(source_bytes).digest() == source_digest
+                and source_digest.hex() == version["evidence_digest"], "source revision changed")
+        if i == 0:
+            require(source_bytes == receipt.read_bytes(), "original math receipt changed")
+            require(report["retry"]["capture_sha256"] == report["capture"]["capture_sha256"],
+                    "restarted occurrence changed")
+        if i < 2:
+            require(captured == source_bytes and source_position == attached_at
+                    and capture_digest.hex() == version["capture"]["capture_sha256"], "invalid stored capture")
+        else:
+            require(captured is None and capture_digest is None, "withheld revision produced a capture")
+        approved = read_effect(cli, snapshot, snapshot_pin, report["history"], request.hex())
+        require(approved["effect_count"] == 1 and approved["action_sha256"] == version["action_digest"]
+                and source_digest.hex() in approved["evidence_sha256"], "capture lacks its approved schedule")
+        previous = request
+
+
 def observe_execution(cli, receipt, directory, pin):
     report = json.loads(run(cli, "approval-demo", "--out", directory,
                             "--evidence", receipt, "--evidence-sha256", pin))
@@ -27,12 +81,10 @@ def observe_execution(cli, receipt, directory, pin):
     require(report["scenarios"].keys() == outcome.keys(), "unexpected approval scenarios")
     history = report["history"]
     require(history["reason"] == "VERIFIED" and history["sequence"] == 12, "invalid decision checkpoint")
-    # SQLite's backup includes committed WAL pages and gives the observer a closed standalone file.
     snapshot = directory / "observer.sqlite3"
     original = receipt.read_bytes()
     with closing(sqlite3.connect((directory / report["database"]).as_uri() + "?mode=ro", uri=True)) as db:
-        with closing(sqlite3.connect(snapshot)) as copy:
-            db.backup(copy)
+        snapshot_pin = backup(db, snapshot)
         citations = db.execute("""
             SELECT c.proposal_id, c.payload_digest, e.payload
               FROM decision_citations c JOIN decision_evidence e USING(reference)
@@ -41,15 +93,10 @@ def observe_execution(cli, receipt, directory, pin):
         require(len(citations) == len(outcome) and {p for p, _, _ in citations} == outcome.keys()
                 and all(d.hex() == pin and payload == original for _, d, payload in citations),
                 "approval evidence does not match the math receipt")
-    snapshot_pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
     for name, count in outcome.items():
         scenario = report["scenarios"][name]
         request = scenario["cases"]["request"]["request_digest"]
-        observed = json.loads(run(cli.with_name("syneqis-effect-check"), "--snapshot", snapshot,
-                                  "--snapshot-sha256", snapshot_pin,
-                                  "--source-system", "demo", "--tenant", "synthetic", "--workspace", "council-lab",
-                                  "--request-sha256", request, "--sequence", str(history["sequence"]),
-                                  "--tip-sha256", history["tip"]))
+        observed = read_effect(cli, snapshot, snapshot_pin, history, request)
         expected = {"schema": "syneqis-effect-observation/v1", "request_sha256": request,
                     "proposal_sha256": scenario["proposal_digest"], "verdict_sha256": scenario["verdict_digest"],
                     "action_sha256": scenario["action_digest"], "sequence": history["sequence"],
@@ -89,6 +136,7 @@ def review_receipt(cli, receipt, directory):
             require(council_pin == hashlib.sha256(envelope).digest(), "verdict cites a different council result")
         require(db.execute("PRAGMA foreign_key_check").fetchall() == [], "invalid audit references")
     observe_execution(cli, receipt, directory.with_name(directory.name + "-execution"), pin)
+    observe_intake(cli, receipt, directory.with_name(directory.name + "-intake"), pin)
 
 
 def check(install, tmp):
@@ -150,4 +198,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         check(args.install.resolve(), Path(temp))
     print("Five installed math receipts checked through council and human approval. "
-          "A separate verifier observed 5 single effects and 20 zero-effect requests.")
+          "A separate verifier observed 5 single effects and 20 zero-effect requests. "
+          "Scheduled intake retained 5 original captures and 5 corrections, and withheld 5 revisions.")
