@@ -110,7 +110,7 @@ pub fn verify(
         entry,
     })
 }
-fn verify_prefix(
+pub(super) fn verify_prefix(
     db: &mut SqliteSession,
     scope: &ProductScope,
     end: i64,

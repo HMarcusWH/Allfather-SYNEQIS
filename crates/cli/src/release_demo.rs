@@ -7,7 +7,8 @@ use std::path::Path;
 use syneqis_identity::local::adjudication::{PinnedProposal, Recommendation};
 use syneqis_identity::local::approval::{Action, Command, Finding};
 use syneqis_identity::local::{IssuedSession, LocalAuthority};
-use syneqis_kernel::{OperatorId, ProductScope, RawDigest, SourceSystemId, TenantId, WorkspaceId};
+use syneqis_identity::local::release::{Command as Release, Finding as ReleaseFinding, Input as ReleaseInput};
+use syneqis_kernel::{NativeRef, OperatorId, ProductScope, ProposalId, RawDigest, SourceSystemId, TenantId, WorkspaceId};
 use syneqis_wire::{CliReply, Fault, FaultCode, Outcome, Value};
 use super::adjudication_demo::{object, prepare_named, review, text, Mission, Operators};
 use super::demo_authority::{open_new_at,DATABASE};
@@ -37,9 +38,23 @@ fn result(f: &Finding) -> Value {
 struct OutcomeRecord {
     request: RawDigest,
     action: RawDigest,
+    proposal_id: ProposalId,
+    proposal_pin: RawDigest,
+    verdict_pin: RawDigest,
     consume: Finding,
     retry: Option<Finding>,
     controls: Value,
+}
+impl OutcomeRecord {
+    fn release_input<'a>(&'a self, bytes:&'a [u8], source:&'a NativeRef, destination:&'a Path)->ReleaseInput<'a> {
+        ReleaseInput{action:Action{proposal:PinnedProposal{id:&self.proposal_id,digest:&self.proposal_pin},
+            verdict:&self.verdict_pin,bytes,digest:&self.action},request:&self.request,source,destination}
+    }
+}
+fn release_result(f:&ReleaseFinding,expected:&str)->Outcome<Value> {
+    if f.reason!=expected { return Err(missing()); }
+    Ok(object([("reason",text(&f.reason)),("authority_position",Value::Integer(f.authority_position)),
+        ("receipt_sha256",f.receipt.as_ref().map(pin).unwrap_or(Value::Null))]))
 }
 fn approve_case(
     db: &mut LocalAuthority, users: &Operators, human: &IssuedSession,
@@ -77,33 +92,27 @@ fn approve_case(
         }
         Some(f)
     };
-    Ok(OutcomeRecord{request,action:hash,consume:finding,retry,
+    Ok(OutcomeRecord{request,action:hash,proposal_id:reviewed.id,proposal_pin:reviewed.proposal_pin,
+        verdict_pin:reviewed.verdict_pin,consume:finding,retry,
         controls:object([("premature",result(&premature)),("wrong_workspace",result(&wrong)),
             ("substituted_action",result(&changed))])})
 }
 
-pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
-    if matches!(args,[flag] if flag=="--help") {
-        return success(object([("command",text("release-demo")),
-            ("usage",text("syneqis-cli release-demo --out NEW_DIRECTORY")),
-            ("description",text("Approve two fixed audience projections of a public synthetic cut, then materialize them locally."))]));
-    }
-    let flags=flag_values(args,&["--out"])?;
-    let out=Path::new(flags["--out"]);
+fn open_store(out:&Path)->Outcome<(LocalAuthority,std::path::PathBuf)> {
     // Derive only from the compile-time synthetic policy, checking its original pin.
     if RawDigest::of(super::approval_demo::POLICY)!=RawDigest::from_hex(super::approval_demo::POLICY_PIN)? {
         return Err(fault(FaultCode::Conflict));
     }
     let policy=std::str::from_utf8(super::approval_demo::POLICY).map_err(|_|fault(FaultCode::Encoding))?
         .replace("\"demo\"","\"fixture-source\"").replace("\"synthetic\"","\"tenant-a\"")
-        .replace("\"council-lab\"","\"lab-b\"");
+        .replace("\"council-lab\"","\"lab-b\"")
+        .replace("{\"role_id\":\"observer\",\"permission_key\":\"decision.verify_integrity\"}",
+                 "{\"role_id\":\"producer\",\"permission_key\":\"release.publish_local\"},\n    {\"role_id\":\"observer\",\"permission_key\":\"decision.verify_integrity\"}");
     let policy_pin=hex(RawDigest::of(policy.as_bytes()).as_bytes());
-    let (mut db,path)=open_new_at(out,policy.as_bytes(),&policy_pin)?;
-    let users=Operators::issue(&mut db)?;
-    let human=db.issue_session(&OperatorId::parse("human")?,300)?;
-    let observer=db.issue_session(&OperatorId::parse("observer")?,300)?;
-    let scope=scope()?;
-    let work=(|| -> Outcome<CliReply> {
+    open_new_at(out,policy.as_bytes(),&policy_pin)
+}
+
+fn fixture_plan(out:&Path,scope:&ProductScope)->Outcome<(Vec<u8>,syneqis_release::Plan)> {
         let trace=out.join("source-trace");
         fs::create_dir(&trace).map_err(|_|fault(FaultCode::Io))?;
         let cut=out.join("source-cut.json");
@@ -115,12 +124,34 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
             "--release".into(),"n10-fixture".into()])?;
         if reply.exit_code!=0 { return Err(missing()); }
         let data=read_input(&cut,65536)?;
+        let plan=syneqis_release::prepare_fixture(scope,&data)?;
+        Ok((data,plan))
+}
+
+pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
+    if matches!(args,[flag] if flag=="--help") {
+        return success(object([("command",text("release-demo")),
+            ("usage",text("syneqis-cli release-demo --out NEW_DIRECTORY")),
+            ("description",text("Approve two fixed audience projections of a public synthetic cut, then materialize them locally."))]));
+    }
+    let flags=flag_values(args,&["--out"])?;
+    let out=Path::new(flags["--out"]);
+    let (mut db,path)=open_store(out)?;
+    let users=Operators::issue(&mut db)?;
+    let human=db.issue_session(&OperatorId::parse("human")?,300)?;
+    let observer=db.issue_session(&OperatorId::parse("observer")?,300)?;
+    let scope=scope()?;
+    let work=(|| -> Outcome<CliReply> {
+        let (data,plan)=fixture_plan(out,&scope)?;
         let evidence=RawDigest::of(&data);
-        let plan=syneqis_release::prepare_fixture(&scope,&data)?;
         let mission=prepare_named(&mut db,&users,&data,evidence,scope.clone(),
             ("local-release-review","source-cut","Review local synthetic evidence release"))?;
         let denied=approve_case(&mut db,&users,&human,&mission,"release-denied",plan.action_bytes(),true,&path)?;
-        if denied.consume.effect_digest.is_some() || out.join("release").exists() {
+        let destination=out.join("release");
+        let denied_input=denied.release_input(plan.action_bytes(),&mission.reference,&destination);
+        let denied_release=db.release(&users.producer.secret,&scope,Release::Reserve,&denied_input)?;
+        let refused=release_result(&denied_release,"ACTION_NOT_CONSUMED")?;
+        if denied.consume.effect_digest.is_some() || destination.exists() {
             return Err(missing());
         }
         let approved=approve_case(&mut db,&users,&human,&mission,"release-approved",plan.action_bytes(),false,&path)?;
@@ -134,18 +165,35 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
         }
         // The private exact approved descriptor and source never enter audience bundles.
         private_file(&out.join("approved-plan.json"),plan.action_bytes())?;
-        let release=out.join("release");
-        if plan.materialize(&release,&RawDigest::of(b"wrong pin")).is_ok() || release.exists() {
-            return Err(missing());
-        }
-        plan.materialize(&release,&effect)?;
-        if plan.materialize(&release,&effect).is_ok() { return Err(missing()); }
+        let input=approved.release_input(plan.action_bytes(),&mission.reference,&destination);
+        let producer=&users.producer.secret;
+        let absent=release_result(&db.release(producer,&scope,Release::Publish,&input)?,"RESERVATION_REQUIRED")?;
+        let wrong_pin=RawDigest::of(b"wrong pin");
+        let substituted=ReleaseInput{action:Action{digest:&wrong_pin,..input.action},..input};
+        let wrong=release_result(&db.release(producer,&scope,Release::Reserve,&substituted)?,"ACTION_PIN_MISMATCH")?;
+        let foreign=ProductScope{workspace:Some(WorkspaceId::parse("lab-a")?),..scope.clone()};
+        let outside=release_result(&db.release(producer,&foreign,Release::Reserve,&input)?,"SCOPE_MISMATCH")?;
+        if destination.exists() { return Err(missing()); }
+        let reserved=release_result(&db.release(producer,&scope,Release::Reserve,&input)?,"RELEASE_RESERVED")?;
+        // A separate connection must use the original authenticated session and
+        // committed reservation. Both files and the completion are checked.
+        let mut reopened=LocalAuthority::open(&path)?;
+        let publication=reopened.release(producer,&scope,Release::Publish,&input)?;
+        let published=release_result(&publication,"RELEASE_PUBLISHED")?;
+        let publication_pin=publication.receipt.ok_or_else(missing)?;
+        drop(reopened);
+        let retry=db.release(producer,&scope,Release::Publish,&input)?;
+        if retry.receipt!=Some(publication_pin) { return Err(missing()); }
+        let recovered=release_result(&retry,"ALREADY_PUBLISHED")?;
         success(object([
             ("mode",text("LOCAL_SYNTHETIC_RELEASE_DEMO")),("database",text(DATABASE)),
             ("source_cut_sha256",pin(&evidence)),("action_sha256",pin(&approved.action)),
             ("request_sha256",pin(&approved.request)),("denied_request_sha256",pin(&denied.request)),
             ("consume",result(&approved.consume)),("retry",result(approved.retry.as_ref().ok_or_else(missing)?)),
             ("denied",result(&denied.consume)),("controls",approved.controls),
+            ("release",object([("denied",refused),("without_reservation",absent),
+                ("substituted_action",wrong),("foreign_workspace",outside),
+                ("reservation",reserved),("publication",published),("retry",recovered)])),
             ("history",object([("sequence",Value::Integer(sequence)),("tip",pin(&tip))])),
         ]))
     })();
@@ -154,3 +202,7 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     db.revoke_session(&observer.session_id)?;
     work
 }
+
+#[cfg(test)]
+#[path = "release_demo_tests.rs"]
+mod tests;

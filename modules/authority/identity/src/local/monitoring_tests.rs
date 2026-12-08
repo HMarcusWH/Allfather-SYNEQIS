@@ -42,7 +42,7 @@ fn exact_v5_upgrade_is_atomic_and_retains_prior_sessions_and_positions() {
     ok(store.db.execute(trigger, &[]));
     ok(store.tx(admit));
     ok(store.tx(admit));
-    assert_eq!(ok(number(&mut store.db, "PRAGMA user_version")), 6);
+    assert_eq!(ok(number(&mut store.db, "PRAGMA user_version")), 7);
     assert_eq!(
         ok(store.db.execute("SELECT * FROM authority_evaluations", &[])),
         audits

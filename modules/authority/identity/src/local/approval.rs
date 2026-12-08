@@ -61,7 +61,7 @@ impl LocalAuthority {
         })
     }
 }
-fn current_signer(
+pub(super) fn current_signer(
     db: &mut SqliteSession,
     scope: &ProductScope,
     pos: i64,
