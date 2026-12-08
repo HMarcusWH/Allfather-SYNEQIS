@@ -8,6 +8,7 @@ members = [
     "crates/verifier",
     "crates/wire",
     "modules/authority/identity",
+    "modules/decision/adjudication",
     "modules/decision/proposals",
     "modules/kernel",
     "modules/storage",

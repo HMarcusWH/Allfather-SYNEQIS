@@ -1,0 +1,12 @@
+[package]
+name = "syneqis-adjudication"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.1"
+publish = false
+
+[dependencies]
+syneqis-kernel = { path = "../../kernel" }
+syneqis-storage = { path = "../../storage" }
+syneqis-proposals = { path = "../proposals" }
+syneqis-wire = { path = "../../../crates/wire" }

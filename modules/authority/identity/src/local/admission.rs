@@ -14,7 +14,7 @@ use syneqis_wire::Outcome;
 
 pub use syneqis_proposals::{
     Admission, Citation, EvidenceInput, EvidenceRestriction, MissionSpec, ProposalInput,
-    ProposalProfile, RestrictionInput,
+    ProposalProfile, RestrictionInput, MAX_EVIDENCE_BYTES,
 };
 
 pub(super) fn schema() -> Schema {

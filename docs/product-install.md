@@ -35,3 +35,5 @@ mkdir "$CASE_WORK/trace"
 ```
 
 For a release carrying the separately supplied schema archive, follow [Install the wire schemas in a release](runbook.md#install-the-wire-schemas-in-a-release). The packet tool checks its own archive and schema identities and produces its own inventory.
+
+A successful build of protected `develop` publishes a Linux x86-64 development archive in the GitHub Actions run for that commit. Inside the downloaded artifact, extract `syneqis-dev-linux-x86_64.tar.gz` and enter `syneqis-product/`. The manifest identifies the source commit and pins each installed file. The accompanying two-build receipt covers all declared Rust artifacts and source assets. The mathematical checkers and council examples run directly from this archive. The finite-count R00 example also requires the separately supplied research-result schema. [Installed examples](installed-development-build.md)

@@ -282,3 +282,151 @@ fn cross_workspace_reads_refuse_existing_targets_and_record_requested_scope() {
     );
     assert_eq!(count(&mut db,"decision_reads r JOIN authority_evaluations a ON a.position=r.authority_position WHERE a.workspace='another-lab'"),2);
 }
+
+#[test]
+fn independent_critics_cannot_use_one_anothers_agent_and_revocation_blocks_retry() {
+    use super::{allowed, since};
+    use syneqis_identity::local::{
+        adjudication::{Assessment, Command, PinnedProposal, Recommendation},
+        registry::{AgentState, ContractState},
+    };
+    use syneqis_kernel::{CapabilityContractId, ValkyrieId};
+    use syneqis_wire::{ApiC3938B54D1E7, Value, WireV1};
+
+    let (mut f, records) = populated(&["hmwh.assess", "hmwh.initiate_review"]);
+    let rows = ok(f.reader().execute(
+        "SELECT payload FROM authority_policies WHERE generation=1",
+        &[],
+    ));
+    let [SqlValue::Blob(bytes)] = rows[0].as_slice() else {
+        panic!("missing installed policy");
+    };
+    let Value::Object(mut policy) = ok(WireV1::parse_strict(bytes, &Limits::hard())) else {
+        panic!("expected policy");
+    };
+    for (table, key) in [
+        ("operators", "operator_id"),
+        ("workspace_memberships", "principal_id"),
+    ] {
+        let Some(Value::Array(rows)) = policy.get_mut(table) else {
+            panic!("expected policy rows");
+        };
+        let template = ok(WireV1::canonical_wire(&rows[0], &Limits::hard()));
+        for critic in ["critic-one", "critic-two"] {
+            let Value::Object(mut row) = ok(WireV1::parse_strict(&template, &Limits::hard()))
+            else {
+                panic!("expected policy row")
+            };
+            row.insert(key.to_owned(), Value::Text(critic.to_owned()));
+            if key == "principal_id" {
+                row.insert(
+                    "membership_id".to_owned(),
+                    Value::Text(format!("member-{critic}")),
+                );
+            }
+            rows.push(Value::Object(row));
+        }
+    }
+    let bytes = ok(WireV1::canonical_wire(
+        &Value::Object(policy),
+        &Limits::hard(),
+    ));
+    ok(f.db.install_policy(Some(1), &bytes, &RawDigest::of(&bytes)));
+    let first =
+        ok(f.db.issue_session(&ok(OperatorId::parse("critic-one")), 3600)).secret;
+    let second =
+        ok(f.db.issue_session(&ok(OperatorId::parse("critic-two")), 3600)).secret;
+
+    let agent = ok(ValkyrieId::parse("critic-agent"));
+    let contract = ok(CapabilityContractId::parse("critic-contract"));
+    allowed(f.db.register_agent(&first, &f.scope, &agent, AgentRole::Reviewer));
+    allowed(f.db.draft_contract(
+        &first,
+        &f.scope,
+        &agent,
+        &contract,
+        1,
+        ContractProfile::ReplayAssessment,
+        &since(),
+        None,
+    ));
+    allowed(f.db.transition_contract(
+        &first,
+        &f.scope,
+        &agent,
+        &contract,
+        ContractState::Draft,
+        ContractState::Active,
+    ));
+    allowed(f.db.transition_agent(
+        &first,
+        &f.scope,
+        &agent,
+        AgentState::Draft,
+        AgentState::Active,
+    ));
+    let proposal = PinnedProposal {
+        id: &records.proposal,
+        digest: &records.submission_pin,
+    };
+    let open = ok(f.db.adjudicate(&first, &f.scope, Command::Open(proposal)));
+    assert!(open.digest.is_some());
+    let input = Assessment {
+        proposal,
+        reviewer_agent: &agent,
+        reviewer_contract: &contract,
+        version: 1,
+        recommendation: Recommendation::Block,
+        rationale: "Evidence does not justify progression",
+        evidence: Citation {
+            reference: &records.evidence,
+            digest: &records.evidence_pin,
+        },
+    };
+    let refusal = ok(f.db.adjudicate(&second, &f.scope, Command::Assess(input)));
+    assert_eq!(refusal.reason, "REVIEWER_OPERATOR_MISMATCH");
+    // The last insert fails after the reviewer was authenticated, the current agent was
+    // checked and the assessment was inserted. All four writes must roll back together.
+    let mut writer = ok(SqliteSession::open(&f.directory.database()));
+    let tables = [
+        "authority_evaluations",
+        "capability_checks",
+        "adjudication_assessments",
+        "adjudication_attempts",
+    ];
+    let before = tables.map(|table| count(&mut writer, table));
+    ok(writer.execute(
+        "CREATE TRIGGER abort_final_audit BEFORE INSERT ON adjudication_attempts
+         BEGIN SELECT RAISE(ABORT,'injected failure'); END",
+        &[],
+    ));
+    assert!(f
+        .db
+        .adjudicate(&first, &f.scope, Command::Assess(input))
+        .is_err());
+    assert_eq!(tables.map(|table| count(&mut writer, table)), before);
+    ok(writer.execute("DROP TRIGGER abort_final_audit", &[]));
+    let accepted = ok(f.db.adjudicate(&first, &f.scope, Command::Assess(input)));
+    assert!(accepted.digest.is_some());
+
+    allowed(f.db.transition_agent(
+        &first,
+        &f.scope,
+        &agent,
+        AgentState::Active,
+        AgentState::Revoked,
+    ));
+    let revoked = ok(f.db.adjudicate(&first, &f.scope, Command::Assess(input)));
+    assert_eq!(revoked.reason, "VALKYRIE_REVOKED");
+    assert!(revoked.digest.is_none());
+    let mut reader = f.reader();
+    assert_eq!(count(&mut reader, "adjudication_assessments"), 1);
+    assert_eq!(
+        count(
+            &mut reader,
+            "adjudication_attempts WHERE reason='REVIEWER_OPERATOR_MISMATCH'"
+        ),
+        1
+    );
+    assert_eq!(count(&mut reader,"capability_checks c JOIN authority_evaluations a ON a.position=c.authority_position WHERE a.actor='critic-two'"),0);
+}

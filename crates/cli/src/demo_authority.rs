@@ -2,7 +2,7 @@
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use syneqis_identity::local::registry::{AgentRole, AgentState, ContractProfile, ContractState};
 use syneqis_identity::local::{Governed, LocalAuthority, SessionSecret};
@@ -15,9 +15,20 @@ use super::{fault, flag_values};
 
 pub(super) const DATABASE: &str = "authority.sqlite3";
 
-pub(super) fn open_new(args: &[String], policy: &[u8], pin: &str) -> Outcome<LocalAuthority> {
+pub(super) fn open_new(
+    args: &[String],
+    policy: &[u8],
+    pin: &str,
+) -> Outcome<(LocalAuthority, PathBuf)> {
     let flags = flag_values(args, &["--out"])?;
-    let output = Path::new(flags["--out"]);
+    open_new_at(Path::new(flags["--out"]), policy, pin)
+}
+
+pub(super) fn open_new_at(
+    output: &Path,
+    policy: &[u8],
+    pin: &str,
+) -> Outcome<(LocalAuthority, PathBuf)> {
     // A single mkdir operation claims a fresh owner-private directory.
     DirBuilder::new()
         .mode(0o700)
@@ -29,27 +40,33 @@ pub(super) fn open_new(args: &[String], policy: &[u8], pin: &str) -> Outcome<Loc
                 FaultCode::Io
             })
         })?;
-    let mut authority = LocalAuthority::open(&output.join(DATABASE))?;
+    let database = output.join(DATABASE);
+    let mut authority = LocalAuthority::open(&database)?;
     authority.install_policy(None, policy, &RawDigest::from_hex(pin)?)?;
-    Ok(authority)
+    Ok((authority, database))
 }
 
-pub(super) fn activate_research_agent(
+pub(super) fn activate_agent(
     authority: &mut LocalAuthority,
     secret: &SessionSecret,
     scope: &ProductScope,
     agent: &ValkyrieId,
     contract: &CapabilityContractId,
     version: i64,
+    profile: ContractProfile,
 ) -> Outcome<()> {
-    applied(authority.register_agent(secret, scope, agent, AgentRole::Researcher)?)?;
+    let role = match profile {
+        ContractProfile::ResearchNote => AgentRole::Researcher,
+        ContractProfile::ReplayAssessment => AgentRole::Reviewer,
+    };
+    applied(authority.register_agent(secret, scope, agent, role)?)?;
     applied(authority.draft_contract(
         secret,
         scope,
         agent,
         contract,
         version,
-        ContractProfile::ResearchNote,
+        profile,
         &Timestamp::try_from_text("2000-01-01T00:00:00.000Z")?,
         None,
     )?)?;

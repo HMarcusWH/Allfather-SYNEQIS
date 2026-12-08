@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use syneqis_identity::local::registry::AgentState;
+use syneqis_identity::local::registry::{AgentState, ContractProfile};
 use syneqis_identity::local::{
     CapabilityFinding, CapabilityRequest, Governed, LocalAuthority, SessionSecret,
 };
@@ -10,14 +10,14 @@ use syneqis_kernel::{
 };
 use syneqis_wire::{CliReply, Outcome, Value};
 
-use super::demo_authority::{activate_research_agent, applied, open_new, DATABASE};
+use super::demo_authority::{activate_agent, applied, open_new, DATABASE};
 use super::success;
 
 const POLICY: &[u8] = include_bytes!("capability_demo_policy.json");
 const POLICY_SHA256: &str = "ea05af6bc4bb0945972c1b64550a602e92c7bb9ad732b172cd3145062c9e4439";
 
 pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
-    let mut authority = open_new(args, POLICY, POLICY_SHA256)?;
+    let (mut authority, _) = open_new(args, POLICY, POLICY_SHA256)?;
     let scope = ProductScope {
         source_system: SourceSystemId::parse("demo")?,
         tenant: TenantId::parse("example")?,
@@ -59,7 +59,15 @@ fn exercise(
 ) -> Outcome<BTreeMap<String, Value>> {
     let agent = request.agent;
     let contract = request.contract;
-    activate_research_agent(authority, secret, scope, agent, contract, request.version)?;
+    activate_agent(
+        authority,
+        secret,
+        scope,
+        agent,
+        contract,
+        request.version,
+        ContractProfile::ResearchNote,
+    )?;
 
     let exact = authority.check_capability(secret, scope, request)?;
     let substituted = authority.check_capability(

@@ -5,7 +5,7 @@ use syneqis_identity::local::admission::{
     ProposalProfile, RestrictionInput,
 };
 use syneqis_identity::local::inspection::{Inspection, ReadOutcome};
-use syneqis_identity::local::registry::AgentState;
+use syneqis_identity::local::registry::{AgentState, ContractProfile};
 use syneqis_identity::local::{LocalAuthority, SessionSecret};
 use syneqis_kernel::{
     CapabilityContractId, MissionId, OperatorId, ProductScope, ProposalId, RawDigest,
@@ -13,7 +13,7 @@ use syneqis_kernel::{
 };
 use syneqis_wire::{ApiC3938B54D1E7, CliReply, FaultCode, Outcome, Value, WireV1};
 
-use super::demo_authority::{activate_research_agent, applied, open_new, DATABASE};
+use super::demo_authority::{activate_agent, applied, open_new, DATABASE};
 use super::{fault, hex, limits, success};
 
 const POLICY: &[u8] = include_bytes!("mission_demo_policy.json");
@@ -22,7 +22,7 @@ const EVIDENCE: &[u8] = b"twelve synthetic readings\n";
 const EVIDENCE_PIN: &str = "be2c729c7df3cc538ba213798b9ef927b4ff0b4ab6659d09ac166f8e0c1a986a";
 
 pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
-    let mut authority = open_new(args, POLICY, POLICY_PIN)?;
+    let (mut authority, _) = open_new(args, POLICY, POLICY_PIN)?;
     let scope = ProductScope {
         source_system: SourceSystemId::parse("demo")?,
         tenant: TenantId::parse("synthetic")?,
@@ -99,13 +99,14 @@ fn exercise(
     evidence: &EvidenceInput<'_>,
     proposal: &ProposalInput<'_>,
 ) -> Outcome<Report> {
-    activate_research_agent(
+    activate_agent(
         authority,
         secret,
         scope,
         mission.agent,
         mission.contract,
         mission.version,
+        ContractProfile::ResearchNote,
     )?;
     let mut report = Report::default();
     report.record(
