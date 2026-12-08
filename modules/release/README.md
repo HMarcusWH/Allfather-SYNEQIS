@@ -132,3 +132,18 @@ constructs fictional external trust/ack inputs; in actual operation the
 separate custodian supplies these exact inputs and pins. The installed smoke
 invokes this observer on the generated N10 release. No external traffic,
 production credentials or partner writes are admitted.
+
+### Receiving-boundary hardening
+
+The N10 typed store independently checks the fixed receipt profile, exact
+external receipt pin and optional typed handoff/pin before preparing an
+append. The validated row is carried into one transaction and consumed by
+the append operation. The ordinary audience opener does not admit new
+intents; direct transaction append without this checked basis is refused.
+Legacy schema-1 behavior is unchanged. The native store also restricts
+acknowledgements to the explicit synthetic local record identity. Legacy
+review, correction and withdrawal entry points refuse the N10 namespace
+until its own audience-bound reviewer authority is implemented. These are
+defensive product API invariants under the existing trusted local process
+and custodian assumptions, not isolation from malicious in-process code or
+a substitute for independent receipt custody.

@@ -271,7 +271,8 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
     if WireV1::canonical_wire(get(case,"request_ref")?, &limits())?.as_slice() != N10_SUBJECT {
         return Err(fault(FaultCode::Identity));
     }
-    let mut store = RecipientV1::open_n10_audience(db, audience)?;
+    let mut store = RecipientV1::open_n10_intake(db, audience, &receipt_digest,
+        trust.as_ref(), prerequisites.trust.as_ref())?;
     let intent_id = store.intake_identity(&subject,&package)?;
     let (result, intake_state, exit) = match RecipientV1::intake(store.as_mut(), &subject, &package, &receipt, &prerequisites)? {
         SameKey::Created(intent) => ("CREATED", state(&intent.state), 0),

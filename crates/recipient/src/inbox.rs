@@ -48,6 +48,7 @@ impl Api16E0A1C8ADD9 for RecipientV1 {
             receipt_digest: WireV1::digest_checked_wire(receipt), inputs,
             state: receipt_state(&value)?,
         };
+        store.prepare_intake(&intent, package, receipt, prerequisites)?;
         transact(store, |tx| tx.append_intent(&intent))
     }
 }

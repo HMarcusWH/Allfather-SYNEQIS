@@ -21,6 +21,7 @@ fn same_event(left: &VersionEvent, right: &VersionEvent) -> bool {
 
 impl ApiCC5415D2F39C for RecipientV1 {
     fn append_correction(store: &mut dyn RecipientStore, actor: &ReviewActor, prior: &Review, successor: &Review) -> Outcome<Review> {
+        store.require_review_profile()?;
         let prior_value = read(prior)?;
         let next = read(successor)?;
         let prior_id = Id::try_from_text(as_text(field(&prior_value, "review_id")?)?)?;
@@ -53,6 +54,7 @@ impl ApiCC5415D2F39C for RecipientV1 {
     }
 
     fn withdraw_reliance(store: &mut dyn RecipientStore, actor: &ReviewActor, prior: &Review, event: &VersionEvent) -> Outcome<()> {
+        store.require_review_profile()?;
         let prior_value = read(prior)?;
         let prior_id = Id::try_from_text(as_text(field(&prior_value, "review_id")?)?)?;
         authorize(actor, &event.identity, as_text(field(&prior_value, "reviewer_id")?)?)?;

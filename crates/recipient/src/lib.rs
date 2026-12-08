@@ -34,6 +34,15 @@ pub trait RecipientStore {
     fn intake_identity(&self, subject: &NativeRef, package: &FrozenPackage) -> Outcome<Id> {
         audience::Namespace::Legacy.intake_identity(subject, package)
     }
+    /// The actual native N10 store validates the receipt and retains a
+    /// one-transaction write basis. Historical stores keep their original
+    /// behavior. A prepared basis does not confer review authority.
+    fn prepare_intake(&mut self, intent: &Intent, package: &FrozenPackage,
+        receipt: &Receipt, prerequisites: &Prerequisites) -> Outcome<()> {
+        let _ = (intent, package, receipt, prerequisites);
+        Ok(())
+    }
+    fn require_review_profile(&self) -> Outcome<()> { Ok(()) }
     fn begin(&mut self) -> Outcome<Box<dyn RecipientTx + '_>>;
 }
 pub trait RecipientTx {

@@ -1,5 +1,5 @@
-use crate::audience::Namespace;
-use crate::{Api6E83CB2A0868, IntakeState, Intent, RecipientStore, RecipientTx, RecipientV1};
+use crate::audience::{N10Admission, Namespace};
+use crate::{Api6E83CB2A0868, IntakeState, Intent, Prerequisites, RecipientStore, RecipientTx, RecipientV1};
 use std::path::{Path, PathBuf};
 use syneqis_storage::{prepare_database_path, SqlValue, SqliteSession};
 use syneqis_wire::*;
@@ -95,10 +95,15 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_num
     result.and_then(|state| { rollback?; Ok(state) })
 }
 
-struct Store { path: PathBuf, namespace: Namespace }
+struct Store {
+    path: PathBuf,
+    namespace: Namespace,
+    admission: Option<N10Admission>,
+    prepared_intake: Option<Vec<SqlValue>>,
+}
 
 impl Store {
-    fn open(path: &Path, namespace: Namespace) -> Outcome<Self> {
+    fn open(path: &Path, namespace: Namespace, admission: Option<N10Admission>) -> Outcome<Self> {
         let path = prepare_database_path(path)?;
         // The v2 profile stores the canonical audience/release/subject
         // composite in key_json. Its version is distinct even though the
@@ -128,7 +133,7 @@ impl Store {
         expect_rows(&mut session, "PRAGMA synchronous", &[vec![SqlValue::Integer(2)]])?;
         expect_rows(&mut session, "PRAGMA foreign_keys", &[vec![SqlValue::Integer(1)]])?;
         expect_rows(&mut session, "PRAGMA busy_timeout", &[vec![SqlValue::Integer(10_000)]])?;
-        Ok(Self { path, namespace })
+        Ok(Self { path, namespace, admission, prepared_intake: None })
     }
 }
 
@@ -141,6 +146,7 @@ struct Readback {
 struct Transaction {
     path: PathBuf,
     namespace: Namespace,
+    prepared_intake: Option<Vec<SqlValue>>,
     session: Option<SqliteSession>,
     writes: Vec<Readback>,
 }
@@ -150,10 +156,26 @@ impl RecipientStore for Store {
         self.namespace.intake_identity(subject, package)
     }
 
+    fn prepare_intake(&mut self, intent: &Intent, package: &FrozenPackage,
+        receipt: &Receipt, prerequisites: &Prerequisites) -> Outcome<()>
+    {
+        self.prepared_intake = None;
+        if matches!(self.namespace, Namespace::N10(_)) {
+            let admission = self.admission.as_ref().ok_or_else(missing)?;
+            admission.validate(self.namespace, intent, package, receipt, prerequisites)?;
+            self.prepared_intake = Some(intent_row(intent,self.namespace)?);
+        }
+        Ok(())
+    }
+
+    fn require_review_profile(&self) -> Outcome<()> { self.namespace.require_review_profile() }
+
     fn begin(&mut self) -> Outcome<Box<dyn RecipientTx + '_>> {
+        let prepared_intake = self.prepared_intake.take();
         let mut session = SqliteSession::open(&self.path)?;
         empty(session.execute("BEGIN IMMEDIATE", &[])?)?;
-        Ok(Box::new(Transaction { path: self.path.clone(), namespace: self.namespace, session: Some(session), writes: Vec::new() }))
+        Ok(Box::new(Transaction { path: self.path.clone(), namespace: self.namespace,
+            prepared_intake, session: Some(session), writes: Vec::new() }))
     }
 }
 
@@ -181,7 +203,7 @@ impl Transaction {
         single(self.query(FIND_ACK, &[text(intent.id.as_str())])?)?.map(|row| {
             let [SqlValue::Text(id), SqlValue::Blob(encoded)] = row.as_slice() else { return Err(storage()); };
             let ack = checked::<Ack>(encoded)?;
-            if ack_id(&ack, intent).map_err(|_| storage())? != *id { return Err(storage()); }
+            if ack_id(&ack, intent, self.namespace).map_err(|_| storage())? != *id { return Err(storage()); }
             Ok(ack)
         }).transpose()
     }
@@ -271,7 +293,7 @@ fn binding_digest_matches(value: Option<&Value>, digest: &Digest) -> bool {
         && field_text(value, "hex") == Some(&hex(&digest.sha256))
 }
 
-fn ack_id(ack: &Ack, intent: &Intent) -> Outcome<String> {
+fn ack_id(ack: &Ack, intent: &Intent, namespace: Namespace) -> Outcome<String> {
     let value = WireV1::parse_strict(ack.canonical_wire_bytes(), &limits())?;
     if field_text(&value, "state") != Some("ACKNOWLEDGED")
         || field_text(&value, "intake_key") != Some(intent.id.as_str())
@@ -282,6 +304,7 @@ fn ack_id(ack: &Ack, intent: &Intent) -> Outcome<String> {
     {
         return Err(identity());
     }
+    namespace.validate_local_ack(intent,&value)?;
     field_text(&value, "ack_id").map(str::to_owned).ok_or_else(identity)
 }
 
@@ -343,6 +366,11 @@ impl RecipientTx for Transaction {
 
     fn append_intent(&mut self, intent: &Intent) -> Outcome<SameKey<Intent>> {
         let desired = intent_row(intent, self.namespace)?;
+        if matches!(self.namespace, Namespace::N10(_))
+            && self.prepared_intake.take().as_ref() != Some(&desired)
+        {
+            return Err(missing());
+        }
         if let Some(existing) = self.find_intent(&intent.key)? {
             if intent_row(&existing, self.namespace)?[..10] == desired[..10] { return Ok(SameKey::Existing(existing)); }
             let parameters = vec![desired[0].clone(), desired[2].clone(), desired[9].clone()];
@@ -371,7 +399,7 @@ impl RecipientTx for Transaction {
 
     fn append_ack(&mut self, intent: &Intent, ack: &Ack) -> Outcome<Ack> {
         let durable = self.require_intent(intent)?;
-        let id = ack_id(ack, &durable)?;
+        let id = ack_id(ack, &durable, self.namespace)?;
         if let Some(original) = self.stored_ack(&durable)? {
             if original.canonical_wire_bytes() != ack.canonical_wire_bytes() { return Err(conflict()); }
             return Ok(original);
@@ -391,6 +419,7 @@ impl RecipientTx for Transaction {
     }
 
     fn append_disposition(&mut self, review: &Review) -> Outcome<()> {
+        self.namespace.require_review_profile()?;
         let body = WireV1::parse_strict(review.canonical_wire_bytes(), &limits())?;
         let digest = field(&body, "receipt_digest").ok_or_else(identity)?;
         let value = field_text(digest, "hex").ok_or_else(identity)?;
@@ -407,6 +436,7 @@ impl RecipientTx for Transaction {
     }
 
     fn append_bound_disposition(&mut self, subject: &NativeRef, review: &Review) -> Outcome<()> {
+        self.namespace.require_review_profile()?;
         let intent = self.find_intent(subject)?.ok_or_else(missing)?;
         let (review_id, predecessor) = review_fields(review, &intent)?;
         let query = vec![text(&review_id)];
@@ -445,6 +475,7 @@ impl RecipientTx for Transaction {
     }
 
     fn append_withdrawal(&mut self, subject: &NativeRef, review_id: &Id, event: &VersionEvent) -> Outcome<SameKey<()>> {
+        self.namespace.require_review_profile()?;
         let intent = self.find_intent(subject)?.ok_or_else(missing)?;
         if self.scoped_review(&intent, FIND_BOUND, review_id)?.is_none() { return Err(missing()); }
         if let Some(original) = self.find_withdrawal(subject, review_id)? {
@@ -486,7 +517,7 @@ impl RecipientTx for Transaction {
 }
 
 impl Api6E83CB2A0868 for RecipientV1 {
-    fn open(path: &Path) -> Outcome<Box<dyn RecipientStore>> { Ok(Box::new(Store::open(path, Namespace::Legacy)?)) }
+    fn open(path: &Path) -> Outcome<Box<dyn RecipientStore>> { Ok(Box::new(Store::open(path, Namespace::Legacy, None)?)) }
     fn begin(store: &mut dyn RecipientStore) -> Outcome<Box<dyn RecipientTx + '_>> { store.begin() }
     fn commit(tx: Box<dyn RecipientTx + '_>) -> Outcome<()> { tx.commit() }
     fn rollback(tx: Box<dyn RecipientTx + '_>) -> Outcome<()> { tx.rollback() }
@@ -495,6 +526,6 @@ impl Api6E83CB2A0868 for RecipientV1 {
     fn append_disposition(tx: &mut dyn RecipientTx, review: &Review) -> Outcome<()> { tx.append_disposition(review) }
 }
 
-pub(crate) fn open_n10(path: &Path, namespace: Namespace) -> Outcome<Box<dyn RecipientStore>> {
-    Ok(Box::new(Store::open(path, namespace)?))
+pub(crate) fn open_n10(path: &Path, namespace: Namespace, admission: Option<N10Admission>) -> Outcome<Box<dyn RecipientStore>> {
+    Ok(Box::new(Store::open(path, namespace, admission)?))
 }

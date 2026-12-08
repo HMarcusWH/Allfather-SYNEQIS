@@ -58,6 +58,7 @@ impl Api05BE1D8E7184 for RecipientV1 {
 
 impl ApiEEC0991EE138 for RecipientV1 {
     fn append_disposition(store: &mut dyn RecipientStore, actor: &ReviewActor, draft: &PredicateDraft, review: &Review) -> Outcome<Review> {
+        store.require_review_profile()?;
         let value = read(review)?;
         authorize(actor, &draft.subject, as_text(field(&value, "reviewer_id")?)?)?;
         if as_text(field(&value, "binding_id")?)? != draft.binding.as_str()

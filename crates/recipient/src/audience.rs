@@ -2,7 +2,10 @@
 //! The immutable original six-field NativeRef remains in the key preimage.
 //! Audience and release revision are not written back into source identity.
 use crate::error::fault;
-use crate::receipt_binding::{as_text, copied, field, hexadecimal, limits, read, wire_bytes};
+use crate::receipt_binding::{array, as_text, copied, digest_from, field, hexadecimal, limits,
+    read, receipt_state, ref_set, same_digest, same_optional, verify_coverage, wire_bytes};
+use crate::{Api79AE0833C1C6, Intent, Prerequisites, RecipientV1};
+use std::collections::BTreeSet;
 use syneqis_wire::*;
 
 const SUBJECT: &[u8] = br#"{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
@@ -24,6 +27,25 @@ pub(crate) fn n10(audience: &str) -> Outcome<Namespace> {
 }
 
 impl Namespace {
+    pub(crate) fn require_review_profile(self) -> Outcome<()> {
+        match self {
+            Self::Legacy => Ok(()),
+            Self::N10(_) => Err(fault(FaultCode::Unsupported)),
+        }
+    }
+
+    pub(crate) fn validate_local_ack(self, intent: &Intent, value: &Value) -> Outcome<()> {
+        if let Self::N10(_) = self {
+            let local = format!("local-synthetic-{}", self.id(&intent.key)?);
+            if intent.id.as_str() != self.id(&intent.key)?
+                || as_text(field(value, "native_record_id")?)? != local
+            {
+                return Err(fault(FaultCode::Scope));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn schema_version(self) -> i64 {
         match self { Self::Legacy => 1, Self::N10(_) => 2 }
     }
@@ -93,13 +115,134 @@ impl Namespace {
     }
 }
 
+const CLOCK: &str = "2030-01-02T09:31:00.000Z";
+const VERIFIER: &str = "syneqis-d0-verifier-2.4";
+const CHECKPOINT: &[u8] = br#"{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
+const OUTCOME_REF: &[u8] = br#"{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
+
+/// Independently supplied receipt commitment and optional typed handoff.
+/// The owner must retain the pins separately from the received package.
+/// A digest alone is not evidence that the supplied handoff is eligible.
+pub(crate) struct N10Admission {
+    receipt_pin: Digest,
+    trust: Option<HandoffTrust>,
+    trust_pin: Option<Digest>,
+}
+
+impl N10Admission {
+    pub(crate) fn new(receipt_pin: &Digest, trust: Option<&HandoffTrust>,
+        trust_pin: Option<&Digest>) -> Outcome<Self>
+    {
+        if !matches!(receipt_pin.profile, DigestProfile::Wire) {
+            return Err(fault(FaultCode::Identity));
+        }
+        let actual = trust.map(|value| WireV1::digest_checked_wire(value));
+        if !same_optional(actual.as_ref(), trust_pin) {
+            return Err(fault(FaultCode::Identity));
+        }
+        Ok(Self {
+            receipt_pin: Digest { profile: DigestProfile::Wire, sha256: receipt_pin.sha256 },
+            trust: trust.map(|value| HandoffTrust::try_from_wire(value.canonical_wire_bytes(), &limits())).transpose()?,
+            trust_pin: actual,
+        })
+    }
+
+    fn trust_eligible(&self, inputs: &ReceiptInputs) -> Outcome<bool> {
+        let Some(trust) = self.trust.as_ref() else { return Ok(false); };
+        let value = read(trust)?;
+        Ok(as_text(field(&value,"issuer_id")?)? == "fixture-review-custodian"
+            && as_text(field(&value,"method")?)? == "OFFLINE_INDEPENDENT_HANDOFF"
+            && as_text(field(&value,"producer_id")?)? == "fixture-source"
+            && as_text(field(&value,"producer_release")?)? == "n10-fixture"
+            && as_text(field(&value,"valid_until")?)? > CLOCK
+            && same_digest(&digest_from(field(&value,"package_digest")?)?, &inputs.bundle)
+            && same_digest(&digest_from(field(&value,"expected_set_digest")?)?, &inputs.expected)
+            && same_digest(&digest_from(field(&value,"policy_digest")?)?, &inputs.policy))
+    }
+
+    pub(crate) fn validate(&self, namespace: Namespace, intent: &Intent,
+        package: &FrozenPackage, receipt: &Receipt, prerequisites: &Prerequisites)
+        -> Outcome<()>
+    {
+        let (expected_pin, policy_pin, full) = match namespace {
+            Namespace::N10("review-full") => (
+                "b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028",
+                "956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1", true),
+            Namespace::N10("review-limited") => (
+                "614c2f94bcd1bc420ece674f7a00f626ab33e4808a7f1be17123f40b750c870e",
+                "2665ba0032f02e7f4c4cbe3a97bd186f431c87018fe57690412f3fe68108ff50", false),
+            _ => return Err(fault(FaultCode::Scope)),
+        };
+        let subject = NativeRef::try_from_wire(SUBJECT,&limits())?;
+        let id = namespace.intake_identity(&subject, package)?;
+        let inputs = RecipientV1::bind_receipt(package, receipt, prerequisites)?;
+        let receipt_digest = WireV1::digest_checked_wire(receipt);
+        if !same_digest(&receipt_digest, &self.receipt_pin)
+            || !same_optional(inputs.trust.as_ref(), self.trust_pin.as_ref())
+            || hexadecimal(&inputs.expected.sha256) != expected_pin
+            || hexadecimal(&inputs.policy.sha256) != policy_pin
+            || !matches!(inputs.expected.profile, DigestProfile::Wire)
+            || !matches!(inputs.policy.profile, DigestProfile::Wire)
+            || inputs.verifier.as_str() != VERIFIER || inputs.at.as_str() != CLOCK
+        {
+            return Err(fault(FaultCode::Identity));
+        }
+        let value = read(receipt)?;
+        verify_coverage(package,&value)?;
+        let coverage = field(&value,"coverage")?;
+        let expected = BTreeSet::from([SUBJECT.to_vec(), CHECKPOINT.to_vec(), OUTCOME_REF.to_vec()]);
+        let withheld = if full { BTreeSet::new() }
+            else { BTreeSet::from([CHECKPOINT.to_vec(), OUTCOME_REF.to_vec()]) };
+        if ref_set(field(coverage,"expected")?)? != expected
+            || ref_set(field(coverage,"withheld")?)? != withheld
+            || !ref_set(field(coverage,"missing")?)?.is_empty()
+            || !ref_set(field(coverage,"unresolved")?)?.is_empty()
+            || !ref_set(field(coverage,"unexpected")?)?.is_empty()
+        {
+            return Err(fault(FaultCode::Identity));
+        }
+        let checks = array(field(&value,"checks")?)?;
+        let [_, trust_check, coverage_check, links_check] = checks else {
+            return Err(fault(FaultCode::Identity));
+        };
+        let trusted = self.trust_eligible(&inputs)?;
+        let status = if full { "VALID" } else { "INCOMPLETE" };
+        if as_text(field(trust_check,"status")?)? != if trusted { "VALID" } else { "UNVERIFIED" }
+            || as_text(field(coverage_check,"status")?)? != status
+            || as_text(field(links_check,"status")?)? != status
+        {
+            return Err(fault(FaultCode::Identity));
+        }
+        let state = receipt_state(&value)?;
+        let member = package.members().iter().find(|row| row.identity().same_identity(&subject))
+            .ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;
+        let checked = Intent { id, key: subject,
+            envelope_digest: WireV1::digest_checked_wire(member.envelope()), receipt_digest, inputs, state };
+        if !crate::inbox::same_intent(intent, &checked) {
+            return Err(fault(FaultCode::Identity));
+        }
+        Ok(())
+    }
+}
+
 impl crate::RecipientV1 {
     /// Only the two public synthetic release-v1 namespaces are admitted.
     /// This does not migrate or replace a legacy inbox.
     pub fn open_n10_audience(path: &std::path::Path, audience: &str)
         -> Outcome<Box<dyn crate::RecipientStore>>
     {
-        crate::store::open_n10(path, n10(audience)?)
+        crate::store::open_n10(path, n10(audience)?, None)
+    }
+
+    /// The actual intake path requires the separately retained receipt pin
+    /// and the exact optional handoff plus its separately retained pin.
+    /// The plain audience opener is read/ack-only for N10.
+    pub fn open_n10_intake(path: &std::path::Path, audience: &str,
+        receipt_pin: &Digest, trust: Option<&HandoffTrust>, trust_pin: Option<&Digest>)
+        -> Outcome<Box<dyn crate::RecipientStore>>
+    {
+        let admission = N10Admission::new(receipt_pin, trust, trust_pin)?;
+        crate::store::open_n10(path, n10(audience)?, Some(admission))
     }
 }
 
