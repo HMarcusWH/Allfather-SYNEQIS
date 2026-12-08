@@ -117,7 +117,7 @@ acknowledgement. R06's authorized audience-specific review, supersession,
 withdrawal, and release-version correction lifecycle remain open.
 
 The public development reference and installed observer are in
-`tools/check_n10_intake.py`. The reference-only invocation computes six
+`tools/check_n10_intake.py`. The reference-only invocation computes ten
 expected typed receipts and verifies the two independent policy pins:
 
 ```sh
@@ -147,3 +147,7 @@ until its own audience-bound reviewer authority is implemented. These are
 defensive product API invariants under the existing trusted local process
 and custodian assumptions, not isolation from malicious in-process code or
 a substitute for independent receipt custody.
+
+A schema-valid handoff without `valid_until`, or expiring at or before the
+frozen observation clock, remains unverified for trust. Its actual pin
+and pending intake are retained; it is not an invalid evidence package.

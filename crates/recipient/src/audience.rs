@@ -2,7 +2,7 @@
 //! The immutable original six-field NativeRef remains in the key preimage.
 //! Audience and release revision are not written back into source identity.
 use crate::error::fault;
-use crate::receipt_binding::{array, as_text, copied, digest_from, field, hexadecimal, limits,
+use crate::receipt_binding::{array, as_text, copied, digest_from, field, hexadecimal, limits, object,
     read, receipt_state, ref_set, same_digest, same_optional, verify_coverage, wire_bytes};
 use crate::{Api79AE0833C1C6, Intent, Prerequisites, RecipientV1};
 use std::collections::BTreeSet;
@@ -154,7 +154,8 @@ impl N10Admission {
             && as_text(field(&value,"method")?)? == "OFFLINE_INDEPENDENT_HANDOFF"
             && as_text(field(&value,"producer_id")?)? == "fixture-source"
             && as_text(field(&value,"producer_release")?)? == "n10-fixture"
-            && as_text(field(&value,"valid_until")?)? > CLOCK
+            && object(&value)?.get("valid_until").and_then(|value| as_text(value).ok())
+                .is_some_and(|until| until > CLOCK)
             && same_digest(&digest_from(field(&value,"package_digest")?)?, &inputs.bundle)
             && same_digest(&digest_from(field(&value,"expected_set_digest")?)?, &inputs.expected)
             && same_digest(&digest_from(field(&value,"policy_digest")?)?, &inputs.policy))

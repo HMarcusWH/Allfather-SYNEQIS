@@ -67,6 +67,14 @@ def trust(audience, eligible=True):
             "issuer_id":"fixture-review-custodian" if eligible else "unaccepted-custodian",
             "method":"OFFLINE_INDEPENDENT_HANDOFF","valid_until":"2030-01-02T09:40:00.000Z"}
 
+def handoff_cases(audience):
+    no_expiry=trust(audience)
+    del no_expiry["valid_until"]
+    expired=trust(audience)
+    expired["valid_until"]=CLOCK
+    return (("untrusted",None),("trusted",trust(audience)),
+            ("ineligible",trust(audience,False)),("no-expiry",no_expiry),("expired",expired))
+
 def gap(code, detail, reference=None):
     return {"code":code,"reference":reference,"detail":detail,"affected_predicates":[]}
 
@@ -76,7 +84,8 @@ def check_row(name, status, basis, refs, reason=None):
 def expected_receipt(audience, handoff=None):
     m,e,_,p=PINS[audience]
     full=audience==AUDIENCES[0]
-    trusted=handoff is not None and handoff["issuer_id"]=="fixture-review-custodian"
+    trusted=(handoff is not None and handoff["issuer_id"]=="fixture-review-custodian"
+             and handoff.get("valid_until","")>CLOCK)
     expected=[REQUEST,CHECKPOINT,OUTCOME]
     present=expected if full else [REQUEST]
     manifest_order=[OUTCOME,CHECKPOINT,REQUEST] if full else [REQUEST]
@@ -153,7 +162,7 @@ def observe_receiving(cli, root, work):
         cmd=[verifier,"verify-n10-v1","--audience",audience,"--bundle",group/"bundle",
              "--expected",group/"expected.json","--policy",policy_path,
              "--disclosure",group/"disclosure.json","--as-of",CLOCK]
-        for name,handoff in (("untrusted",None),("trusted",trust(audience)),("ineligible",trust(audience,False))):
+        for name,handoff in handoff_cases(audience):
             argv=list(cmd)
             trust_path="-"
             trust_pin="none"
@@ -210,6 +219,20 @@ def observe_receiving(cli, root, work):
                 [("PENDING",cases[(full,"untrusted")][1])],"conflict altered predecessor")
         require(db.execute("SELECT count(*) FROM intake_events").fetchone()==(1,),"missing conflict history")
         require(db.execute("SELECT count(*) FROM acknowledgements").fetchone()==(0,),"pending input acknowledged")
+
+    # Optional expiry is legal wire input, but it does not establish trust.
+    # A handoff expired exactly at the frozen clock is likewise ineligible.
+    for name in ("no-expiry","expired"):
+        db_path=work/(name+".sqlite3")
+        for audience in AUDIENCES:
+            received=intake(db_path,audience,name)
+            require(received["state"]=="PENDING" and received["result"]=="CREATED",
+                    "ineligible handoff did not remain pending")
+        with closing(sqlite3.connect(db_path.as_uri()+"?mode=ro",uri=True)) as db:
+            require(db.execute("SELECT state FROM intake_intents ORDER BY intent_id").fetchall()==
+                    [("PENDING",),("PENDING",)],"ineligible receipt not preserved")
+            require(db.execute("SELECT count(*) FROM acknowledgements").fetchone()==(0,),
+                    "ineligible handoff caused acknowledgement")
 
     inbox=work/"inbox.sqlite3"
     full_intake=intake(inbox,full,"trusted")
@@ -292,7 +315,7 @@ def observe_receiving(cli, root, work):
         for table in ("review_records","reliance_events"):
             require(db.execute("SELECT count(*) FROM "+table).fetchone()==(0,),
                     "acknowledgement created review or reliance state")
-    print("R06: six exact typed receipts; distinct audience intake; pending/conflict history; one synthetic local acknowledgement; no review or reliance promotion.")
+    print("R06: ten exact typed receipts; distinct audience intake; pending/conflict history; one synthetic local acknowledgement; no review or reliance promotion.")
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
@@ -303,8 +326,8 @@ if __name__=="__main__":
     if args.cli is None:
         prepare_profiles(args.release,args.work)
         for audience in AUDIENCES:
-            for name,handoff in (("untrusted",None),("trusted",trust(audience)),("ineligible",trust(audience,False))):
+            for name,handoff in handoff_cases(audience):
                 write_new(args.work/(audience+"-"+name+"-expected-receipt.json"),expected_receipt(audience,handoff))
-        print("Reference-only: frozen policy pins and six independently constructed expected receipts.")
+        print("Reference-only: frozen policy pins and ten independently constructed expected receipts.")
     else:
         observe_receiving(args.cli.resolve(),args.release.resolve(),args.work.resolve())
