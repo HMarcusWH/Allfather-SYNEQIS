@@ -21,3 +21,23 @@ syneqis-cli inspect-access --db records.sqlite3 --identity capture-ref.json \
 ```
 
 A successful replay emits a `HISTORICAL_REPLAY` JSON object containing the scope-bearing reference, the verified raw digest, the subject and the observation time. `MATCHED` includes the matched role IDs. `DENIED` includes the M02 refusal code. Both represent completed evaluations and exit with status 0. An invalid pin, an unavailable or mismatched basis, malformed inputs and I/O failures produce a nonzero exit and a diagnostic on standard error.
+
+
+## N03 local current authority (development)
+
+The separate Rust module local provides an owner-custodied, current M02 request-permission service for synthetic operators. It derives the bounded role/membership/permission semantics from the same Loopia revision named above, without treating a historical replay as an authentication event. No external authentication provider or service principal is implemented. No real tenant data, partner activity, network operation or execution grant is enabled.
+
+A trusted local host, not an untrusted request, opens a dedicated SYNA SQLite database, explicitly installs a current policy under an independently supplied raw SHA-256 pin, and issues a short-lived random bearer secret after identifying the operator outside the service. The secret proves possession of a local session, not a person's real-world identity. The administrative handle and its private database directory must remain under that host's exclusive custody. Arbitrary code with the same filesystem or process access is outside this boundary.
+
+The current policy schema is syneqis-m02-local-policy/v1: the six-table projection and exact three-part scope from the example above, with that schema name and **without** observed_at. It represents one source/tenant/workspace, validates all rows, refuses foreign or dangling memberships, duplicate keys, invalid intervals and unsupported permissions, and is distinct from historical evidence. It supports a closed subset of the donor M02 permission vocabulary needed by the next decision modules. It does not import unprojected donor rows, M03 capability contracts or production policy.
+
+- install_policy requires an exact raw pin and expected current generation (None at genesis). Policy revisions are append-only and cannot change the store's scope. A replacement invalidates every earlier session. The trusted owner must approve the actual policy contents; a digest alone does not grant authority.
+- issue_session accepts an active local operator and a TTL of 1–3600 seconds. A 256-bit random secret is returned only to the trusted issuer, and only its SHA-256 is stored. The host must transport and retain that secret securely. No secret is placed in the public example, audit finding or CLI arguments.
+- evaluate derives the operator from the credential, checks revocation, policy generation, validity and exact requested scope, then active membership and explicit role permission. The service uses its SQLite UTC clock rather than accepting a requester-supplied time. Recorded time provides a clock rollback fence, subject to owner-controlled storage and host clock integrity.
+- revoke_session is terminal for that session and preserves the first revocation on retry. It is an owner operation, not a request available to a session holder.
+
+Every well-formed evaluation with an installed policy commits its positive or negative finding with the actual current policy generation, digest, scope and timestamp in one SQLite write transaction. Refusal is not a database error. An operational/storage error returns no finding. The receipt is data only: may_request is not a capability, approval, effect, or a promise of future permission. Later action owners must evaluate current authority at their own governing transaction boundary, not cache this result.
+
+The four tables, append-only triggers and covering timestamp indexes are admitted only under the exact versioned schema. The clock fence seeks four indexed maxima rather than scanning accumulated history. A query-plan regression requires those four indexed searches. SQLite is the local durable mechanism; administrator-level database tampering and rollback, credential transport, real account login, OS service separation, backup/restore and M03 capability/contract authority are not qualified here.
+
+Run cargo test --frozen --offline -p syneqis-identity. The historical and local tests include wrong-secret, wrong-scope, excluded permission, terminal revocation, expiry, policy replacement, foreign database and history controls.

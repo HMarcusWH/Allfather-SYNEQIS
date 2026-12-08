@@ -4,6 +4,8 @@
 //! recorded basis; it issues no session, permission token or executable grant.
 #![forbid(unsafe_code)]
 
+pub mod local;
+
 use std::collections::{BTreeMap, BTreeSet};
 use syneqis_kernel::{
     NativeRef, OperatorId, ProductScope, RawDigest, Timestamp, ValidatedText, WireRead,
@@ -93,7 +95,7 @@ pub fn replay_evidence_read(
     if Timestamp::try_from_text(text(fields, "observed_at")?)?.as_str() != at.as_str() {
         return Err(fault(FaultCode::InconsistentCut));
     }
-    Projection::read(fields)?.evaluate(scope, operator, at)
+    Projection::read(fields)?.evaluate(scope, operator, at, PERMISSION)
 }
 
 fn fault(code: FaultCode) -> Fault {
@@ -280,6 +282,7 @@ impl<'a> Projection<'a> {
         scope: &ProductScope,
         operator: &OperatorId,
         at: &Timestamp,
+        permission: &str,
     ) -> Outcome<AccessFinding> {
         use AccessFinding::Denied;
         use Denial::*;
@@ -336,7 +339,7 @@ impl<'a> Projection<'a> {
             .into_iter()
             .filter(|role| {
                 self.roles.get(role) == Some(&true)
-                    && self.permissions.contains(&(role, PERMISSION))
+                    && self.permissions.contains(&(role, permission))
             })
             .map(str::to_owned)
             .collect();
