@@ -2,6 +2,9 @@
 pub mod admission;
 pub mod arbiter_policy;
 pub mod adjudication;
+pub mod approval;
+#[cfg(test)]
+mod approval_tests;
 #[cfg(test)]
 mod adjudication_tests;
 pub mod eligibility;
@@ -39,7 +42,7 @@ const SUPPORTED: &[&str] = &[
     "valkyrie.read", "valkyrie.register", "valkyrie.administer_contract",
     "evidence.read", "evidence.submit", "evidence.annotate", "mission.read", "mission.create", "mission.activate",
     "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review", "hmwh.assess",
-    "arbiter.read", "arbiter.evaluate", "policy_change.propose", "approval.read", "approval.decide_exact_artifact",
+    "arbiter.read", "arbiter.evaluate", "policy_change.propose", "approval.request_local_record", "approval.consume_local_record", "approval.revoke_local_record", "approval.read", "approval.decide_exact_artifact",
     "decision.read", "decision.verify_integrity", "replay.read",
 ];
 const EXCLUDED: &[&str] = &[
@@ -144,6 +147,12 @@ fn v3_schema() -> Schema {
     schema
 }
 
+fn v4_schema() -> Schema {
+    let mut schema = v3_schema();
+    schema.extend(adjudication::schema());
+    schema
+}
+
 fn admit(db: &mut SqliteSession) -> Outcome<()> {
     let version = number(db, "PRAGMA user_version")?;
     match (number(db, "PRAGMA application_id")?, version) {
@@ -158,9 +167,10 @@ fn admit(db: &mut SqliteSession) -> Outcome<()> {
         }
         (APP_ID, 2) => verify_schema(db, v2_schema())?,
         (APP_ID, 3) => verify_schema(db, v3_schema())?,
-        (APP_ID, 4) => {
-            let mut schema = v3_schema();
-            schema.extend(adjudication::schema());
+        (APP_ID, 4) => verify_schema(db, v4_schema())?,
+        (APP_ID, 5) => {
+            let mut schema = v4_schema();
+            schema.extend(approval::schema());
             return verify_schema(db, schema);
         }
         _ => return Err(fault(FaultCode::Unsupported)),
@@ -168,8 +178,11 @@ fn admit(db: &mut SqliteSession) -> Outcome<()> {
     if version < 3 {
         create_schema(db, admission::schema())?;
     }
-    create_schema(db, adjudication::schema())?;
-    db.execute("PRAGMA user_version=4", &[])?;
+    if version < 4 {
+        create_schema(db, adjudication::schema())?;
+    }
+    create_schema(db, approval::schema())?;
+    db.execute("PRAGMA user_version=5", &[])?;
     Ok(())
 }
 
@@ -591,7 +604,7 @@ mod tests {
         let before = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         ok(authority.tx(admit));
         ok(authority.tx(admit));
-        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),4);
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),5);
         let after = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         assert!(before.may_request() && after.may_request());
         assert_eq!((after.position, after.generation, after.policy_digest),(before.position+1,before.generation,pin));
@@ -652,7 +665,7 @@ mod tests {
 
         ok(authority.tx(admit));
         ok(authority.tx(admit));
-        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 4);
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 5);
         assert_eq!(
             existing,
             ok(authority.db.execute(

@@ -1,0 +1,11 @@
+[package]
+name = "syneqis-execution"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.1"
+publish = false
+
+[dependencies]
+syneqis-kernel = { path = "../kernel" }
+syneqis-storage = { path = "../storage" }
+syneqis-wire = { path = "../../crates/wire" }

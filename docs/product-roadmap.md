@@ -50,6 +50,10 @@ The [native identity module](../modules/authority/identity/) evaluates a recorde
 
 The [N05 council and arbiter](../modules/decision/adjudication/) record independent assessments against the frozen N04 proposal. The arbiter binds the council result, evidence and scope to a recoverable verdict. A blocked proposal stops. A favorable proposal can move to N06 for human approval of a specific action.
 
+[N06 decision records](../modules/decision/records/) bind the human decision to the exact submitted action and current verdict. [N07 execution](../modules/execution/) commits the synthetic local record in the same transaction as its ledger entry. [N08 replay](../modules/assurance/replay/) takes a separate SQLite snapshot, scope, request digest and expected ledger checkpoint. The installed regression follows five math receipts through these stages. Each receipt yields one effect across retry for its approved request and zero for each of four refused requests.
+
+The next native decision-engine package is N09, scoped scheduled intake. Its first acceptance case should interrupt a synthetic job after intake, restart it under the same tenant, and recover one stored observation and its original evidence. The package table also identifies the prerequisites for N10 audience-scoped release and N18 versioned tenant configuration. [Implementation order](build-order.md)
+
 The installed [FFBBP operations](../math/ffbbp/) check total variation under a common channel and the binary decision-error bound. The [Permansson residence solver and checker](../math/permansson/) produce and verify a finite-horizon strategy witness. Both receipts can enter N04 and N05 as exact scoped evidence. The installed integration test reopens the decision databases and verifies the cited bytes. Wider inference, strategy and proof families remain in the migration register.
 
 The [Encabulator checker](../math/encabulator/README.md) replays the six rules of a bounded affine minimum certificate and implements the donor’s bounded exact rational addition contract. Its example, source provenance and Apache-2.0 notices ship in the [offline development distribution](product-install.md).

@@ -1,0 +1,14 @@
+[package]
+name = "syneqis-decision-records"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.1"
+publish = false
+
+[dependencies]
+syneqis-execution = { path = "../../execution" }
+syneqis-adjudication = { path = "../adjudication" }
+syneqis-proposals = { path = "../proposals" }
+syneqis-kernel = { path = "../../kernel" }
+syneqis-storage = { path = "../../storage" }
+syneqis-wire = { path = "../../../crates/wire" }

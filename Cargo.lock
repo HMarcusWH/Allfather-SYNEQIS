@@ -26,6 +26,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "syneqis-decision-records"
+version = "0.1.0"
+dependencies = [
+ "syneqis-adjudication",
+ "syneqis-execution",
+ "syneqis-kernel",
+ "syneqis-proposals",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-execution"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-export"
 version = "0.1.0"
 dependencies = [
@@ -38,6 +59,7 @@ name = "syneqis-identity"
 version = "0.1.0"
 dependencies = [
  "syneqis-adjudication",
+ "syneqis-decision-records",
  "syneqis-kernel",
  "syneqis-proposals",
  "syneqis-storage",

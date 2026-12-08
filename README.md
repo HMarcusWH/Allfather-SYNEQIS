@@ -4,6 +4,8 @@ SYNEQIS is being built here as a standalone product. Its planned scope includes 
 
 The public Rust workspace includes the six original D0 crates, a typed identity kernel, shared SQLite storage, historical access evaluation and native research contracts. The local record store preserves exact reference and payload bytes across import, retry and readback. The CLI can produce a synthetic case, export its evidence and record local intake and review. The verifier runs as a separate executable. The bounded Encabulator checker verifies exact affine certificates offline. The installed council demo links exact mathematical receipts from FFBBP or Permansson to independent assessments and durable arbiter verdicts. The roadmap tracks the remaining decision-engine and BI work. [Workspace](Cargo.toml) · [Local handoff runbook](docs/runbook.md)
 
+Five mathematical operations now feed the native decision chain. The installed approval demo records the council verdict, an independent human decision and one synthetic local write. A separate read-only checker can count the effects for a named request against a retained ledger checkpoint. [Run the installed workflow](docs/installed-development-build.md#observe-an-approved-local-write)
+
 ## Build and test
 
 From a checkout of `develop` on Linux x86-64 with Rust 1.85.1 and the GNU target installed, run these checks.
