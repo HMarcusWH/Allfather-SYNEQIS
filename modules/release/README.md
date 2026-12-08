@@ -246,3 +246,46 @@ immutability of the prior rows. Native regressions exercise expiry,
 injected transaction failure and the additive schema upgrade. Release
 version correction, supersession, withdrawal, positive reliance and
 partner-native assessment remain outside this slice.
+
+## N10: bounded producer-side versioned release
+
+The fixed T04 source correction retains the original refused request,
+checkpoint and outcome at native version 1. In the existing source
+database, `fixture-correct-t04` requires the exact original cut and its
+pin, validates the original stored rows, computes a corrected native
+request preimage (configuration cfg-b rather than cfg-a), and atomically
+appends the three native version-2 rows at positions 4–6. The original
+historical event time and foreign-workspace refusal survive; the
+correction limitation explicitly records that no new execution occurred.
+No grant, claim, reservation, mock call or execution is created by the
+source correction. Ordinary fixture writes and historical reads retain
+their v1 contract; exact correction retry returns the same cut. Both
+source pins and the source limitation transformation are independently
+reconstructed in `tools/replay_n10_v2.py`.
+
+The owner-local v2 release plan binds the corrected cut, both independently
+frozen audience projections, the lineage and the actual v1 request,
+approved descriptor and durable publication receipt commitments.
+`LocalAuthority::release` retains all existing current authorization,
+signer, producer and exact-action checks. It additionally checks the
+historical prior approved effect, exact original source, publication
+receipt and intact prior group before reserving or publishing v2. A
+different request cannot reserve another successor for the same exact
+predecessor plan. Missing prior files are not regenerated. This is a
+bounded owner publication link, not recipient supersession.
+
+`syneqis-cli release-version-demo --out NEW_DIRECTORY` exercises both
+versions through the same native mission/approval/publication database,
+with a separately attached corrected evidence reference and new approval.
+The old publication remains intact. The independent installed observer
+checks both source cuts, the exact approved plan and publication records,
+and both owner-local effects. `verify-n10-v2` accepts only the new fixed
+expected/manifest/policy pins and returns the existing typed v1 receipt
+shape. The full audience with eligible fictional trust can satisfy the
+finite checks; limited coverage remains incomplete. The old v1 receipt
+profile and P05 admission remain unchanged and refuse v2 substitution.
+
+Recipient v2 identity, review/acknowledgement of v2, explicit recipient
+supersession, reliance transitions, restoration and partner qualification
+remain open. Neither a source correction nor publication is authorization
+to execute or an assertion of recipient acceptance.

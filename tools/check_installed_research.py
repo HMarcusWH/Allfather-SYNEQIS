@@ -329,6 +329,8 @@ def check(install, tmp):
             "incorrect finite residence result")
     review_receipt(cli, perm_receipt, tmp / "permansson-review")
     observe_release(cli,tmp / "release-review")
+    from check_n10_versioned_release import observe_versioned_release
+    observe_versioned_release(cli,tmp / "versioned-release-review")
 
 
 if __name__ == "__main__":
