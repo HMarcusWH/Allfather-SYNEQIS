@@ -353,4 +353,169 @@ mod tests{
         assert_eq!(state(V1,&history,2),State::CurrentScoped);
         assert!(derive(Audience::Full,V1,&history,3,&at(FIXTURE_RELIANCE_AT)).is_err());
     }
+
+    // Private deterministic seam with the prior independently pinned
+    // v1 receipt. It seeds the immutable intake row to isolate preparation;
+    // acknowledgement is exercised through the real P05 write path.
+    // The future installed witness must obtain all inputs from the actual
+    // standalone verifier, intake and authenticated review commands.
+    const RECEIPT:&[u8]=br#"{"bundle_digest":{"algorithm":"sha256","hex":"e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6","profile":"syneqis-wire-v1"},"checks":[{"basis":"RECOMPUTED_DISCLOSED","check_id":"DISCLOSED_INTEGRITY","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"TRUST","checked_refs":[],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"EXPECTED_COVERAGE","checked_refs":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"RECOMPUTED_DISCLOSED","check_id":"REQUIRED_LINKS","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"gap":null,"status":"VALID"}],"coverage":{"expected":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"missing":[],"present":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"unexpected":[],"unresolved":[],"withheld":[]},"expected_set_digest":{"algorithm":"sha256","hex":"b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028","profile":"syneqis-wire-v1"},"limits":[{"affected_predicates":[],"code":"SYNTHETIC_N10_T04_ONLY","detail":"Fixed public synthetic T04 audience trace only; no native preimage, live authority, partner receipt or assessment established.","reference":null}],"observation_time":"2030-01-02T09:31:00.000Z","policy_digest":{"algorithm":"sha256","hex":"956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1","profile":"syneqis-wire-v1"},"receipt_id":"vr-a893a26b0246f34dc575b77c5a25356b6212ce00fb9d754e88d2c614582f8d4a","schema_version":"1.0","trust_digest":{"algorithm":"sha256","hex":"702b9171401c3ebcf66382390e2fca712ae03a61a9fab8110bf3376b34672fb6","profile":"syneqis-wire-v1"},"verifier_release":"syneqis-d0-verifier-2.4"}"#;
+    const RECEIPT_PIN:&str="3e177feb212103e1d04b4ef0b43bcab03589def667ac776b30de3eb62be132c0";
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    use std::os::unix::fs::DirBuilderExt;
+    use crate::{Api01143DAF75B1,SqliteSession,SqlValue};
+
+    struct Scratch(PathBuf);
+    impl Scratch{
+        fn new()->Self{
+            static NEXT:AtomicU64=AtomicU64::new(0);
+            for _ in 0..64{
+                let serial=NEXT.fetch_add(1,Ordering::Relaxed);
+                let path=std::env::temp_dir().join(format!("syneqis-reliance-{}-{serial}",std::process::id()));
+                match std::fs::DirBuilder::new().mode(0o700).create(&path){
+                    Ok(())=>return Self(path),
+                    Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>(),
+                    Err(e)=>panic!("reliance scratch: {e}"),
+                }
+            }
+            panic!("reliance scratch exhausted")
+        }
+    }
+    impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    struct Fixture{
+        _scratch:Scratch,
+        path:PathBuf,
+        basis:Basis,
+        receipt_pin:Digest,
+        review:Review,
+        review_pin:Digest,
+        trust:HandoffTrust,
+        trust_pin:Digest,
+        ack:Ack,
+        ack_pin:Digest,
+    }
+    fn sql(s:&str)->SqlValue{SqlValue::Text(s.to_owned())}
+    impl Fixture{
+        fn new(expiry:&str)->Self{
+            let scratch=Scratch::new();
+            let path=scratch.0.join("inbox.sqlite3");
+            drop(ok(RecipientV1::open_n10_audience(&path,"review-full")));
+            let receipt=ok(Receipt::try_from_wire(RECEIPT,&limits()));
+            let original_pin=WireV1::digest_checked_wire(&receipt);
+            assert_eq!(hexadecimal(&original_pin.sha256),RECEIPT_PIN);
+            let mut receipt_value=match ok(read(&receipt)){Value::Object(value)=>value,_=>panic!("receipt")};
+            let trust_value=object([
+                ("schema_version",text("1.0")),("trust_id",text("n10-local-custodian-review-full")),
+                ("producer_id",text("fixture-source")),("producer_release",text("n10-fixture")),
+                ("package_digest",crate::receipt_binding::copied(receipt_value.get("bundle_digest").expect("bundle"))),
+                ("expected_set_digest",crate::receipt_binding::copied(receipt_value.get("expected_set_digest").expect("expected"))),
+                ("policy_digest",crate::receipt_binding::copied(receipt_value.get("policy_digest").expect("policy"))),
+                ("issuer_id",text("fixture-review-custodian")),("method",text("OFFLINE_INDEPENDENT_HANDOFF")),
+                ("valid_until",text(expiry)),
+            ]);
+            let trust=ok(HandoffTrust::try_from_wire(&ok(wire_bytes(&trust_value)),&limits()));
+            let trust_pin=WireV1::digest_checked_wire(&trust);
+            // Custom expiry is a new typed receipt basis for this separate
+            // private fixture, never a mutation of an admitted receipt.
+            receipt_value.insert("trust_digest".to_owned(),digest(&trust_pin));
+            receipt_value.remove("receipt_id");
+            let preimage=Value::Object(receipt_value);
+            let id=hexadecimal(&ok(WireV1::digest_wire_value(&preimage,&limits())).sha256);
+            let Value::Object(mut receipt_value)=preimage else{unreachable!()};
+            receipt_value.insert("receipt_id".to_owned(),text(&format!("vr-{id}")));
+            let receipt=ok(Receipt::try_from_wire(&ok(wire_bytes(&Value::Object(receipt_value))),&limits()));
+            let receipt_pin=WireV1::digest_checked_wire(&receipt);
+            if expiry==FIXTURE_END{
+                assert_eq!(hexadecimal(&receipt_pin.sha256),RECEIPT_PIN);
+                assert_eq!(hexadecimal(&trust_pin.sha256),"702b9171401c3ebcf66382390e2fca712ae03a61a9fab8110bf3376b34672fb6");
+            }
+            let ns=ok(audience::n10_for("review-full",V1));
+            let subject=ok(subject(V1));
+            let intent=ok(ns.id(&subject));
+            let key=ok(ns.key(&subject));
+            let (manifest,expected,policy,_)=ok(V1.pins("review-full"));
+            {
+                let mut db=ok(SqliteSession::open(&path));
+                ok(db.execute("INSERT INTO intake_intents(intent_id,key_json,envelope_digest,bundle_digest,expected_digest,policy_digest,trust_digest,verifier_release,observed_at,receipt_digest,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    &[sql(&intent),SqlValue::Blob(key),sql(&"11".repeat(32)),sql(manifest),sql(expected),sql(policy),
+                        sql(&hexadecimal(&trust_pin.sha256)),sql(VERIFIER),sql(V1.clock()),sql(&hexadecimal(&receipt_pin.sha256)),sql("RECEIVED")]));
+            }
+            let basis=ok(Basis::load(&path,Audience::Full,&receipt));
+            let review=ok(basis.initial_review("fixture-reviewer",Disposition::SupportedScoped,"Bounded supported fixture."));
+            let review_pin=WireV1::digest_checked_wire(&review);
+            let ack_value=object([
+                ("schema_version",text("1.0")),("ack_id",text("ack-fixture-reliance")),
+                ("intake_key",text(&intent)),("bundle_digest",digest(&basis.intent.inputs.bundle)),
+                ("receipt_digest",digest(&receipt_pin)),("native_record_id",text(&format!("local-synthetic-{intent}"))),
+                ("state",text("ACKNOWLEDGED")),("observed_time",text("2030-01-02T09:32:00.000Z")),
+            ]);
+            let ack=ok(Ack::try_from_wire(&ok(wire_bytes(&ack_value)),&limits()));
+            let ack_pin=WireV1::digest_checked_wire(&ack);
+            Self{_scratch:scratch,path,basis,receipt_pin,review,review_pin,trust,trust_pin,ack,ack_pin}
+        }
+        fn inputs(&self)->RelianceInputs<'_>{
+            RelianceInputs{receipt_pin:&self.receipt_pin,review:&self.review,review_pin:&self.review_pin,
+                trust:&self.trust,trust_pin:&self.trust_pin,acknowledgement_pin:&self.ack_pin}
+        }
+        fn acknowledge(&self){
+            let mut store=ok(RecipientV1::open_n10_audience(&self.path,"review-full"));
+            let observed=ok(RecipientV1::record_ack(store.as_mut(),&self.basis.intent,&self.ack));
+            assert_eq!(observed.canonical_wire_bytes(),self.ack.canonical_wire_bytes());
+        }
+        fn rows(&self)->Vec<Vec<Vec<SqlValue>>>{
+            let mut db=ok(SqliteSession::open_read_only(&self.path));
+            ["intake_intents","intake_events","acknowledgements","review_records","reliance_events"]
+                .iter().map(|table|ok(db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[]))).collect()
+        }
+    }
+
+    #[test]
+    fn exact_durable_acknowledgement_and_separate_pins_are_required(){
+        let f=Fixture::new(FIXTURE_END);
+        let before=f.rows();
+        assert!(matches!(prepare(&f.path,&f.basis,&f.inputs()),Err(Fault{code:FaultCode::MissingPrerequisite,..})));
+        assert_eq!(f.rows(),before);
+        f.acknowledge();
+        let before=f.rows();
+        let prepared=ok(prepare(&f.path,&f.basis,&f.inputs()));
+        assert_eq!(prepared.intent_id(),f.basis.intent_id());
+        assert_eq!(prepared.review_pin(),&f.review_pin.sha256);
+        assert_eq!(prepared.expires_at(),FIXTURE_END);
+        assert_eq!(*prepared.pin(),WireV1::digest_bytes(prepared.canonical_bytes()).sha256);
+        assert_eq!(prepared,ok(prepare(&f.path,&f.basis,&f.inputs())));
+        let wrong=Digest{profile:DigestProfile::Wire,sha256:[0;32]};
+        let raw=Digest{profile:DigestProfile::Raw,sha256:f.receipt_pin.sha256};
+        for inputs in [
+            RelianceInputs{receipt_pin:&wrong,..f.inputs()},
+            RelianceInputs{receipt_pin:&raw,..f.inputs()},
+            RelianceInputs{review_pin:&wrong,..f.inputs()},
+            RelianceInputs{trust_pin:&wrong,..f.inputs()},
+            RelianceInputs{acknowledgement_pin:&wrong,..f.inputs()},
+        ]{
+            assert!(matches!(prepare(&f.path,&f.basis,&inputs),Err(Fault{code:FaultCode::Identity,..})));
+        }
+        let gap=ok(f.basis.initial_review("fixture-reviewer",Disposition::Gap,"Explicit unresolved gap."));
+        let gap_pin=WireV1::digest_checked_wire(&gap);
+        assert!(matches!(prepare(&f.path,&f.basis,&RelianceInputs{review:&gap,review_pin:&gap_pin,..f.inputs()}),
+            Err(Fault{code:FaultCode::MissingPrerequisite,..})));
+        assert_eq!(f.rows(),before);
+    }
+
+    #[test]
+    fn trust_valid_at_verification_can_expire_before_reliance_cut(){
+        let expired=Fixture::new(FIXTURE_RELIANCE_AT);
+        expired.acknowledge();
+        let before=expired.rows();
+        assert!(matches!(prepare(&expired.path,&expired.basis,&expired.inputs()),Err(Fault{code:FaultCode::MissingPrerequisite,..})));
+        assert_eq!(expired.rows(),before);
+        let short=Fixture::new("2030-01-02T09:38:00.000Z");
+        short.acknowledge();
+        let basis=ok(prepare(&short.path,&short.basis,&short.inputs()));
+        assert_eq!(basis.expires_at(),"2030-01-02T09:38:00.000Z");
+        let history=[Fact{position:1,event:Event::ReviewHead{version:V1,review_pin:*basis.review_pin()}},
+            active(2,basis,None)];
+        assert_eq!(ok(derive(Audience::Full,V1,&history,2,&at("2030-01-02T09:37:59.999Z"))).state,State::CurrentScoped);
+        assert_eq!(ok(derive(Audience::Full,V1,&history,2,&at("2030-01-02T09:38:00.000Z"))).state,State::Stale);
+    }
 }

@@ -375,8 +375,10 @@ later event payloads.
 
 This first bounded contract permits withdrawal of an actual activation,
 including a stale one; withdrawal of a never-activated proposed basis
-remains a separate future contract decision. Seven pure transition
-regressions are provided. Persisted events, current N03 permissions,
+remains a separate future contract decision. Seven pure transition regressions and two native basis preparation
+regressions are provided. The private basis tests seed the exact typed
+fixture receipt, use the actual P05 acknowledgement route, test pin and
+unsupported-disposition refusals and verify expiry and unchanged rows. Persisted events, current N03 permissions,
 independent authenticated history capture, transaction failure tests and
 installed-product lifecycle replay remain to be implemented. The
 unintegrated candidate must not be interpreted as positive reliance,
