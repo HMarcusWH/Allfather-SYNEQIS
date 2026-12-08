@@ -201,6 +201,8 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("fixture", args)) => Self::run_fixture(args),
             Some(("export", args)) => Self::run_export(args),
             Some(("review", args)) => Self::run_review(args),
+            Some(("n10-intake", args)) => review::n10_intake(args),
+            Some(("n10-local-ack", args)) => review::n10_local_ack(args),
             _ => Err(fault(FaultCode::BadArguments)),
         };
         reply(result)
