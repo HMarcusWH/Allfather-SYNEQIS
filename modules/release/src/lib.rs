@@ -159,8 +159,8 @@ mod tests {
     use syneqis_kernel::{SourceSystemId,TenantId,WorkspaceId};
     #[test]
     fn foreign_scope_and_non_fixture_bytes_are_refused() {
-        let mut scope = ProductScope { source_system: SourceSystemId::parse("fixture-source").unwrap(),
-            tenant: TenantId::parse("tenant-a").unwrap(),workspace: Some(WorkspaceId::parse("lab-b").unwrap()) };
+        let mut scope = ProductScope { source_system: SourceSystemId::parse("fixture-source").unwrap_or_else(|_| panic!("invalid synthetic scope fixture")),
+            tenant: TenantId::parse("tenant-a").unwrap_or_else(|_| panic!("invalid synthetic scope fixture")),workspace: Some(WorkspaceId::parse("lab-b").unwrap_or_else(|_| panic!("invalid synthetic scope fixture"))) };
         assert!(prepare_fixture(&scope,b"not the frozen cut").is_err());
         scope.workspace = None;
         assert!(prepare_fixture(&scope,b"not the frozen cut").is_err());

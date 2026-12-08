@@ -66,7 +66,7 @@ fn approve_case(
         return Err(missing());
     }
     let decision=if deny {Command::Deny{action,request:&request}} else {Command::Approve{action,request:&request}};
-    require(db.approval(&human.secret,scope,decision)?,if deny {"DENIED"} else {"APPROVED"})?;
+    let _decision_finding = require(db.approval(&human.secret,scope,decision)?,if deny {"DENIED"} else {"APPROVED"})?;
     let finding=require(db.approval(producer,scope,consume)?,
         if deny {"APPROVAL_DENIED"} else {"LOCAL_RECORD_WRITTEN"})?;
     let retry=if deny { None } else {
