@@ -318,6 +318,8 @@ def observe_receiving(cli, root, work):
     print("R06: ten exact typed receipts; distinct audience intake; pending/conflict history; one synthetic local acknowledgement; no review or reliance promotion.")
     from check_n10_review import observe_reviews
     observe_reviews(cli,inbox,pending,cases,work/"governed-review")
+    from check_n10_correction import observe_corrections
+    observe_corrections(cli,inbox,pending,cases,work/"governed-correction")
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
