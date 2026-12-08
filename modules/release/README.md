@@ -15,9 +15,16 @@ synthetic case remains the same for both audiences.
 The exact native proposal contains the original cut digest and each audience's
 policy, expected-set and prepared manifest digests. The council and arbiter
 lead to a separate synthetic human approval. One N06 local record consumption
-commits the exact descriptor; retry recovers that same effect. A denied
-proposal produces no release. Only then does the demonstration atomically
-publish both audience directories, without replacing an existing destination.
+commits the exact descriptor; retry recovers that same effect. A separate
+authenticated `release.publish_local` command commits a reservation and then
+revalidates the exact consumed request, original session, current signer,
+producer contract, verdict and cited source before publication. Reservation
+and confirmation are distinct append-only records. Publication holds the
+same owner SQLite writer lock through the local file operation and exact
+readback, and the previous reservation survives a failure to commit the
+confirmation. Restart within the original active session can reconcile the
+complete existing group without replacing it. Absent or changed completed
+files are never regenerated silently. An unresolved group remains unresolved.
 
 Run `syneqis-cli release-demo --out NEW_DIRECTORY`. The output directory is
 owner-private. Only the individual `release/review-full` or
@@ -28,7 +35,22 @@ existing standalone effect checker and D0 disclosure verifier with externally
 retained pins. It does not report P05 acknowledgement, verified trust,
 completeness, production authorization or external delivery.
 
-The new pure preparation API does not itself enforce authority. The installed
-demo is a bounded integration witness, not a general release service. Durable
-restart/reconciliation of file publication, arbitrary source and audience
-policies, P05 recipient intake/acknowledgement and live transports remain open.
+The pure preparation and low-level local I/O APIs are not authority
+interfaces; the native LocalAuthority command governs the release workflow.
+The trusted owner controls the private destination parent and filesystem.
+The new schema-7 tables are additive to the admitted schema-6 store. A
+matching digest alone does not grant release authority. This first profile
+requires the same original operator session and live signer and a still
+eligible approval. Recovery after the authorization window expires is not
+automatically a new permission. Do not retry ambiguous publication as a new
+request or delete existing material to make it pass.
+
+The owner-side checker takes the independently retained whole SQLite
+snapshot pin, source cut, request, approval-ledger checkpoint and publication
+receipt pin. It recomputes the exact two fixed audience policies, expected
+sets, permitted source projections and omission/transform accounting. It
+rejects extra files outside the manifest-controlled bundle as well as inside
+it. This checks persisted publication provenance and the captured files;
+it is not recipient acknowledgement, proof of current reliance or A07
+qualification. Arbitrary audience policies, cross-session recovery,
+P05 recipient receipts and external transport remain open.

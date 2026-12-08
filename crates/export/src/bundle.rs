@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -163,6 +163,77 @@ impl PreparedBundle {
     pub fn publish_group(out: &Path,
         groups: &[(&str, &Self, &DisclosurePolicy, &ExpectedSet)],
     ) -> Outcome<()> {
+        publish(out, &Self::group_files(groups)?)
+    }
+
+    /// Check the exact group inventory and bytes, and synchronize them and their
+    /// parent before the owner confirms publication. False means absent only.
+    /// The caller owns a trusted private directory (not a hostile same-UID tree).
+    pub fn confirm_group(out: &Path,
+        groups: &[(&str, &Self, &DisclosurePolicy, &ExpectedSet)],
+    ) -> Outcome<bool> {
+        let files = Self::group_files(groups)?;
+        match fs::symlink_metadata(out) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_fault(e)),
+            Ok(m) if !m.file_type().is_dir() => return Err(fault(FaultCode::Conflict)),
+            Ok(_) => (),
+        }
+        let mut paths = BTreeMap::new();
+        for path in files.keys() {
+            paths.insert(PathBuf::from(path), false);
+            let mut parent = Path::new(path).parent();
+            while let Some(p) = parent {
+                if p.as_os_str().is_empty() { break; }
+                paths.insert(p.to_owned(), true);
+                parent = p.parent();
+            }
+        }
+        let mut observed = BTreeSet::new();
+        let mut dirs = vec![PathBuf::new()];
+        let mut cursor = 0;
+        while cursor < dirs.len() {
+            let directory = dirs[cursor].clone();
+            for entry in fs::read_dir(out.join(&directory)).map_err(io_fault)? {
+                let entry = entry.map_err(io_fault)?;
+                let relative = directory.join(entry.file_name());
+                let kind = entry.file_type().map_err(io_fault)?;
+                let is_dir = *paths.get(&relative).ok_or_else(|| fault(FaultCode::Conflict))?;
+                if !observed.insert(relative.clone()) ||
+                    (is_dir && !kind.is_dir()) || (!is_dir && !kind.is_file()) {
+                    return Err(fault(FaultCode::Conflict));
+                }
+                if is_dir { dirs.push(relative); }
+                else {
+                    let name = relative.to_str().ok_or_else(|| fault(FaultCode::InvalidPath))?;
+                    let bytes = files.get(name).ok_or_else(|| fault(FaultCode::Conflict))?;
+                    // Linux O_NOFOLLOW | O_NONBLOCK; a replaced final component
+                    // must not turn a bounded read into a FIFO or symlink traversal.
+                    let file = OpenOptions::new().read(true).custom_flags(0x20000 | 0x800)
+                        .open(entry.path()).map_err(io_fault)?;
+                    let meta = file.metadata().map_err(io_fault)?;
+                    if !meta.is_file() || meta.len() != bytes.len() as u64 {
+                        return Err(fault(FaultCode::Conflict));
+                    }
+                    let mut actual = Vec::new();
+                    (&file).take(bytes.len() as u64 + 1).read_to_end(&mut actual).map_err(io_fault)?;
+                    if actual != *bytes { return Err(fault(FaultCode::Conflict)); }
+                    file.sync_all().map_err(io_fault)?;
+                }
+            }
+            cursor += 1;
+        }
+        if observed.len() != paths.len() { return Err(fault(FaultCode::Conflict)); }
+        for directory in dirs.iter().rev() {
+            File::open(out.join(directory)).and_then(|f| f.sync_all()).map_err(io_fault)?;
+        }
+        let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(||Path::new("."));
+        File::open(parent).and_then(|f|f.sync_all()).map_err(io_fault)?;
+        Ok(true)
+    }
+
+    fn group_files(groups: &[(&str, &Self, &DisclosurePolicy, &ExpectedSet)])
+        -> Outcome<BTreeMap<String, Vec<u8>>> {
         if groups.is_empty() || groups.len() > 8 { return Err(fault(FaultCode::Limit)); }
         let mut files = BTreeMap::new();
         let mut total = 0usize;
@@ -200,7 +271,7 @@ impl PreparedBundle {
             add(format!("{name}/disclosure.json"), policy.canonical_wire_bytes())?;
             add(format!("{name}/expected.json"), expected.canonical_wire_bytes())?;
         }
-        publish(out, &files)
+        Ok(files)
     }
 }
 impl ExportV1 {

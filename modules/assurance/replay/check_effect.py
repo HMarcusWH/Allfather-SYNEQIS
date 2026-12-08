@@ -416,10 +416,12 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None):
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
         need(db.execute("PRAGMA application_id").fetchone()[0] == 0x53594E41
-             and db.execute("PRAGMA user_version").fetchone()[0] in (5, 6), "unsupported snapshot schema")
+             and db.execute("PRAGMA user_version").fetchone()[0] in (5, 6, 7), "unsupported snapshot schema")
         actual = {r["name"] for r in db.execute("PRAGMA main.table_list")
                   if r["type"] == "table" and r["strict"] == 1}
         need(TABLES <= actual, "unsupported snapshot tables")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 7:
+            need({"release_reservations","release_publications","release_attempts"} <= actual, "unsupported release schema")
         for table in TABLES:
             need(not any(c["hidden"] for c in db.execute(f"PRAGMA main.table_xinfo({table})")),
                  "unsupported table columns")
