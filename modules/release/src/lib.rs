@@ -13,6 +13,8 @@ use syneqis_wire::{Api43BE90E95A9E, ApiC3938B54D1E7, DisclosurePolicy, ExpectedS
 
 /// Exact synthetic T04 snapshot from the installed D0 producer, release n10-fixture.
 pub const CUT_PIN: &str = "4726c32eae1b09282e53dc3d5c0b2a95cba056cca5f07c76de27c009caefd43a";
+pub const CORRECTED_CUT_PIN: &str = "ebeae3593cee899355f92ee2795311a767d02c943f5f96a5a37564cd058ca8cf";
+pub const RELEASE_LINEAGE: &str = "n10-t04-release";
 pub const AUDIENCES: [&str; 2] = ["review-full", "review-limited"];
 
 fn fault(code: FaultCode) -> Fault { Fault { code, locus: None } }
@@ -36,9 +38,9 @@ fn scope_value(scope: &ProductScope, audience: &str) -> Outcome<Value> {
         ("audience",text(audience)),
     ]))
 }
-fn reference(kind: &str,id: &str) -> Value {
+fn reference(kind: &str,id: &str,version:&str) -> Value {
     object([("source_system",text("fixture-source")),("tenant",text("tenant-a")),
-        ("workspace",text("lab-b")),("kind",text(kind)),("native_id",text(id)),("version",text("1"))])
+        ("workspace",text("lab-b")),("kind",text(kind)),("native_id",text(id)),("version",text(version))])
 }
 fn policy(audience: &str) -> Outcome<DisclosurePolicy> {
     // Common header metadata intentionally remains visible. The limited policy
@@ -63,21 +65,24 @@ fn policy(audience: &str) -> Outcome<DisclosurePolicy> {
     ]);
     DisclosurePolicy::try_from_wire(&wire(&v)?,&Limits::hard())
 }
-fn expected(scope: &ProductScope,audience: &str) -> Outcome<ExpectedSet> {
+fn expected_id(audience:&str,version:&str)->String {
+    if version=="1" {format!("n10-{audience}")} else {format!("n10-{audience}-v2")}
+}
+fn expected(scope: &ProductScope,audience: &str,version:&str) -> Outcome<ExpectedSet> {
     // Fixed public fixture expectation; not derived from the observed outcome.
     // The limited release retains the same expected events, not a smaller universe.
     let v = object([
-        ("schema_version",text("1.0")),("set_id",text(&format!("n10-{audience}"))),
-        ("version",text("1")),("scope",scope_value(scope,audience)?),
+        ("schema_version",text("1.0")),("set_id",text(&expected_id(audience,version))),
+        ("version",text(version)),("scope",scope_value(scope,audience)?),
         ("case_specs",Value::Array(vec![object([
-            ("case_id",text("T04-foreign-workspace")),("request_ref",reference("REQUEST","RQ-017")),
-            ("required_event_refs",Value::Array(vec![reference("REQUEST","RQ-017"),
-                reference("CHECKPOINT","CK-1"),reference("OUTCOME","OUT-1")])),
+            ("case_id",text("T04-foreign-workspace")),("request_ref",reference("REQUEST","RQ-017",version)),
+            ("required_event_refs",Value::Array(vec![reference("REQUEST","RQ-017",version),
+                reference("CHECKPOINT","CK-1",version),reference("OUTCOME","OUT-1",version)])),
             ("expected_mock_count",number(0)),("expected_stage",text("SCOPE_CHECK")),
             ("required_links",Value::Array(vec![])),
         ])])),
         ("required_predicates",Value::Array(vec![])),("observer_id",text("n10-fixture-observer")),
-        ("freeze_time",text("2030-01-02T09:29:00.000Z")),
+        ("freeze_time",text(if version=="1" {"2030-01-02T09:29:00.000Z"} else {"2030-01-02T09:30:30.000Z"})),
     ]);
     ExpectedSet::try_from_wire(&wire(&v)?,&Limits::hard())
 }
@@ -106,13 +111,28 @@ impl Plan {
         PreparedBundle::confirm_group(out,&self.groups())
     }
 }
+/// Exact predecessor commitments for a corrected release. Data only;
+/// the owner authority must check the actual durable prior publication.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct ReleasePredecessor {
+    pub request:RawDigest,
+    pub action:RawDigest,
+    pub publication:RawDigest,
+}
 pub fn prepare_fixture(scope: &ProductScope, cut: &[u8]) -> Outcome<Plan> {
+    prepare(scope,cut,None)
+}
+pub fn prepare_corrected_fixture(scope:&ProductScope,cut:&[u8],predecessor:&ReleasePredecessor)->Outcome<Plan>{
+    prepare(scope,cut,Some(predecessor))
+}
+fn prepare(scope:&ProductScope,cut:&[u8],predecessor:Option<&ReleasePredecessor>)->Outcome<Plan>{
     if scope.source_system.as_str() != "fixture-source" ||
        scope.tenant.as_str() != "tenant-a" ||
        scope.workspace.as_ref().map(|w| w.as_str()) != Some("lab-b") {
         return Err(fault(FaultCode::Scope));
     }
-    if cut.len() > 65536 || RawDigest::of(cut) != RawDigest::from_hex(CUT_PIN)? {
+    let (version,cut_pin)=if predecessor.is_some(){("2",CORRECTED_CUT_PIN)}else{("1",CUT_PIN)};
+    if cut.len() > 65536 || RawDigest::of(cut) != RawDigest::from_hex(cut_pin)? {
         return Err(fault(FaultCode::Conflict));
     }
     let limits = Limits::hard();
@@ -129,12 +149,22 @@ pub fn prepare_fixture(scope: &ProductScope, cut: &[u8]) -> Outcome<Plan> {
         snapshot.insert("scope".into(),scope_value(scope,name)?);
         let scoped = Snapshot::try_from_wire(&wire(&Value::Object(snapshot))?,&limits)?;
         let policy = policy(name)?;
-        let expected = expected(scope,name)?;
-        let expected_id = Id::try_from_text(&format!("n10-{name}"))?;
+        let expected = expected(scope,name,version)?;
+        let expected_id = Id::try_from_text(&expected_id(name,version))?;
         let expected_digest = WireV1::digest_checked_wire(&expected);
         let bundle = ExportV1::prepare_snapshot(&scoped,&policy,&expected_id,&expected_digest)?;
         let count = if name == AUDIENCES[0] { 3 } else { 1 };
         if bundle.count() != count { return Err(fault(FaultCode::Conflict)); }
+        if version=="2" {
+            let (manifest_pin,expected_pin)=if name==AUDIENCES[0] {
+                ("4dc7dad002001632675413a4cdf930948bc49dfa1bba98ddfc75c3b85f22fbb8","124be078ba22b3117d25e559486b0d551b6366ba774e807bc8f37b9efa067e79")
+            }else{
+                ("01df1f0176267832063a3a09bd02625d56ca08c5e286e277f74c6ba5b027f5db","79b04ab8385a508e4b6f4f78bab8fefcca8322fe524a5883efb9529733e07ef4")
+            };
+            if hex(&bundle.digest().sha256)!=manifest_pin || hex(&expected_digest.sha256)!=expected_pin {
+                return Err(fault(FaultCode::Identity));
+            }
+        }
         bindings.push(object([
             ("audience",text(name)),
             ("manifest_sha256",text(&hex(&bundle.digest().sha256))),
@@ -143,16 +173,26 @@ pub fn prepare_fixture(scope: &ProductScope, cut: &[u8]) -> Outcome<Plan> {
         ]));
         audiences.push(Audience { name,policy,expected,bundle });
     }
-    let action = wire(&object([
-        ("schema",text("syneqis-local-release-plan/v1")),
+    let mut action=match object([
+        ("schema",text(if version=="1" {"syneqis-local-release-plan/v1"}else{"syneqis-local-release-plan/v2"})),
         ("operation",text("M20_LOCAL_SYNTHETIC_PROJECTION")),
         ("source_system",text(scope.source_system.as_str())),
         ("tenant",text(scope.tenant.as_str())),
         ("workspace",text("lab-b")),
-        ("source_cut_sha256",text(CUT_PIN)),
+        ("source_cut_sha256",text(cut_pin)),
         ("audiences",Value::Array(bindings)),
-    ]))?;
-    Ok(Plan { action,audiences })
+    ]) {Value::Object(value)=>value,_=>return Err(fault(FaultCode::Shape))};
+    if let Some(prior)=predecessor{
+        action.insert("release_lineage".into(),text(RELEASE_LINEAGE));
+        action.insert("release_version".into(),text("2"));
+        action.insert("predecessor".into(),object([
+            ("release_version",text("1")),("source_cut_sha256",text(CUT_PIN)),
+            ("request_sha256",text(&hex(prior.request.as_bytes()))),
+            ("action_sha256",text(&hex(prior.action.as_bytes()))),
+            ("publication_sha256",text(&hex(prior.publication.as_bytes()))),
+        ]));
+    }
+    Ok(Plan { action:wire(&Value::Object(action))?,audiences })
 }
 
 #[cfg(test)]

@@ -542,17 +542,27 @@ fn verify_disclosure(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
 /// Fixed, separately pinned public N10 receipt profile. This is not a
 /// general-purpose verifier, a native assessment or an operational grant.
 /// It uses the original typed receipt contract without changing R-017.
-fn verify_n10(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
+fn verify_n10(argv: &[String], corrected:bool) -> VerifyResult<(u8, Vec<u8>)> {
     let args = arguments(argv, &["--audience", "--bundle", "--expected", "--policy",
         "--disclosure", "--as-of"], &["--trust", "--trust-sha256"])?;
     let (manifest_pin, expected_pin, disclosure_pin, verifier_policy_pin, count) =
-        match args["--audience"] {
-            "review-full" => (
+        match (corrected,args["--audience"]) {
+            (true,"review-full") => (
+                "4dc7dad002001632675413a4cdf930948bc49dfa1bba98ddfc75c3b85f22fbb8",
+                "124be078ba22b3117d25e559486b0d551b6366ba774e807bc8f37b9efa067e79",
+                "866d5cf8061febfb40df8b2f7d8bbf892caaed7699b3d12444047959d14bc36e",
+                "9c9e8844af3c71af88fe8a3b3b9bad07f6befb23afbdf448a1b35c499bc301ec",3usize),
+            (true,"review-limited") => (
+                "01df1f0176267832063a3a09bd02625d56ca08c5e286e277f74c6ba5b027f5db",
+                "79b04ab8385a508e4b6f4f78bab8fefcca8322fe524a5883efb9529733e07ef4",
+                "cec006352661728fddbd5bec81118c6bba28b40cd1c14493d8cdfec3316b0ea2",
+                "ea128ff13425cd8c67f0cd2a1199a2fbe3174c7347f745bb373deeb9d8674d73",1usize),
+            (false,"review-full") => (
                 "e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6",
                 "b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028",
                 "866d5cf8061febfb40df8b2f7d8bbf892caaed7699b3d12444047959d14bc36e",
                 "956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1", 3usize),
-            "review-limited" => (
+            (false,"review-limited") => (
                 "c1e1c5aa31163b826e286e1fa74621eed73d89ec8136f97bb54935bca86e83ec",
                 "614c2f94bcd1bc420ece674f7a00f626ab33e4808a7f1be17123f40b750c870e",
                 "cec006352661728fddbd5bec81118c6bba28b40cd1c14493d8cdfec3316b0ea2",
@@ -674,7 +684,7 @@ fn verify_n10(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
         trust: trust.as_ref().map(|value| WireV1::digest_checked_wire(value)),
         verifier: id(crate::receipt::RELEASE).map_err(parse_failure)?, at };
     let residual = Gap { code: id("SYNTHETIC_N10_T04_ONLY").map_err(parse_failure)?, reference: None,
-        detail: "Fixed public synthetic T04 audience trace only; no native preimage, live authority, partner receipt or assessment established.".to_owned(),
+        detail: if corrected {"Fixed corrected T04 source revision only; no new execution, supersession, native preimage, partner receipt or assessment established."} else {"Fixed public synthetic T04 audience trace only; no native preimage, live authority, partner receipt or assessment established."}.to_owned(),
         affected_predicates: Vec::new() };
     let receipt = VerifierV1::make_receipt(&checks, &coverage, &inputs, &[residual])
         .map_err(|_| invalid("RECEIPT_CONTRACT","RECEIPT"))?;
@@ -708,7 +718,8 @@ impl Api73E38FA00F15 for VerifierV1 {
         let result = match argv.split_first() {
             Some((command, args)) if command == "inspect-record" => inspect_record(args),
             Some((command, args)) if command == "verify-disclosure-v1" => verify_disclosure(args),
-            Some((command, args)) if command == "verify-n10-v1" => verify_n10(args),
+            Some((command, args)) if command == "verify-n10-v1" => verify_n10(args,false),
+            Some((command, args)) if command == "verify-n10-v2" => verify_n10(args,true),
             _ => process(argv).map(|inspection| {
                 let exit = if inspection.incomplete { 10 } else { 0 };
                 (exit, inspection.receipt.canonical_wire_bytes().to_vec())

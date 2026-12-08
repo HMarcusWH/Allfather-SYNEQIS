@@ -90,7 +90,7 @@ fn corrected_rows()->Outcome<Vec<Vec<SqlValue>>>{
             SqlValue::Null,sql_text(REQUEST_PIN_V2),SqlValue::Integer(0),
             sql_text(if index==0 {"REQUEST"} else {"SCOPE_CHECK"}),
             if index==2 {sql_text("REFUSED")} else {SqlValue::Null},
-            if index==0 {SqlValue::Null} else {sql_text("EXECUTION_GRANT_NOT_FOUND")},
+            if index==2 {sql_text("EXECUTION_GRANT_NOT_FOUND")} else {SqlValue::Null},
             SqlValue::Blob(envelope.canonical_wire_bytes().to_vec()),
         ]);
         result.push(stored);
@@ -108,7 +108,7 @@ fn verify_original(rows:&[Vec<SqlValue>],predecessor:&Snapshot)->Outcome<()>{
             if i==0 {SqlValue::Null}else{sql_text(IDS[i-1])},SqlValue::Null,
             sql_text(REQUEST_PIN_V1),SqlValue::Integer(0),sql_text(if i==0 {"REQUEST"}else{"SCOPE_CHECK"}),
             if i==2{sql_text("REFUSED")}else{SqlValue::Null},
-            if i==0{SqlValue::Null}else{sql_text("EXECUTION_GRANT_NOT_FOUND")}];
+            if i==2{sql_text("EXECUTION_GRANT_NOT_FOUND")}else{SqlValue::Null}];
         if row.get(..14)!=Some(wanted.as_slice()){return Err(fault(FaultCode::Identity));}
     }
     Ok(())
