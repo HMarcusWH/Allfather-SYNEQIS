@@ -8,7 +8,7 @@ fn ok<T>(r:Outcome<T>)->T { r.unwrap_or_else(|_|panic!("release fixture failed")
 struct Directory(PathBuf);
 impl Directory {
     fn new()->Self {
-        let path=std::env::temp_dir().join(format!("syneqis-release-test-{}",ok(MissionId::new_v4()).as_str()));
+        let path=std::env::temp_dir().join(format!("syneqis-release-test-{}",MissionId::new_v4().unwrap().as_str()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -16,7 +16,6 @@ impl Directory {
 impl Drop for Directory { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
 
 struct Fixture {
-    _directory:Directory,
     path:PathBuf,
     destination:PathBuf,
     authority:LocalAuthority,
@@ -25,6 +24,7 @@ struct Fixture {
     mission:Mission,
     plan:syneqis_release::Plan,
     approved:OutcomeRecord,
+    _directory:Directory,
 }
 impl Fixture {
     fn new()->Self {
@@ -77,12 +77,12 @@ fn concurrent_publish_after_committed_reservation_has_one_receipt() {
     let path=&f.path;
     let secret=&f.users.producer.secret;
     let scope=&f.mission.scope;
+    let run=|| {
+        let mut store=ok(LocalAuthority::open(path));
+        gate.wait();
+        ok(store.release(secret,scope,Release::Publish,&input))
+    };
     let (a,b)=std::thread::scope(|s|{
-        let run=|| {
-            let mut store=ok(LocalAuthority::open(path));
-            gate.wait();
-            ok(store.release(secret,scope,Release::Publish,&input))
-        };
         let a=s.spawn(&run);
         let b=s.spawn(&run);
         (a.join().unwrap(),b.join().unwrap())

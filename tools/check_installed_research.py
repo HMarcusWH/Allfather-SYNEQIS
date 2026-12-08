@@ -144,17 +144,26 @@ def observe_release(cli, directory):
     require(report["consume"]["reason"]=="LOCAL_RECORD_WRITTEN" and
             report["retry"]["entry_digest"]==report["consume"]["entry_digest"] and
             report["denied"]["reason"]=="APPROVAL_DENIED","incorrect release approval history")
+    require(report["release"]["reservation"]["reason"]=="RELEASE_RESERVED" and
+            report["release"]["publication"]["reason"]=="RELEASE_PUBLISHED" and
+            report["release"]["retry"]["reason"]=="ALREADY_PUBLISHED" and
+            report["release"]["retry"]["receipt_sha256"]==report["release"]["publication"]["receipt_sha256"],
+            "release reservation/confirmation mismatch")
     snapshot=directory/"observer.sqlite3"
     with closing(sqlite3.connect((directory/report["database"]).as_uri()+"?mode=ro",uri=True)) as db:
         snapshot_pin=backup(db,snapshot)
         rows=db.execute("SELECT request_digest,payload FROM record_effects").fetchall()
         require(len(rows)==1 and rows[0][0].hex()==report["request_sha256"] and
                 rows[0][1]==(directory/"approved-plan.json").read_bytes(),"release descriptor not unique")
+        for table in ("release_reservations","release_publications"):
+            require(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]==1,"non-unique release state")
+        require(db.execute("PRAGMA foreign_key_check").fetchall()==[],"broken release references")
     source=json.loads((directory/"source-cut.json").read_bytes())
     original={r["record_kind"]:r for r in source["records"]}
     root=directory/"release"
     args=[cli.with_name("syneqis-release-check"),"--snapshot",snapshot,
           "--snapshot-sha256",snapshot_pin,"--plan",directory/"approved-plan.json",
+          "--source-cut",directory/"source-cut.json","--publication-sha256",report["release"]["publication"]["receipt_sha256"],
           "--request-sha256",report["request_sha256"],"--sequence",str(report["history"]["sequence"]),
           "--tip-sha256",report["history"]["tip"]]
     for audience in ("review-full","review-limited"):
@@ -185,7 +194,7 @@ def observe_release(cli, directory):
         # wrong ledger pin, and tampered policy.
         other="review-limited" if audience=="review-full" else "review-full"
         for flag,value in (("--audience",other),("--request-sha256",report["denied_request_sha256"]),
-                           ("--tip-sha256","0"*64)):
+                           ("--tip-sha256","0"*64),("--publication-sha256","0"*64)):
             changed=list(command)
             changed[changed.index(flag)+1]=value
             require(subprocess.run(changed,capture_output=True,timeout=30).returncode!=0,"substitution accepted")
@@ -196,7 +205,18 @@ def observe_release(cli, directory):
             require(subprocess.run(command,capture_output=True,timeout=30).returncode!=0,"changed policy accepted")
         finally:
             policy.write_bytes(previous)
-    print("N10: two separately checked audience projections, one exact approval effect, denied and substitution controls passed.")
+        extra=group/"unexpected.txt"
+        extra.write_bytes(b"unexpected unmanifested sidecar")
+        try:
+            require(subprocess.run(command,capture_output=True,timeout=30).returncode!=0,"unmanifested file accepted")
+        finally:
+            extra.unlink()
+        extra.symlink_to(group/"expected.json")
+        try:
+            require(subprocess.run(command,capture_output=True,timeout=30).returncode!=0,"unmanifested symlink accepted")
+        finally:
+            extra.unlink()
+    print("N10: two checked audience projections, one approval effect and one durable publication receipt; substitution and inventory controls passed.")
 
 
 def check(install, tmp):
