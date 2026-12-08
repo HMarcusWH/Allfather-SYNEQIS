@@ -188,3 +188,11 @@ PYTHON
 ```
 
 The original and retried capture share one digest. A second approved revision records a new capture linked to the first. The third approved schedule encounters withheld evidence and creates no capture. Each schedule approval is separately observable in the decision ledger. The intake records retain the exact local source bytes and their revision history.
+
+## Exercise audience-scoped release (N10 first slice)
+
+```sh
+bin/syneqis-cli release-demo --out "$work/audience-release" > "$work/release-report.json"
+```
+
+The native decision record binds the fixed source cut and both distinct audience manifests. The `release/review-full` and `release/review-limited` subdirectories contain separately scoped packages, policies and expected sets. The limited audience receives one request with two fields withheld, while the full audience receives three records. The owner-side `bin/syneqis-release-check --help` describes its independent snapshot, request and ledger pins. Do not distribute the private owner directory or treat a local observation as recipient acknowledgement. See `share/syneqis/release/README.md`.

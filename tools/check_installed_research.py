@@ -139,6 +139,66 @@ def review_receipt(cli, receipt, directory):
     observe_intake(cli, receipt, directory.with_name(directory.name + "-intake"), pin)
 
 
+def observe_release(cli, directory):
+    report=json.loads(run(cli,"release-demo","--out",directory))
+    require(report["consume"]["reason"]=="LOCAL_RECORD_WRITTEN" and
+            report["retry"]["entry_digest"]==report["consume"]["entry_digest"] and
+            report["denied"]["reason"]=="APPROVAL_DENIED","incorrect release approval history")
+    snapshot=directory/"observer.sqlite3"
+    with closing(sqlite3.connect((directory/report["database"]).as_uri()+"?mode=ro",uri=True)) as db:
+        snapshot_pin=backup(db,snapshot)
+        rows=db.execute("SELECT request_digest,payload FROM record_effects").fetchall()
+        require(len(rows)==1 and rows[0][0].hex()==report["request_sha256"] and
+                rows[0][1]==(directory/"approved-plan.json").read_bytes(),"release descriptor not unique")
+    source=json.loads((directory/"source-cut.json").read_bytes())
+    original={r["record_kind"]:r for r in source["records"]}
+    root=directory/"release"
+    args=[cli.with_name("syneqis-release-check"),"--snapshot",snapshot,
+          "--snapshot-sha256",snapshot_pin,"--plan",directory/"approved-plan.json",
+          "--request-sha256",report["request_sha256"],"--sequence",str(report["history"]["sequence"]),
+          "--tip-sha256",report["history"]["tip"]]
+    for audience in ("review-full","review-limited"):
+        group=root/audience
+        command=[*args,"--release",group,"--audience",audience]
+        observation=json.loads(run(*command))
+        require(observation["state"]=="CHECKED_LOCAL_PROJECTION" and
+                observation["action_sha256"]==report["action_sha256"],"missing origin binding")
+        manifest=json.loads((group/"bundle/manifest.json").read_bytes())
+        disclosed={m["identity"]["kind"]:json.loads((group/"bundle"/m["path"]).read_bytes())
+                   for m in manifest["members"]}
+        if audience=="review-full":
+            require(disclosed==original,"full projection changed the source rows")
+        else:
+            require(set(disclosed)=={"REQUEST"},"unexpected limited member")
+            payload=disclosed["REQUEST"]["payload"]
+            for field in ("request_ref","request_digest"):
+                require(payload[field]==original["REQUEST"]["payload"][field],"allowed field changed")
+            for field in ("operation_id","configuration_digest"):
+                require(payload[field]=={"state":"WITHHELD","reason_code":"POLICY_FIELD"},"field leaked")
+            require({g["reference"]["kind"] for g in manifest["omissions"]
+                     if g["code"]=="WITHHELD_KIND"}=={"CHECKPOINT","OUTCOME"},"missing omissions")
+            all_bytes=b"".join(p.read_bytes() for p in group.rglob("*") if p.is_file())
+            require(b"read-fixture" not in all_bytes and
+                    original["REQUEST"]["payload"]["configuration_digest"]["hex"].encode() not in all_bytes,
+                    "withheld value escaped the projection")
+        # A separate observer must refuse swapped audience, denied request,
+        # wrong ledger pin, and tampered policy.
+        other="review-limited" if audience=="review-full" else "review-full"
+        for flag,value in (("--audience",other),("--request-sha256",report["denied_request_sha256"]),
+                           ("--tip-sha256","0"*64)):
+            changed=list(command)
+            changed[changed.index(flag)+1]=value
+            require(subprocess.run(changed,capture_output=True,timeout=30).returncode!=0,"substitution accepted")
+        policy=group/"disclosure.json"
+        previous=policy.read_bytes()
+        policy.write_bytes(previous+b" ")
+        try:
+            require(subprocess.run(command,capture_output=True,timeout=30).returncode!=0,"changed policy accepted")
+        finally:
+            policy.write_bytes(previous)
+    print("N10: two separately checked audience projections, one exact approval effect, denied and substitution controls passed.")
+
+
 def check(install, tmp):
     binaries = install / "bin"
     assets = install / "share/syneqis"
@@ -189,6 +249,7 @@ def check(install, tmp):
     require(checked["status"] == "PASS" and json.loads(perm_receipt.read_bytes())["optimal_success_probability"] == "1/2",
             "incorrect finite residence result")
     review_receipt(cli, perm_receipt, tmp / "permansson-review")
+    observe_release(cli,tmp / "release-review")
 
 
 if __name__ == "__main__":
