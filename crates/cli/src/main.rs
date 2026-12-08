@@ -11,6 +11,7 @@ mod export;
 mod fixture;
 mod review;
 mod recipient_review_demo;
+mod recipient_correction_demo;
 mod records;
 mod access;
 mod capability_demo;
@@ -205,6 +206,7 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("n10-intake", args)) => review::n10_intake(args),
             Some(("n10-local-ack", args)) => review::n10_local_ack(args),
             Some(("n10-review-demo", args)) => recipient_review_demo::run(args),
+            Some(("n10-correction-demo", args)) => recipient_correction_demo::run(args),
             _ => Err(fault(FaultCode::BadArguments)),
         };
         reply(result)

@@ -15,6 +15,7 @@ pub const BINDING_ID: &str = "n10-t04-required-events:v1";
 /// Separate from the real N03 evaluation clock. This is the frozen synthetic
 /// review event time, after the fixed synthetic verifier observation.
 pub const FIXTURE_REVIEW_TIME: &str = "2030-01-02T09:33:00.000Z";
+pub const MAX_CORRECTIONS: i64 = 64;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Audience { Full, Limited }
@@ -183,5 +184,39 @@ impl Basis {
             ("deployment_correspondence",text("UNESTABLISHED")),("current_reliance",text("UNKNOWN")),
             ("disposition",text(disposition.as_str())),("reason",text(reason)),("predecessor",Value::Null)]);
         Review::try_from_wire(&wire_bytes(&body)?,&limits())
+    }
+
+    /// Pure successor construction, not a write or an authorization. The
+    /// governing transaction must supply the actual retained predecessor
+    /// and its exact next sequence. All receipt dimensions are recomputed
+    /// from this same basis; only the human disposition can change.
+    pub fn corrected_review(&self,prior:&Review,sequence:i64,reviewer:&str,
+        disposition:Disposition,reason:&str)->Outcome<Review>
+    {
+        if !(1..=MAX_CORRECTIONS).contains(&sequence) {return Err(fault(FaultCode::Limit));}
+        let prior_value=read(prior)?;
+        let prior_id=as_text(field(&prior_value,"review_id")?)?;
+        Id::try_from_text(prior_id)?;
+        let previous_time=if sequence==1 {FIXTURE_REVIEW_TIME.to_owned()}
+            else {format!("2030-01-02T09:34:00.{:03}Z",sequence-1)};
+        if !same_digest(&digest_from(field(&prior_value,"receipt_digest")?)?,&self.intent.receipt_digest)
+            || as_text(field(&prior_value,"binding_id")?)?!=BINDING_ID
+            || as_text(field(&prior_value,"evidence_status")?)?!=self.evidence_status()
+            || as_text(field(&prior_value,"review_time")?)?!=previous_time
+            || !matches!(field(&prior_value,"native_assessment_id")?,Value::Null)
+            || as_text(field(&prior_value,"current_reliance")?)?!="UNKNOWN"
+        {return Err(fault(FaultCode::Identity));}
+        let initial=self.initial_review(reviewer,disposition,reason)?;
+        let mut body=match read(&initial)? {Value::Object(value)=>value,_=>return Err(fault(FaultCode::Shape))};
+        let prior_digest=WireV1::digest_checked_wire(prior);
+        let id_preimage=object([("profile",text("syneqis-n10-review-correction/v1")),
+            ("intent_id",text(self.intent_id())),("binding_id",text(BINDING_ID)),
+            ("predecessor",text(prior_id)),("predecessor_digest",digest(&prior_digest)),
+            ("sequence",Value::Integer(sequence))]);
+        let id=format!("review-{}",hexadecimal(&WireV1::digest_wire_value(&id_preimage,&limits())?.sha256));
+        body.insert("review_id".to_owned(),text(&id));
+        body.insert("predecessor".to_owned(),text(prior_id));
+        body.insert("review_time".to_owned(),text(&format!("2030-01-02T09:34:00.{sequence:03}Z")));
+        Review::try_from_wire(&wire_bytes(&Value::Object(body))?,&limits())
     }
 }

@@ -203,3 +203,46 @@ incomplete/untrusted evidence and legacy direct-write refusal. Existing
 P05 schemas/receipts/acknowledgements remain unchanged. Review correction,
 new release versions, supersession, withdrawal, restoration to a new
 inbox inode, external transport and partner qualification remain open.
+
+## N10-F06: governed correction (bounded same-evidence lineage)
+
+SYRV schema 2 is additive: the entire schema-1 inventory (including the
+initial review insert guard) is checked before upgrade; its records are
+unchanged. The native correction command uses the same recipient authority
+and writer transaction, with separate explicit permissions
+`recipient.correct.full` / `recipient.correct.limited`. Old review-only
+policies confer no correction authority. Current policy replacement and
+revocation are serialized by the same authority writer lock.
+
+Each request names the exact audience, intent, admitted receipt and pin,
+predecessor review ID and independent digest, new human disposition and
+reason. The original reviewer need not be the correcting reviewer: the
+correcting actor must hold the explicit current audience correction
+permission. That policy choice is limited to this synthetic profile.
+The command reconstructs the original review and all retained successors
+against the immutable P05 basis and their retained authority/request
+records before appending. The review ID is deterministic over the intent,
+binding, predecessor ID, predecessor digest and sequence. One direct
+successor is permitted per predecessor. An exact historical retry returns
+that successor after current authorization, without moving the head; a
+changed non-head request records a conflict. The fixed fixture permits up
+to 64 corrections; exceeding this bound refuses instead of truncating
+history. The synthetic review event clock is strictly ordered separately
+from the actual N03 evaluation clock.
+
+The initial review, receipt, acknowledgement, trust, coverage, evidence
+status and claim ceilings are not overwritten. A corrected disposition
+cannot promote incomplete or unverified evidence, and current reliance
+remains UNKNOWN. The legacy P05 mutation interface stays closed.
+
+The installed `n10-correction-demo` receives the earlier actual P05
+receipts and independently constructed prior-review pins. Its separate
+observer `tools/check_n10_correction.py` checks the earlier 24-case
+initial review witness first, then 24 correction attempts with four
+successors across the full/limited/untrusted cases. It verifies competing
+concurrent requests, restart, exact historical retry, cross-audience
+predecessor substitution, policy refusal, no evidence promotion and
+immutability of the prior rows. Native regressions exercise expiry,
+injected transaction failure and the additive schema upgrade. Release
+version correction, supersession, withdrawal, positive reliance and
+partner-native assessment remain outside this slice.

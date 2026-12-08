@@ -27,18 +27,18 @@ fn finding(f:ReviewFinding)->Outcome<Value> {
         ("review".to_owned(),review),
     ])))
 }
-fn receipt(path:&Path,pin:&str)->Outcome<(Receipt,Digest)> {
+pub(super) fn receipt(path:&Path,pin:&str)->Outcome<(Receipt,Digest)> {
     let receipt=Receipt::try_from_wire(&read_input(path,limits().object_bytes)?,&limits())?;
     let actual=WireV1::digest_checked_wire(&receipt);
     if actual.sha256!=*RawDigest::from_hex(pin)?.as_bytes(){return Err(fault(FaultCode::Identity));}
     Ok((receipt,actual))
 }
-fn review_db(inbox:&Path)->Outcome<PathBuf> {
+pub(super) fn review_db(inbox:&Path)->Outcome<PathBuf> {
     let mut name=inbox.canonicalize().map_err(|_|fault(FaultCode::Io))?.into_os_string();
     name.push(".n10-review.sqlite3");
     Ok(PathBuf::from(name))
 }
-fn add(cases:&mut BTreeMap<String,Value>,name:&str,result:ReviewFinding)->Outcome<()> {
+pub(super) fn add(cases:&mut BTreeMap<String,Value>,name:&str,result:ReviewFinding)->Outcome<()> {
     if cases.insert(name.to_owned(),finding(result)?).is_some(){return Err(fault(FaultCode::Conflict));}
     Ok(())
 }
