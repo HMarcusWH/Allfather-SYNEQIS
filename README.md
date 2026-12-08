@@ -6,6 +6,8 @@ The public Rust workspace includes the six original D0 crates, a typed identity 
 
 Five mathematical operations now feed the native decision chain. The installed approval demo records the council verdict, an independent human decision and one synthetic local write. A separate read-only checker can count the effects for a named request against a retained ledger checkpoint. [Run the installed workflow](docs/installed-development-build.md#observe-an-approved-local-write)
 
+Native scheduled intake captures an approved local evidence revision, recovers its first receipt on retry, and preserves correction history. [Run the intake example](docs/installed-development-build.md#capture-a-scheduled-evidence-revision)
+
 ## Build and test
 
 From a checkout of `develop` on Linux x86-64 with Rust 1.85.1 and the GNU target installed, run these checks.

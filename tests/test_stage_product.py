@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,9 @@ class ProductInstallTests(unittest.TestCase):
                     "release_artifacts": ["syneqis-cli", "libsyneqis_wire.rlib"],
                     "source_assets": {"bin/synthetic-check": "checker.py"}}
         (self.repo / "build/product-workspace-v1.json").write_text(json.dumps(manifest))
+        self.archive = self.work / "owner-input.zip"
+        self.catalogue = json.loads((ROOT / "build/packet-index.json").read_bytes())
+        self.schemas = self.make_archive()
         self.git("add", ".")
         self.git("-c", "user.name=profile-test", "-c", "user.email=test@localhost",
                  "commit", "-qm", "Source inputs")
@@ -59,8 +63,23 @@ class ProductInstallTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", self.repo, *args], text=True)
 
-    def install(self):
-        return stage.install(self.revision, self.receipt, self.release, self.out)
+    def make_archive(self, reference=None):
+        shared = stage.wire.SHARED
+        _, names = stage.wire.release_inputs(self.catalogue)
+        schemas = {}
+        with ZipFile(self.archive, "w") as archive:
+            for name in names:
+                document = {"$id": name}
+                if name != shared:
+                    document["$ref"] = reference or shared
+                schemas[name] = json.dumps(document).encode()
+                archive.writestr(stage.wire.ARCHIVE_PREFIX + name, schemas[name])
+        self.catalogue["v2_2_archive_sha256"] = sha(self.archive.read_bytes())
+        (self.repo / "build/packet-index.json").write_text(json.dumps(self.catalogue))
+        return schemas
+
+    def install(self, wire_archive=None):
+        return stage.install(self.revision, self.receipt, self.release, self.out, wire_archive)
 
     def test_stage_uses_committed_assets_and_exact_native_bytes(self):
         (self.repo / "checker.py").write_text("changed in working tree")
@@ -69,6 +88,8 @@ class ProductInstallTests(unittest.TestCase):
         inventory = self.install()
         expected = {"bin/syneqis-cli": b"syneqis-cli", "lib/libsyneqis_wire.rlib": b"libsyneqis_wire.rlib",
                     "bin/synthetic-check": b"#!/usr/bin/env python3\n", stage.NOTICES: b"source notices\n"}
+        self.assertNotIn("wire_archive_sha256", inventory)
+        self.assertFalse((self.out / "schemas").exists())
         self.assertEqual(set(inventory["files"]), set(expected))
         self.assertEqual(inventory["receipt_sha256"], sha(self.receipt.read_bytes()))
         self.assertEqual(inventory, json.loads((self.out / stage.INVENTORY).read_bytes()))
@@ -77,6 +98,41 @@ class ProductInstallTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), content)
             self.assertEqual(inventory["files"][rel]["sha256"], sha(content))
             self.assertEqual(path.stat().st_mode & 0o777, 0o755 if rel.startswith("bin/") else 0o644)
+
+    def test_verified_owner_schemas_join_the_install_manifest(self):
+        (self.repo / "build/packet-index.json").write_text("{}")
+        inventory = self.install(self.archive)
+        self.assertEqual(inventory, json.loads((self.out / stage.INVENTORY).read_bytes()))
+        self.assertEqual(inventory["wire_archive_sha256"], sha(self.archive.read_bytes()))
+        expected = {f"schemas/v1/{name}" for name in self.schemas}
+        self.assertEqual({rel for rel in inventory["files"] if rel.startswith("schemas/")}, expected)
+        self.assertEqual(len(expected), 15)
+        for name, content in self.schemas.items():
+            rel = f"schemas/v1/{name}"
+            target = self.out / rel
+            self.assertEqual(target.read_bytes(), content)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(inventory["files"][rel], {"sha256": sha(content), "mode": "0644"})
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {"bin", "lib", "schemas", stage.NOTICES, stage.INVENTORY})
+
+    def test_wire_hash_and_reference_errors_abort_the_whole_install(self):
+        self.archive.write_bytes(b"wrong owner input")
+        with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
+            self.install(self.archive)
+        self.assertFalse(self.out.exists())
+
+        self.make_archive("missing.schema.json")
+        self.git("add", "build/packet-index.json")
+        self.git("-c", "user.name=profile-test", "-c", "user.email=test@localhost",
+                 "commit", "-qm", "Invalid synthetic schema reference")
+        self.revision = self.git("rev-parse", "HEAD").strip()
+        receipt = json.loads(self.receipt.read_bytes())
+        receipt["source"] = stage.replay.source_record(self.revision)
+        self.receipt.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "Unresolved schema reference"):
+            self.install(self.archive)
+        self.assertFalse(self.out.exists())
 
     def test_missing_or_changed_artifact_aborts_publication(self):
         artifact = self.release / "syneqis-cli"

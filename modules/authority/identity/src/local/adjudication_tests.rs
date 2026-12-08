@@ -40,7 +40,7 @@ fn v3_upgrade_keeps_the_original_mission_and_its_operator_evaluation() {
     ok(authority.tx(admit));
     ok(authority.tx(admit));
     assert_eq!(ok(authority.db.execute(sql, &[])), before_rows);
-    assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 5);
+    assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 6);
     let retry = ok(authority.create_mission(&session.secret, &scope, &spec));
     assert_eq!(retry.reason, "ALREADY_RECORDED");
     assert_eq!(retry.digest, before.digest);

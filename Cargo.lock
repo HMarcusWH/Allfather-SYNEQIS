@@ -61,6 +61,7 @@ dependencies = [
  "syneqis-adjudication",
  "syneqis-decision-records",
  "syneqis-kernel",
+ "syneqis-monitoring",
  "syneqis-proposals",
  "syneqis-storage",
  "syneqis-wire",
@@ -70,6 +71,18 @@ dependencies = [
 name = "syneqis-kernel"
 version = "0.1.0"
 dependencies = [
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-monitoring"
+version = "0.1.0"
+dependencies = [
+ "syneqis-adjudication",
+ "syneqis-execution",
+ "syneqis-kernel",
+ "syneqis-proposals",
+ "syneqis-storage",
  "syneqis-wire",
 ]
 

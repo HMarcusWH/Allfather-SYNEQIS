@@ -22,8 +22,9 @@ SHARED = "shared.schema.json"
 ARCHIVE_SIZE = 4_258_861
 
 
-def release_inputs():
-    catalogue = json.loads((ROOT / "build/packet-index.json").read_bytes())
+def release_inputs(catalogue=None):
+    if catalogue is None:
+        catalogue = json.loads((ROOT / "build/packet-index.json").read_bytes())
     packet, = (row for row in catalogue["packets"] if row["id"] == "03-wire-records")
     names = sorted(Path(path).name for path in packet["protected_paths"]
                    if Path(path).parent.as_posix() == "schemas/v1" and path.endswith(".schema.json"))

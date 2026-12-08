@@ -98,7 +98,7 @@ fn current_signer(
     ))
 }
 
-fn current_producer(
+pub(super) fn current_producer(
     db: &mut SqliteSession,
     auth: &Evaluation,
     original: &BTreeMap<String, Value>,
