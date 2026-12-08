@@ -5,6 +5,7 @@ use syneqis_storage::{prepare_database_path, SqlValue, SqliteSession};
 use syneqis_wire::*;
 
 const MIGRATION: &str = include_str!("../migrations/001_intake.sql");
+const N10_INITIALIZER: &str = include_str!("../migrations/002_n10_intake.sql");
 const SCHEMA: &str = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name";
 const FIND_INTENT: &str = "SELECT intent_id,key_json,envelope_digest,bundle_digest,expected_digest,policy_digest,trust_digest,verifier_release,observed_at,receipt_digest,state FROM intake_intents WHERE key_json=?";
 const FIND_ACK: &str = "SELECT ack_id,ack_json FROM acknowledgements WHERE intent_id=?";
@@ -109,18 +110,17 @@ impl Store {
         // composite in key_json. Its version is distinct even though the
         // append-only tables and transaction protocol remain identical.
         // Never reinterpret or migrate an existing v1 database implicitly.
-        let migration = if namespace.schema_version() == 1 {
-            MIGRATION.to_owned()
-        } else {
-            MIGRATION.replace("PRAGMA user_version=1;", "PRAGMA user_version=2;")
+        let migration = match namespace {
+            Namespace::Legacy => MIGRATION,
+            Namespace::N10(_) => N10_INITIALIZER,
         };
         let version = namespace.schema_version();
         let mut expected = SqliteSession::in_memory()?;
-        expected.migrate(&migration)?;
+        expected.migrate(migration)?;
         let expected = expected.execute(SCHEMA, &[])?;
         let mut session = SqliteSession::open(&path)?;
         if classify(&mut session, &expected, version)? == SchemaState::Fresh {
-            let migrate = session.migrate(&migration);
+            let migrate = session.migrate(migration);
             // Re-open even on a failed delivery; another process may have initialized it.
             drop(session);
             session = SqliteSession::open(&path)?;
@@ -528,4 +528,34 @@ impl Api6E83CB2A0868 for RecipientV1 {
 
 pub(crate) fn open_n10(path: &Path, namespace: Namespace, admission: Option<N10Admission>) -> Outcome<Box<dyn RecipientStore>> {
     Ok(Box::new(Store::open(path, namespace, admission)?))
+}
+
+#[cfg(test)]
+mod initializer_tests {
+    use super::*;
+
+    fn ok<T>(result: Outcome<T>) -> T {
+        result.unwrap_or_else(|_| panic!("recipient initializer regression"))
+    }
+
+    #[test]
+    fn exact_release_initializers_are_admitted_but_modified_scripts_are_not() {
+        for (script, version) in [(MIGRATION, 1_i64), (N10_INITIALIZER, 2_i64)] {
+            let mut session = ok(SqliteSession::in_memory());
+            let modified = format!("{script}\n");
+            assert!(matches!(session.migrate(&modified), Err(Fault { code: FaultCode::Storage, .. })));
+            assert_eq!(ok(session.execute("PRAGMA user_version", &[])),
+                vec![vec![SqlValue::Integer(0)]]);
+            assert!(ok(session.execute(SCHEMA, &[])).is_empty());
+            ok(session.migrate(script));
+            assert_eq!(ok(session.execute("PRAGMA application_id", &[])),
+                vec![vec![SqlValue::Integer(1_398_361_682)]]);
+            assert_eq!(ok(session.execute("PRAGMA user_version", &[])),
+                vec![vec![SqlValue::Integer(version)]]);
+            assert_eq!(ok(session.execute("PRAGMA integrity_check", &[])),
+                vec![vec![text("ok")]]);
+            assert!(ok(session.execute("PRAGMA foreign_key_check", &[])).is_empty());
+            assert!(!ok(session.execute(SCHEMA, &[])).is_empty());
+        }
+    }
 }

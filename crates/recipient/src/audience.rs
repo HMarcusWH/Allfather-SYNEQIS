@@ -254,8 +254,33 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[track_caller]
     fn ok<T>(value: Outcome<T>) -> T {
-        value.unwrap_or_else(|_| panic!("N10 boundary fixture failed"))
+        match value {
+            Ok(value) => value,
+            Err(error) => {
+                let reason = match error.code {
+                    FaultCode::Encoding => "ENCODING",
+                    FaultCode::Duplicate => "DUPLICATE",
+                    FaultCode::OutOfRange => "OUT_OF_RANGE",
+                    FaultCode::Limit => "LIMIT",
+                    FaultCode::Unsupported => "UNSUPPORTED",
+                    FaultCode::Shape => "SHAPE",
+                    FaultCode::Scope => "SCOPE",
+                    FaultCode::Identity => "IDENTITY",
+                    FaultCode::Conflict => "CONFLICT",
+                    FaultCode::InvalidTransition => "INVALID_TRANSITION",
+                    FaultCode::Storage => "STORAGE",
+                    FaultCode::Io => "IO",
+                    FaultCode::Busy => "BUSY",
+                    FaultCode::MissingPrerequisite => "MISSING_PREREQUISITE",
+                    FaultCode::InvalidPath => "INVALID_PATH",
+                    FaultCode::InconsistentCut => "INCONSISTENT_CUT",
+                    FaultCode::BadArguments => "BAD_ARGUMENTS",
+                };
+                panic!("N10 boundary fixture failed: {reason}")
+            }
+        }
     }
 
     struct Scratch(PathBuf);
@@ -322,6 +347,22 @@ mod tests {
         assert!(ok(tx.find_intent(&offered.key)).is_none());
         ok(tx.rollback());
         assert!(Namespace::Legacy.require_review_profile().is_ok());
+    }
+
+    #[test]
+    fn legacy_and_n10_initializers_never_reinterpret_each_others_database() {
+        use crate::Api6E83CB2A0868;
+        let scratch = Scratch::new();
+        let legacy = scratch.0.join("legacy.sqlite3");
+        let n10_db = scratch.0.join("n10.sqlite3");
+        drop(ok(RecipientV1::open(&legacy)));
+        assert!(matches!(RecipientV1::open_n10_audience(&legacy,"review-full"),
+            Err(Fault { code: FaultCode::Storage, .. })));
+        drop(ok(RecipientV1::open(&legacy)));
+        drop(ok(RecipientV1::open_n10_audience(&n10_db,"review-full")));
+        assert!(matches!(RecipientV1::open(&n10_db),
+            Err(Fault { code: FaultCode::Storage, .. })));
+        drop(ok(RecipientV1::open_n10_audience(&n10_db,"review-limited")));
     }
 
     #[test]

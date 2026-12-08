@@ -151,3 +151,10 @@ a substitute for independent receipt custody.
 A schema-valid handoff without `valid_until`, or expiring at or before the
 frozen observation clock, remains unverified for trust. Its actual pin
 and pending intake are retained; it is not an invalid evidence package.
+
+The schema-2 receiving database uses the separately frozen initializer
+`crates/recipient/migrations/002_n10_intake.sql`, SHA-256
+`9d9b473e2057fe77710d8cb2d33b687dd0536828e3a788c666b9266ddbb9695c`. The shared SQLite worker admits this exact additional script,
+retaining both historical migration digests. The v1 schema is not migrated
+or reinterpreted. Regression checks exercise both initializers, reject
+altered script bytes, and reject opening either inbox under the other profile.
