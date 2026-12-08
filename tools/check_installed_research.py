@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Follow each installed math receipt from proposal through a separately observed local effect."""
 import argparse
+import copy
+import os
+import runpy
+import shutil
 from contextlib import closing
 import hashlib
 import json
@@ -8,6 +12,8 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+
+from replay_n10_projection import expected_inventory
 
 
 def require(test, message):
@@ -158,7 +164,23 @@ def observe_release(cli, directory):
         for table in ("release_reservations","release_publications"):
             require(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]==1,"non-unique release state")
         require(db.execute("PRAGMA foreign_key_check").fetchall()==[],"broken release references")
-    source=json.loads((directory/"source-cut.json").read_bytes())
+    require(report["scope_refusals"]==4,"isolated scope controls did not pass")
+    cut=(directory/"source-cut.json").read_bytes()
+    source=json.loads(cut)
+    checker=runpy.run_path(str(cli.with_name("syneqis-release-check")))
+    require(checker["FROZEN_INVENTORIES"]==expected_inventory(cut),
+            "independently reconstructed projection differs from frozen inventory")
+    bindings=[checker["frozen_bindings"](a) for a in ("review-full","review-limited")]
+    checker["verify_frozen_bindings"](bindings)
+    for key in ("manifest_sha256","disclosure_sha256","expected_sha256"):
+        changed=copy.deepcopy(bindings)
+        changed[1][key]="0"*64
+        try:
+            checker["verify_frozen_bindings"](changed)
+        except ValueError as error:
+            require("independently frozen" in str(error),"unexpected plan rejection")
+        else:
+            raise ValueError("independently wrong audience binding accepted")
     original={r["record_kind"]:r for r in source["records"]}
     root=directory/"release"
     args=[cli.with_name("syneqis-release-check"),"--snapshot",snapshot,
@@ -172,6 +194,11 @@ def observe_release(cli, directory):
         observation=json.loads(run(*command))
         require(observation["state"]=="CHECKED_LOCAL_PROJECTION" and
                 observation["action_sha256"]==report["action_sha256"],"missing origin binding")
+        require(observation["inventory_status"]==observation["projection_status"]=="EXACT_FROZEN_FIXTURE_MATCH"
+                and observation["origin_trust"]==observation["recipient_acknowledgement"]=="NOT_ASSESSED",
+                "projection check collapsed assurance states")
+        require(observation["fixture_event_coverage"]=={"expected":3,"present":3 if audience=="review-full" else 1,
+                "withheld":0 if audience=="review-full" else 2,"missing":0},"incorrect bounded coverage")
         manifest=json.loads((group/"bundle/manifest.json").read_bytes())
         disclosed={m["identity"]["kind"]:json.loads((group/"bundle"/m["path"]).read_bytes())
                    for m in manifest["members"]}
@@ -216,7 +243,37 @@ def observe_release(cli, directory):
             require(subprocess.run(command,capture_output=True,timeout=30).returncode!=0,"unmanifested symlink accepted")
         finally:
             extra.unlink()
+        # Exercise the actual installed observer, using distinct malformed copies
+        # so the legitimate audience tree and its observed checkpoint survive.
+        def refused_copy(label, mutate, reason=None):
+            bad=directory/("bad-"+audience+"-"+label)
+            shutil.copytree(group,bad)
+            mutate(bad)
+            changed=list(command)
+            changed[changed.index("--release")+1]=bad
+            refusal=subprocess.run(changed,capture_output=True,timeout=30)
+            require(refusal.returncode!=0,"audience inventory mutation accepted: "+label)
+            if reason:
+                require(reason.encode() in refusal.stderr,"incorrect inventory refusal: "+label)
+            shutil.rmtree(bad)
+        refused_copy("extra-root",lambda p:(p/"surplus.json").write_text("{}"),"unexpected audience directory member")
+        refused_copy("extra-bundle",lambda p:(p/"bundle/surplus.json").write_text("{}"),"unexpected audience directory member")
+        refused_copy("extra-empty",lambda p:(p/"bundle/empty").mkdir(),"unexpected audience directory member")
+        refused_copy("missing",lambda p:(p/"expected.json").unlink(),"missing audience directory member")
+        refused_copy("changed-expected",lambda p:(p/"expected.json").write_text("{}"),"frozen audience member digest mismatch")
+        def alias_policy(path, link):
+            target=path/"disclosure.json"
+            target.unlink()
+            link(group/"disclosure.json",target)
+        refused_copy("symlink",lambda p:alias_policy(p,os.symlink))
+        refused_copy("hardlink",lambda p:alias_policy(p,os.link),"aliased audience member")
+        def fifo_policy(path):
+            target=path/"disclosure.json"
+            target.unlink()
+            os.mkfifo(target)
+        refused_copy("fifo",fifo_policy,"invalid input size/type")
     print("N10: two checked audience projections, one approval effect and one durable publication receipt; substitution and inventory controls passed.")
+    print("N10: independent projection oracle, four isolated scope refusals and sixteen whole-tree adverse controls passed.")
 
 
 def check(install, tmp):

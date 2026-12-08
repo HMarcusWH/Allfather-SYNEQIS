@@ -143,6 +143,24 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     let scope=scope()?;
     let work=(|| -> Outcome<CliReply> {
         let (data,plan)=fixture_plan(out,&scope)?;
+        // Use the SAME valid, pinned cut as the positive control. Each negative
+        // changes exactly one scope field and requires the precise refusal.
+        let wrong_scopes = [
+            ProductScope { workspace: None, ..scope.clone() },
+            ProductScope { workspace: Some(WorkspaceId::parse("lab-a")?), ..scope.clone() },
+            ProductScope { tenant: TenantId::parse("tenant-b")?, ..scope.clone() },
+            ProductScope { source_system: SourceSystemId::parse("other-source")?, ..scope.clone() },
+        ];
+        for wrong_scope in &wrong_scopes {
+            if !matches!(syneqis_release::prepare_fixture(wrong_scope,&data),
+                Err(Fault { code: FaultCode::Scope, .. })) {
+                return Err(missing());
+            }
+        }
+        if !matches!(syneqis_release::prepare_fixture(&scope,b"not the frozen cut"),
+            Err(Fault { code: FaultCode::Conflict, .. })) {
+            return Err(missing());
+        }
         let evidence=RawDigest::of(&data);
         let mission=prepare_named(&mut db,&users,&data,evidence,scope.clone(),
             ("local-release-review","source-cut","Review local synthetic evidence release"))?;
@@ -191,6 +209,7 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
             ("request_sha256",pin(&approved.request)),("denied_request_sha256",pin(&denied.request)),
             ("consume",result(&approved.consume)),("retry",result(approved.retry.as_ref().ok_or_else(missing)?)),
             ("denied",result(&denied.consume)),("controls",approved.controls),
+            ("scope_refusals",Value::Integer(4)),
             ("release",object([("denied",refused),("without_reservation",absent),
                 ("substituted_action",wrong),("foreign_workspace",outside),
                 ("reservation",reserved),("publication",published),("retry",recovered)])),
