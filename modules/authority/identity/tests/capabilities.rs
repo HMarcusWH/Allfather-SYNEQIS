@@ -748,3 +748,62 @@ fn revoked_session_cannot_check_or_change_an_active_contract() {
     );
     assert_eq!(f.check().compatibility.reason(), "PERMITTED_BY_CONTRACT");
 }
+
+#[path = "cases/decision_reads.rs"]
+mod decision_reads;
+
+#[test]
+fn proposal_only_operator_cannot_query_unassigned_agents_through_submission() {
+    use syneqis_identity::local::admission::{MissionSpec, ProposalInput, ProposalProfile};
+    use syneqis_kernel::{MissionId, ProposalId};
+
+    let mut f = Fixture::new(&["proposal.submit", "mission.create", "mission.activate"]);
+    let mission = ok(MissionId::parse("assigned"));
+    let spec = MissionSpec {
+        id: &mission,
+        objective: "Review a synthetic observation",
+        agent: &f.agent,
+        contract: &f.contract,
+        version: 1,
+    };
+    assert_eq!(
+        ok(f.db.create_mission(&f.secret, &f.scope, &spec)).reason,
+        "MISSION_CREATED"
+    );
+    assert_eq!(
+        ok(f.db.activate_mission(&f.secret, &f.scope, &mission)).reason,
+        "MISSION_ACTIVATED"
+    );
+
+    let missing = ok(MissionId::parse("missing"));
+    let different = ok(ValkyrieId::parse("other-agent"));
+    let id = ok(ProposalId::parse("submission"));
+    for (target, expected) in [
+        (&mission, "MISSION_ASSIGNMENT_MISMATCH"),
+        (&missing, "MISSION_NOT_FOUND"),
+    ] {
+        let proposal = ProposalInput {
+            id: &id,
+            mission: target,
+            agent: &different,
+            contract: &f.contract,
+            version: 1,
+            profile: ProposalProfile::ResearchNote,
+            content: b"note",
+            evidence: &[],
+        };
+        let result = ok(f.db.submit_proposal(&f.secret, &f.scope, &proposal));
+        assert_eq!(result.reason, expected);
+        assert!(result.digest.is_none());
+    }
+    let mut reader = f.reader();
+    assert_eq!(count(&mut reader, "capability_checks"), 0);
+    assert_eq!(
+        count(
+            &mut reader,
+            "decision_attempts WHERE command='SUBMIT_PROPOSAL'"
+        ),
+        2
+    );
+    assert_eq!(count(&mut reader, "decision_proposals"), 0);
+}

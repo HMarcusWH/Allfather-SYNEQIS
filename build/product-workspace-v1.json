@@ -25,6 +25,7 @@
       "path": "modules/authority/identity",
       "requires": [
         "syneqis-kernel",
+        "syneqis-proposals",
         "syneqis-storage",
         "syneqis-wire"
       ]
@@ -32,6 +33,14 @@
     "syneqis-kernel": {
       "path": "modules/kernel",
       "requires": [
+        "syneqis-wire"
+      ]
+    },
+    "syneqis-proposals": {
+      "path": "modules/decision/proposals",
+      "requires": [
+        "syneqis-kernel",
+        "syneqis-storage",
         "syneqis-wire"
       ]
     },
@@ -78,6 +87,7 @@
     "libsyneqis_export.rlib",
     "libsyneqis_identity.rlib",
     "libsyneqis_kernel.rlib",
+    "libsyneqis_proposals.rlib",
     "libsyneqis_recipient.rlib",
     "libsyneqis_research_contracts.rlib",
     "libsyneqis_source.rlib",

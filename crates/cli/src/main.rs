@@ -13,6 +13,8 @@ mod review;
 mod records;
 mod access;
 mod capability_demo;
+mod demo_authority;
+mod mission_demo;
 
 pub struct CliV1;
 
@@ -183,6 +185,7 @@ pub(crate) fn read_input(path: &Path, cap: u64) -> Outcome<Vec<u8>> {
 impl ApiA35A356E7C04 for CliV1 {
     fn run(argv: &[String]) -> Outcome<CliReply> {
         let result = match argv.split_first().map(|(verb, args)| (verb.as_str(), args)) {
+            Some(("mission-demo", args)) => mission_demo::run(args),
             Some(("capability-demo", args)) => capability_demo::run(args),
             Some(("inspect-access", args)) => access::inspect(args),
             Some(("record-import", args)) => records::import(args),

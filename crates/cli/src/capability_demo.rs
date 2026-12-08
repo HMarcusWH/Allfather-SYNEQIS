@@ -1,41 +1,23 @@
 use std::collections::BTreeMap;
-use std::fs::DirBuilder;
-use std::io::ErrorKind;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
 
-use syneqis_identity::local::registry::{AgentRole, AgentState, ContractProfile, ContractState};
+use syneqis_identity::local::registry::AgentState;
 use syneqis_identity::local::{
     CapabilityFinding, CapabilityRequest, Governed, LocalAuthority, SessionSecret,
 };
 use syneqis_kernel::{
-    CapabilityContractId, OperatorId, ProductScope, RawDigest, SourceSystemId, TenantId, Timestamp,
-    ValidatedText, ValkyrieId, WorkspaceId,
+    CapabilityContractId, OperatorId, ProductScope, SourceSystemId, TenantId, ValkyrieId,
+    WorkspaceId,
 };
-use syneqis_wire::{CliReply, FaultCode, Outcome, Value};
+use syneqis_wire::{CliReply, Outcome, Value};
 
-use super::{fault, flag_values, success};
+use super::demo_authority::{activate_research_agent, applied, open_new, DATABASE};
+use super::success;
 
-const DATABASE: &str = "authority.sqlite3";
 const POLICY: &[u8] = include_bytes!("capability_demo_policy.json");
 const POLICY_SHA256: &str = "ea05af6bc4bb0945972c1b64550a602e92c7bb9ad732b172cd3145062c9e4439";
 
 pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
-    let flags = flag_values(args, &["--out"])?;
-    let output = Path::new(flags["--out"]);
-    // A single mkdir operation claims a fresh owner-private directory.
-    DirBuilder::new()
-        .mode(0o700)
-        .create(output)
-        .map_err(|error| {
-            fault(if error.kind() == ErrorKind::AlreadyExists {
-                FaultCode::Conflict
-            } else {
-                FaultCode::Io
-            })
-        })?;
-    let mut authority = LocalAuthority::open(&output.join(DATABASE))?;
-    authority.install_policy(None, POLICY, &RawDigest::from_hex(POLICY_SHA256)?)?;
+    let mut authority = open_new(args, POLICY, POLICY_SHA256)?;
     let scope = ProductScope {
         source_system: SourceSystemId::parse("demo")?,
         tenant: TenantId::parse("example")?,
@@ -77,32 +59,7 @@ fn exercise(
 ) -> Outcome<BTreeMap<String, Value>> {
     let agent = request.agent;
     let contract = request.contract;
-    allowed(authority.register_agent(secret, scope, agent, AgentRole::Researcher)?)?;
-    allowed(authority.draft_contract(
-        secret,
-        scope,
-        agent,
-        contract,
-        request.version,
-        ContractProfile::ResearchNote,
-        &Timestamp::try_from_text("2000-01-01T00:00:00.000Z")?,
-        None,
-    )?)?;
-    allowed(authority.transition_contract(
-        secret,
-        scope,
-        agent,
-        contract,
-        ContractState::Draft,
-        ContractState::Active,
-    )?)?;
-    allowed(authority.transition_agent(
-        secret,
-        scope,
-        agent,
-        AgentState::Draft,
-        AgentState::Active,
-    )?)?;
+    activate_research_agent(authority, secret, scope, agent, contract, request.version)?;
 
     let exact = authority.check_capability(secret, scope, request)?;
     let substituted = authority.check_capability(
@@ -113,7 +70,7 @@ fn exercise(
             ..*request
         },
     )?;
-    allowed(authority.transition_agent(
+    applied(authority.transition_agent(
         secret,
         scope,
         agent,
@@ -126,13 +83,6 @@ fn exercise(
         ("substituted_operation".into(), finding(substituted)),
         ("revoked_agent".into(), finding(revoked)),
     ]))
-}
-
-fn allowed(outcome: Governed<()>) -> Outcome<()> {
-    match outcome {
-        Governed::Completed(()) => Ok(()),
-        Governed::Denied(_) => Err(fault(FaultCode::Identity)),
-    }
 }
 
 fn finding(outcome: Governed<CapabilityFinding>) -> Value {
