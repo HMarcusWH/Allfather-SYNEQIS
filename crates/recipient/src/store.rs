@@ -1,3 +1,4 @@
+use crate::audience::Namespace;
 use crate::{Api6E83CB2A0868, IntakeState, Intent, RecipientStore, RecipientTx, RecipientV1};
 use std::path::{Path, PathBuf};
 use syneqis_storage::{prepare_database_path, SqlValue, SqliteSession};
@@ -70,7 +71,7 @@ fn expect_rows(session: &mut SqliteSession, sql: &str, rows: &[Vec<SqlValue>]) -
 #[derive(PartialEq, Eq)]
 enum SchemaState { Fresh, Compatible }
 
-fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>]) -> Outcome<SchemaState> {
+fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_number: i64) -> Outcome<SchemaState> {
     empty(session.execute("BEGIN", &[])?)?;
     let result = (|| {
         let application = session.execute("PRAGMA application_id", &[])?;
@@ -82,7 +83,7 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>]) -> Outcome<
             return Ok(SchemaState::Fresh);
         }
         if application != [vec![SqlValue::Integer(1_398_361_682)]]
-            || version != [vec![SqlValue::Integer(1)]] || schema != expected
+            || version != [vec![SqlValue::Integer(version_number)]] || schema != expected
         {
             return Err(storage());
         }
@@ -94,21 +95,31 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>]) -> Outcome<
     result.and_then(|state| { rollback?; Ok(state) })
 }
 
-struct Store { path: PathBuf }
+struct Store { path: PathBuf, namespace: Namespace }
 
 impl Store {
-    fn open(path: &Path) -> Outcome<Self> {
+    fn open(path: &Path, namespace: Namespace) -> Outcome<Self> {
         let path = prepare_database_path(path)?;
+        // The v2 profile stores the canonical audience/release/subject
+        // composite in key_json. Its version is distinct even though the
+        // append-only tables and transaction protocol remain identical.
+        // Never reinterpret or migrate an existing v1 database implicitly.
+        let migration = if namespace.schema_version() == 1 {
+            MIGRATION.to_owned()
+        } else {
+            MIGRATION.replace("PRAGMA user_version=1;", "PRAGMA user_version=2;")
+        };
+        let version = namespace.schema_version();
         let mut expected = SqliteSession::in_memory()?;
-        expected.migrate(MIGRATION)?;
+        expected.migrate(&migration)?;
         let expected = expected.execute(SCHEMA, &[])?;
         let mut session = SqliteSession::open(&path)?;
-        if classify(&mut session, &expected)? == SchemaState::Fresh {
-            let migrate = session.migrate(MIGRATION);
+        if classify(&mut session, &expected, version)? == SchemaState::Fresh {
+            let migrate = session.migrate(&migration);
             // Re-open even on a failed delivery; another process may have initialized it.
             drop(session);
             session = SqliteSession::open(&path)?;
-            if !matches!(classify(&mut session, &expected), Ok(SchemaState::Compatible)) {
+            if !matches!(classify(&mut session, &expected, version), Ok(SchemaState::Compatible)) {
                 migrate?;
                 return Err(storage());
             }
@@ -117,7 +128,7 @@ impl Store {
         expect_rows(&mut session, "PRAGMA synchronous", &[vec![SqlValue::Integer(2)]])?;
         expect_rows(&mut session, "PRAGMA foreign_keys", &[vec![SqlValue::Integer(1)]])?;
         expect_rows(&mut session, "PRAGMA busy_timeout", &[vec![SqlValue::Integer(10_000)]])?;
-        Ok(Self { path })
+        Ok(Self { path, namespace })
     }
 }
 
@@ -129,15 +140,20 @@ struct Readback {
 
 struct Transaction {
     path: PathBuf,
+    namespace: Namespace,
     session: Option<SqliteSession>,
     writes: Vec<Readback>,
 }
 
 impl RecipientStore for Store {
+    fn intake_identity(&self, subject: &NativeRef, package: &FrozenPackage) -> Outcome<Id> {
+        self.namespace.intake_identity(subject, package)
+    }
+
     fn begin(&mut self) -> Outcome<Box<dyn RecipientTx + '_>> {
         let mut session = SqliteSession::open(&self.path)?;
         empty(session.execute("BEGIN IMMEDIATE", &[])?)?;
-        Ok(Box::new(Transaction { path: self.path.clone(), session: Some(session), writes: Vec::new() }))
+        Ok(Box::new(Transaction { path: self.path.clone(), namespace: self.namespace, session: Some(session), writes: Vec::new() }))
     }
 }
 
@@ -157,7 +173,7 @@ impl Transaction {
 
     fn require_intent(&mut self, offered: &Intent) -> Outcome<Intent> {
         let durable = self.find_intent(&offered.key)?.ok_or_else(missing)?;
-        if intent_row(&durable)? != intent_row(offered)? { return Err(identity()); }
+        if intent_row(&durable, self.namespace)? != intent_row(offered, self.namespace)? { return Err(identity()); }
         Ok(durable)
     }
 
@@ -182,10 +198,6 @@ fn checked<T: FromCheckedWire + WireRead>(bytes: &[u8]) -> Outcome<T> {
     Ok(decoded)
 }
 
-fn intent_id(subject: &NativeRef) -> String {
-    format!("intent-{}", hex(&WireV1::digest_checked_wire(subject).sha256))
-}
-
 fn digest_as_text(value: &Digest) -> Outcome<SqlValue> {
     if !matches!(value.profile, DigestProfile::Wire) { return Err(identity()); }
     Ok(SqlValue::Text(hex(&value.sha256)))
@@ -196,15 +208,15 @@ fn digest_from_text(value: &str) -> Outcome<Digest> {
     Ok(Digest { profile: DigestProfile::Wire, sha256 })
 }
 
-fn intent_row(intent: &Intent) -> Outcome<Vec<SqlValue>> {
-    if intent.id.as_str() != intent_id(&intent.key) { return Err(identity()); }
+fn intent_row(intent: &Intent, namespace: Namespace) -> Outcome<Vec<SqlValue>> {
+    if intent.id.as_str() != namespace.id(&intent.key)? { return Err(identity()); }
     let state = match intent.state {
         IntakeState::Received => "RECEIVED",
         IntakeState::Pending => "PENDING",
         _ => return Err(invalid_transition()),
     };
     Ok(vec![
-        text(intent.id.as_str()), blob(intent.key.canonical_wire_bytes()),
+        text(intent.id.as_str()), blob(&namespace.key(&intent.key)?),
         digest_as_text(&intent.envelope_digest)?, digest_as_text(&intent.inputs.bundle)?,
         digest_as_text(&intent.inputs.expected)?, digest_as_text(&intent.inputs.policy)?,
         intent.inputs.trust.as_ref().map(digest_as_text).transpose()?.unwrap_or(SqlValue::Null),
@@ -213,12 +225,12 @@ fn intent_row(intent: &Intent) -> Outcome<Vec<SqlValue>> {
     ])
 }
 
-fn stored_intent(row: &[SqlValue]) -> Outcome<Intent> {
+fn stored_intent(row: &[SqlValue], namespace: Namespace) -> Outcome<Intent> {
     use SqlValue::{Blob, Text};
     let [Text(id), Blob(subject), Text(envelope), Text(bundle), Text(expected), Text(policy), trust,
          Text(verifier), Text(at), Text(receipt), Text(state)] = row else { return Err(storage()); };
-    let key = checked::<NativeRef>(subject)?;
-    if *id != intent_id(&key) { return Err(storage()); }
+    let key = namespace.decode_key(subject).map_err(|_| storage())?;
+    if *id != namespace.id(&key).map_err(|_| storage())? { return Err(storage()); }
     let trust = match trust {
         SqlValue::Null => None,
         Text(trust) => Some(digest_from_text(trust)?),
@@ -319,8 +331,9 @@ fn same_event(left: &VersionEvent, right: &VersionEvent) -> bool {
 
 impl RecipientTx for Transaction {
     fn find_intent(&mut self, subject: &NativeRef) -> Outcome<Option<Intent>> {
-        single(self.query(FIND_INTENT, &[blob(subject.canonical_wire_bytes())])?)?
-            .map(|row| stored_intent(&row)).transpose()
+        let key = self.namespace.key(subject)?;
+        single(self.query(FIND_INTENT, &[blob(&key)])?)?
+            .map(|row| stored_intent(&row, self.namespace)).transpose()
     }
 
     fn find_ack(&mut self, intent: &Intent) -> Outcome<Option<Ack>> {
@@ -329,9 +342,9 @@ impl RecipientTx for Transaction {
     }
 
     fn append_intent(&mut self, intent: &Intent) -> Outcome<SameKey<Intent>> {
-        let desired = intent_row(intent)?;
+        let desired = intent_row(intent, self.namespace)?;
         if let Some(existing) = self.find_intent(&intent.key)? {
-            if intent_row(&existing)?[..10] == desired[..10] { return Ok(SameKey::Existing(existing)); }
+            if intent_row(&existing, self.namespace)?[..10] == desired[..10] { return Ok(SameKey::Existing(existing)); }
             let parameters = vec![desired[0].clone(), desired[2].clone(), desired[9].clone()];
             if single(self.query(FIND_EVENT, &parameters)?)?.is_none() {
                 self.append(
@@ -353,7 +366,7 @@ impl RecipientTx for Transaction {
             &desired,
             Readback { sql: FIND_INTENT, parameters: vec![desired[1].clone()], row: desired.clone() },
         )?;
-        Ok(SameKey::Created(stored_intent(&desired)?))
+        Ok(SameKey::Created(stored_intent(&desired, self.namespace)?))
     }
 
     fn append_ack(&mut self, intent: &Intent, ack: &Ack) -> Outcome<Ack> {
@@ -385,7 +398,7 @@ impl RecipientTx for Transaction {
         let key = match rows.as_slice() {
             [] => return Err(missing()),
             [row] => match row.as_slice() {
-                [SqlValue::Blob(key)] => checked::<NativeRef>(key)?,
+                [SqlValue::Blob(key)] => self.namespace.decode_key(key).map_err(|_| storage())?,
                 _ => return Err(storage()),
             },
             _ => return Err(identity()),
@@ -473,11 +486,15 @@ impl RecipientTx for Transaction {
 }
 
 impl Api6E83CB2A0868 for RecipientV1 {
-    fn open(path: &Path) -> Outcome<Box<dyn RecipientStore>> { Ok(Box::new(Store::open(path)?)) }
+    fn open(path: &Path) -> Outcome<Box<dyn RecipientStore>> { Ok(Box::new(Store::open(path, Namespace::Legacy)?)) }
     fn begin(store: &mut dyn RecipientStore) -> Outcome<Box<dyn RecipientTx + '_>> { store.begin() }
     fn commit(tx: Box<dyn RecipientTx + '_>) -> Outcome<()> { tx.commit() }
     fn rollback(tx: Box<dyn RecipientTx + '_>) -> Outcome<()> { tx.rollback() }
     fn append_intent(tx: &mut dyn RecipientTx, intent: &Intent) -> Outcome<SameKey<Intent>> { tx.append_intent(intent) }
     fn append_ack(tx: &mut dyn RecipientTx, intent: &Intent, ack: &Ack) -> Outcome<Ack> { tx.append_ack(intent, ack) }
     fn append_disposition(tx: &mut dyn RecipientTx, review: &Review) -> Outcome<()> { tx.append_disposition(review) }
+}
+
+pub(crate) fn open_n10(path: &Path, namespace: Namespace) -> Outcome<Box<dyn RecipientStore>> {
+    Ok(Box::new(Store::open(path, namespace)?))
 }
