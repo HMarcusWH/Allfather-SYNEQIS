@@ -38,7 +38,7 @@ python3 -B tools/replay_public_baseline.py --product "$REV" --check-source /tmp/
 
 The [identity kernel](../modules/kernel/) preserves the six-field wire reference, optional workspace and native version spelling. It distinguishes B01 TypeScript and B02 PHP digest operations and gives new product callers typed IDs. The public [Loopia source revision](https://github.com/HMarcusWH/allfather-loopia-p01/tree/f0a622f5ae12d52438a654ef82eed34f84c47e77) supplies the lowercase UUIDv4 convention. Existing references are decoded with the original wire contract.
 
-The [storage module](../modules/storage/) owns the local SQLite session used by both producer and recipient. Their original databases retain their respective schemas. A dedicated record store adds ordered batch import and readback of native revisions. The producer fixture observes a persisted pre-claim revocation before creating any effect. The product still needs mapping and migration of donor tables, authenticated identity and the decision lifecycle.
+The [storage module](../modules/storage/) owns the local SQLite session used by both producer and recipient. Their original databases retain their respective schemas. A dedicated record store adds ordered batch import and readback of native revisions. The producer fixture observes a persisted pre-claim revocation before creating any effect. Mapping the remaining donor tables, production identity and the decision lifecycle remain open.
 
 ### Native research contracts
 
@@ -46,7 +46,7 @@ The [R00 receiver](../research/contracts/) checks a research submission against 
 
 ### Evidence access and exact computation
 
-The [native identity module](../modules/authority/identity/) evaluates a recorded operator’s `evidence.read` permission using an independently pinned snapshot of the M02 tables. `syneqis-cli inspect-access` opens the store read-only and returns the historical match or refusal at the supplied instant. Current caller authentication and issuing an approval remain open.
+The [native identity module](../modules/authority/identity/) evaluates a recorded operator’s `evidence.read` permission using an independently pinned snapshot of the M02 tables. `syneqis-cli inspect-access` opens the store read-only and returns the historical match or refusal at the supplied instant. The owner-provisioned local session service authenticates current synthetic operators. Its M03 registry evaluates two agent contract profiles under the same writer transaction. Run `syneqis-cli capability-demo --out NEW_DIRECTORY` to inspect the durable outcomes. The next N04 milestone creates a mission and a scoped proposal tied to explicit evidence, and records a missing prerequisite. Human approval follows in N06.
 
 The [Encabulator checker](../math/encabulator/README.md) replays the six rules of a bounded affine minimum certificate and implements the donor’s bounded exact rational addition contract. Its example, source provenance and Apache-2.0 notices ship in the [offline development distribution](product-install.md).
 

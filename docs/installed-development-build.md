@@ -17,6 +17,34 @@ bin/syneqis-cli record-inspect --db "$work/records.sqlite" --identity "$work/ref
 
 The first import reports one insertion. The retry reports one existing revision. Inspection returns its original position and the SHA-256 of both byte sequences. The storage library also supports atomic batches.
 
+## Exercise a versioned agent contract
+
+Run the installed CLI with a fresh output directory under your control.
+
+```sh
+bin/syneqis-cli capability-demo --out "$work/agent-contract"
+```
+
+The demo registers a synthetic research agent, drafts its contract and activates each separately under a local operator session. The result contains four cases. The exact evidence-catalogue read matches. Substituting a write, revoking the agent and revoking the operator session produce distinct refusals. Each case supplies an `authority_position` you can inspect after the process exits.
+
+```sh
+python3 - "$work/agent-contract/authority.sqlite3" <<'PYTHON'
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+database = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+with sqlite3.connect(database, uri=True) as connection:
+    findings = connection.execute("""
+        SELECT c.authority_position, a.actor, c.operation, c.expected_version, c.reason
+        FROM capability_checks c JOIN authority_evaluations a ON a.position=c.authority_position
+        ORDER BY c.authority_position
+    """).fetchall()
+    print(json.dumps(findings, indent=2))
+PYTHON
+```
+
 ## Replay a recorded evidence-read permission
 
 The included fictional operator `auditor` has a membership in workspace `lab` at the captured instant. Import the synthetic capture, then inspect it with its fixture digest. For a real historical review, the expected digest must come from an independent source.

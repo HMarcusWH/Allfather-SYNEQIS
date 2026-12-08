@@ -74,6 +74,7 @@ jobs:
           python3 -B tests/test_native_record_store.py
           python3 -B tests/test_public_revoked_fixture.py
           python3 -B tests/test_access_replay.py
+          python3 -B tests/test_capability_demo.py
       - name: Reproduce the public baseline when its receipt or replay tools change
         env:
           EVENT_NAME: ${{ github.event_name }}

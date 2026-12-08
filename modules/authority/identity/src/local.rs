@@ -1,4 +1,8 @@
 //! Owner-custodied local current permission service; no executable grants.
+pub mod eligibility;
+pub mod registry;
+pub use eligibility::{CapabilityFinding, CapabilityRequest, Compatibility};
+
 use super::{fault, field, nullable_text, object, rows, shape, text, AccessFinding, Projection};
 use std::fs::File;
 use std::io::Read;
@@ -26,6 +30,7 @@ const CLOCK_INDEXES: [(&str, &str); 4] = [
 ];
 const CLOCK_FENCE_SQL: &str = "SELECT max(at) FROM (SELECT max(installed_at) AS at FROM authority_policies UNION ALL SELECT max(issued_at) FROM authority_sessions UNION ALL SELECT max(revoked_at) FROM authority_revocations UNION ALL SELECT max(evaluated_at) FROM authority_evaluations)";
 const SUPPORTED: &[&str] = &[
+    "valkyrie.read", "valkyrie.register", "valkyrie.administer_contract",
     "evidence.read", "evidence.submit", "mission.read", "mission.create",
     "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review",
     "arbiter.read", "approval.read", "approval.decide_exact_artifact",
@@ -58,9 +63,26 @@ fn number(db: &mut SqliteSession, sql: &str) -> Outcome<i64> {
     }
 }
 
-fn schema() -> Vec<(String, String)> {
+// A database is bound to one exact scope by its first immutable M02 policy.
+const CAPABILITY_TABLES: &[(&str, &str)] = &[
+    ("capability_agents", "CREATE TABLE capability_agents (agent_id TEXT PRIMARY KEY NOT NULL, role TEXT NOT NULL CHECK(role IN ('RESEARCHER','REVIEWER')), registered_at INTEGER NOT NULL UNIQUE REFERENCES authority_evaluations(position)) STRICT"),
+    ("capability_contracts", "CREATE TABLE capability_contracts (contract_id TEXT PRIMARY KEY NOT NULL, agent_id TEXT NOT NULL REFERENCES capability_agents(agent_id), version INTEGER NOT NULL CHECK(version > 0), profile TEXT NOT NULL CHECK(profile IN ('RESEARCH_NOTE','REPLAY_ASSESSMENT')), valid_from TEXT NOT NULL, valid_until TEXT CHECK(valid_until > valid_from), drafted_at INTEGER NOT NULL UNIQUE REFERENCES authority_evaluations(position), UNIQUE(agent_id,version), UNIQUE(contract_id,agent_id)) STRICT"),
+    ("capability_transitions", "CREATE TABLE capability_transitions (position INTEGER PRIMARY KEY, contract_id TEXT NOT NULL, agent_id TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('DRAFT','ACTIVE','SUSPENDED','REVOKED','SUPERSEDED')), authority_position INTEGER NOT NULL REFERENCES authority_evaluations(position), UNIQUE(contract_id,authority_position), FOREIGN KEY(contract_id,agent_id) REFERENCES capability_contracts(contract_id,agent_id)) STRICT"),
+    ("capability_agent_states", "CREATE TABLE capability_agent_states (position INTEGER PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES capability_agents(agent_id), state TEXT NOT NULL CHECK(state IN ('DRAFT','ACTIVE','SUSPENDED','REVOKED')), authority_position INTEGER NOT NULL UNIQUE REFERENCES authority_evaluations(position)) STRICT"),
+    ("capability_commands", "CREATE TABLE capability_commands (authority_position INTEGER PRIMARY KEY REFERENCES authority_evaluations(position), command TEXT NOT NULL, agent_id TEXT NOT NULL, contract_id TEXT, details BLOB NOT NULL, result TEXT NOT NULL) STRICT"),
+    ("capability_checks", "CREATE TABLE capability_checks (authority_position INTEGER PRIMARY KEY REFERENCES authority_evaluations(position), agent_id TEXT NOT NULL, expected_contract TEXT NOT NULL, expected_version INTEGER NOT NULL CHECK(expected_version > 0), tool TEXT NOT NULL, operation TEXT NOT NULL, action_class TEXT NOT NULL, output TEXT NOT NULL, data_scope TEXT NOT NULL, reason TEXT NOT NULL) STRICT"),
+];
+const CAPABILITY_INDEXES: &[(&str, &str)] = &[
+    ("capability_contract_head", "CREATE INDEX capability_contract_head ON capability_transitions(contract_id,position DESC)"),
+    ("capability_last_activation", "CREATE INDEX capability_last_activation ON capability_transitions(agent_id,position DESC) WHERE state='ACTIVE'"),
+    ("capability_agent_head", "CREATE INDEX capability_agent_head ON capability_agent_states(agent_id,position DESC)"),
+];
+
+type Schema = Vec<(String, String)>;
+
+fn history_schema(tables: &[(&str, &str)]) -> Schema {
     let mut result = Vec::new();
-    for (name, sql) in TABLES {
+    for &(name, sql) in tables {
         result.push((name.to_owned(), sql.to_owned()));
         for event in ["UPDATE", "DELETE"] {
             let trigger = format!("{name}_no_{}", event.to_ascii_lowercase());
@@ -68,34 +90,62 @@ fn schema() -> Vec<(String, String)> {
             result.push((trigger, sql));
         }
     }
+    result
+}
+
+fn identity_schema() -> Schema {
+    let mut result = history_schema(&TABLES);
     for (table, column) in CLOCK_INDEXES {
         let name = format!("{table}_clock");
         let sql = format!("CREATE INDEX {name} ON {table}({column})");
         result.push((name, sql));
     }
-    result.sort_by(|a, b| a.0.cmp(&b.0));
     result
 }
 
-fn admit(db: &mut SqliteSession) -> Outcome<()> {
-    let app = number(db, "PRAGMA application_id")?;
-    let version = number(db, "PRAGMA user_version")?;
+fn capability_schema() -> Schema {
+    let mut result = history_schema(CAPABILITY_TABLES);
+    result.extend(CAPABILITY_INDEXES.iter().map(|&(name, sql)| (name.to_owned(), sql.to_owned())));
+    result
+}
+
+fn verify_schema(db: &mut SqliteSession, mut schema: Schema) -> Outcome<()> {
+    // Fetch one extra row to detect unexpected objects while bounding the result.
     let existing = db.execute(
-        "SELECT name, substr(sql,1,4096) FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name LIMIT 17", &[],
+        "SELECT name, substr(sql,1,4096) FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name LIMIT ?1",
+        &[n(schema.len() as i64 + 1)],
     )?;
-    let expected = schema();
-    if app == 0 && version == 0 && existing.is_empty() {
-        for (_, sql) in TABLES { db.execute(sql, &[])?; }
-        for (_, sql) in &expected {
-            if sql.starts_with("CREATE TRIGGER ") || sql.starts_with("CREATE INDEX ") { db.execute(sql, &[])?; }
+    schema.sort_by(|a,b| a.0.cmp(&b.0));
+    let expected: Vec<_> = schema.into_iter().map(|(name, sql)| vec![t(&name), t(&sql)]).collect();
+    if existing != expected { return Err(storage()); }
+    Ok(())
+}
+
+fn create_schema(db: &mut SqliteSession, schema: Schema) -> Outcome<()> {
+    for (_, sql) in schema { db.execute(&sql, &[])?; }
+    Ok(())
+}
+
+fn admit(db: &mut SqliteSession) -> Outcome<()> {
+    match (number(db, "PRAGMA application_id")?, number(db, "PRAGMA user_version")?) {
+        (0, 0) => {
+            verify_schema(db, vec![])?;
+            create_schema(db, identity_schema())?;
+            create_schema(db, capability_schema())?;
+            db.execute("PRAGMA application_id=0x53594e41", &[])?;
         }
-        db.execute("PRAGMA application_id=0x53594e41", &[])?;
-        db.execute("PRAGMA user_version=1", &[])?;
-    } else {
-        if app != APP_ID || version != 1 { return Err(fault(FaultCode::Unsupported)); }
-        let expected: Vec<_> = expected.into_iter().map(|(name, sql)| vec![t(&name), t(&sql)]).collect();
-        if existing != expected { return Err(storage()); }
+        (APP_ID, 1) => {
+            verify_schema(db, identity_schema())?;
+            create_schema(db, capability_schema())?;
+        }
+        (APP_ID, 2) => {
+            let mut schema = identity_schema();
+            schema.extend(capability_schema());
+            return verify_schema(db, schema);
+        }
+        _ => return Err(fault(FaultCode::Unsupported)),
     }
+    db.execute("PRAGMA user_version=2", &[])?;
     Ok(())
 }
 
@@ -240,6 +290,32 @@ impl Evaluation {
     pub fn may_request(&self) -> bool { self.reason == "GRANTED" }
 }
 
+/// An M02 refusal, or the result of the operation evaluated under that same transaction.
+#[must_use = "inspect the operator decision and the domain result"]
+#[derive(Debug)]
+pub enum Governed<T> {
+    Denied(Evaluation),
+    Completed(T),
+}
+
+struct Command<'a> {
+    name: &'static str,
+    agent: &'a str,
+    contract: Option<&'a str>,
+    details: Value,
+}
+
+impl Command<'_> {
+    fn record(&self, db: &mut SqliteSession, position: i64, result: &str) -> Outcome<()> {
+        let details = WireV1::canonical_wire(&self.details, &Limits::hard())?;
+        db.execute(
+            "INSERT INTO capability_commands(authority_position,command,agent_id,contract_id,details,result) VALUES(?,?,?,?,?,?)",
+            &[n(position), t(self.name), t(self.agent), opt(self.contract), b(&details), t(result)],
+        )?;
+        Ok(())
+    }
+}
+
 /// Trusted local host only. A path is not a credential. Do not expose this
 /// administrative handle or its database to untrusted callers.
 pub struct LocalAuthority {
@@ -249,6 +325,9 @@ pub struct LocalAuthority {
 impl LocalAuthority {
     pub fn open(path: &Path) -> Outcome<Self> {
         let mut store = Self { db: SqliteSession::open(path)?, poisoned: false };
+        // Make conflict-replacement writes obey the same immutable-history
+        // delete triggers as ordinary writes on the owner's connection.
+        store.db.execute("PRAGMA recursive_triggers=ON", &[])?;
         store.tx(admit)?;
         Ok(store)
     }
@@ -264,6 +343,56 @@ impl LocalAuthority {
             self.poisoned = true;
         }
         result
+    }
+
+    // Recheck the session under the same writer lock used by the operation.
+    fn with_evaluation<T>(
+        &mut self, secret: &SessionSecret, scope: &ProductScope, permission: &'static str,
+        consume: impl FnOnce(&mut SqliteSession, Evaluation) -> Outcome<T>,
+    ) -> Outcome<T> {
+        self.tx(|db| {
+            let policy = required_policy(db)?;
+            let (now, _) = clock(db, 0)?;
+            let finding = evaluate_at(db, &policy, secret, scope, permission, &now)?;
+            consume(db, finding)
+        })
+    }
+
+    fn govern_registry(
+        &mut self, secret: &SessionSecret, scope: &ProductScope, permission: &'static str,
+        command: Command<'_>, action: impl FnOnce(&mut SqliteSession, &Evaluation) -> Outcome<()>,
+    ) -> Outcome<Governed<()>> {
+        self.with_evaluation(secret, scope, permission, |db, finding| {
+            if !finding.may_request() {
+                command.record(db, finding.position, &finding.reason)?;
+                return Ok(Ok(Governed::Denied(finding)));
+            }
+            // A command refusal must preserve its audit entry without committing
+            // any partial state change. Infrastructure faults abort the outer tx.
+            db.execute("SAVEPOINT capability_command", &[])?;
+            let (status, outcome) = match action(db, &finding) {
+                Ok(()) => ("APPLIED", Ok(Governed::Completed(()))),
+                Err(error) => {
+                    let reason = match error.code {
+                        FaultCode::BadArguments => "BAD_ARGUMENTS",
+                        FaultCode::Duplicate => "DUPLICATE",
+                        FaultCode::Scope => "SCOPE",
+                        FaultCode::Identity => "IDENTITY",
+                        FaultCode::Conflict => "CONFLICT",
+                        FaultCode::Unsupported => "UNSUPPORTED",
+                        FaultCode::InvalidTransition => "INVALID_TRANSITION",
+                        FaultCode::OutOfRange => "OUT_OF_RANGE",
+                        FaultCode::MissingPrerequisite => "MISSING_PREREQUISITE",
+                        _ => return Err(error),
+                    };
+                    db.execute("ROLLBACK TO capability_command", &[])?;
+                    (reason, Err(error))
+                }
+            };
+            db.execute("RELEASE capability_command", &[])?;
+            command.record(db, finding.position, status)?;
+            Ok(outcome)
+        })?
     }
 
     /// Trusted owner installs the exact approved projection. The expected
@@ -393,6 +522,57 @@ mod tests {
     use super::*;
     fn ok<T>(value: Outcome<T>) -> T {
         value.unwrap_or_else(|_| panic!("authority clock test failed"))
+    }
+
+    fn previous_database() -> SqliteSession {
+        let mut db = ok(SqliteSession::in_memory());
+        ok(create_schema(&mut db, identity_schema()));
+        ok(db.execute("PRAGMA application_id=0x53594e41", &[]));
+        ok(db.execute("PRAGMA user_version=1", &[]));
+
+        // Pin all 16 original objects as observed at merge 52c57d212410.
+        let rows = ok(db.execute("SELECT name,sql FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name", &[]));
+        let mut description = String::new();
+        for row in rows {
+            let [SqlValue::Text(name), SqlValue::Text(sql)] = row.as_slice() else { panic!("unexpected schema") };
+            description.push_str(&format!("{name}\n{sql}\n"));
+        }
+        let pin = ok(RawDigest::from_hex("270471c41e0333983f842220f50bb23223d88c3c18ffabaa6b82fa5faf1c56dd"));
+        assert_eq!(RawDigest::of(description.as_bytes()), pin);
+        db
+    }
+
+    #[test]
+    fn exact_v1_upgrade_preserves_policy_session_and_history() {
+        let mut authority = LocalAuthority { db: previous_database(), poisoned: false };
+        let json = include_str!("../tests/fixtures/evidence_read.json")
+            .replace("syneqis-m02-evidence-read/v1","syneqis-m02-local-policy/v1")
+            .replace("  \"observed_at\": \"2030-01-01T12:00:00.000Z\",\n", "")
+            .replace("2030-01-01T12:00:00.000Z", "2000-01-01T00:00:00.000Z")
+            .replace("2030-01-01T13:00:00.000Z", "9999-12-31T23:59:59.999Z");
+        let pin = RawDigest::of(json.as_bytes());
+        let (scope, _) = ok(policy_value(json.as_bytes()));
+        ok(authority.install_policy(None, json.as_bytes(), &pin));
+        let session = ok(authority.issue_session(&ok(OperatorId::parse("auditor")),3600));
+        let before = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
+        ok(authority.tx(admit));
+        ok(authority.tx(admit));
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),2);
+        let after = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
+        assert!(before.may_request() && after.may_request());
+        assert_eq!((after.position, after.generation, after.policy_digest),(before.position+1,before.generation,pin));
+        assert_eq!(ok(number(&mut authority.db, "SELECT count(*) FROM capability_contracts")),0);
+        ok(authority.revoke_session(&session.session_id));
+        assert_eq!(ok(authority.evaluate(&session.secret,&scope,"evidence.read")).reason,"SESSION_REVOKED");
+    }
+
+    #[test]
+    fn altered_v1_database_is_refused_before_upgrade() {
+        let mut authority = LocalAuthority { db: previous_database(), poisoned: false };
+        ok(authority.db.execute("DROP INDEX authority_evaluations_clock", &[]));
+        assert!(authority.tx(admit).is_err());
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),1);
+        assert_eq!(ok(number(&mut authority.db, "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'capability_%'")),0);
     }
 
     #[test]
