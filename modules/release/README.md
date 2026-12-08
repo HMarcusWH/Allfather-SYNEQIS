@@ -32,3 +32,27 @@ The new pure preparation API does not itself enforce authority. The installed
 demo is a bounded integration witness, not a general release service. Durable
 restart/reconciliation of file publication, arbitrary source and audience
 policies, P05 recipient intake/acknowledgement and live transports remain open.
+
+## Independent fixture inventory
+
+The owner-side checker additionally binds both audience policies, expected
+sets, manifests and all disclosed member bytes to a frozen inventory
+independently reconstructed from the pinned T04 cut. The reference
+reconstruction is `python3 -B tools/replay_n10_projection.py SOURCE_CUT`
+from a source checkout. It explicitly enumerates the expected three
+events, both field policies, withheld records, payload digests, transforms,
+and canonical manifest rather than importing exporter code. The installed
+smoke test compares those independently calculated commitments with the
+checker's frozen expectations and actual bytes.
+
+The checker captures exactly the expected audience directory (including
+its directory inventory) through descriptor-relative reads, rejects
+unexpected or missing files/directories, symlinks, multiply linked files
+and nonregular entries, and sends a private copy of the captured bytes to
+the standalone verifier. The owner selects a trusted local parent and
+retains the independent SQLite and ledger pins. The observation applies
+only to the captured bytes, not future changes to the directory. Coverage
+counts describe the three fixed fixture events; they do not establish
+external origin trust, recipient acknowledgement, or general policy
+qualification. The existing independent verification and negative tests
+remain required.
