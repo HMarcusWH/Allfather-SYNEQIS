@@ -460,3 +460,71 @@ fn transition(
         _ => Err(storage()),
     }
 }
+
+
+/// Read-only origin for an already consumed exact local action. This is data,
+/// not a transferable capability. The authority owner must check current session,
+/// signer and producer in the same writer transaction as the downstream command.
+pub struct ConsumedOrigin {
+    pub effect_position: i64,
+    pub signer_position: i64,
+    pub proposal: BTreeMap<String, Value>,
+}
+pub fn recheck_consumed(
+    db: &mut SqliteSession,
+    scope: &ProductScope,
+    actor: &OperatorId,
+    now: &str,
+    action: Action<'_>,
+    request: &RawDigest,
+) -> Outcome<Result<ConsumedOrigin, String>> {
+    let no = |why: &str| Ok(Err(why.to_owned()));
+    Command::Consume { action, request }.validate()?;
+    if RawDigest::of(action.bytes) != *action.digest { return no("ACTION_PIN_MISMATCH"); }
+    let proposal = match inspect::proposal(db, scope, action.proposal.id, action.proposal.digest)? {
+        inspect::ReadOutcome::Found { payload, envelope: Some(envelope), .. } if payload == action.bytes => decode(&envelope)?,
+        inspect::ReadOutcome::Found { .. } => return no("ACTION_NOT_PROPOSED"),
+        inspect::ReadOutcome::Refused(reason) => return no(&reason),
+    };
+    if get(&proposal,"actor")? != actor.as_str() { return no("REQUESTER_MISMATCH"); }
+    let r = match fetch_request(db,scope,action)? {
+        Ok(Some(r)) => r,
+        Ok(None) => return no("APPROVAL_REQUEST_NOT_FOUND"),
+        Err(reason) => return no(reason),
+    };
+    if r.pin != *request { return no("APPROVAL_REQUEST_PIN_MISMATCH"); }
+    if r.actor != actor.as_str() { return no("REQUESTER_MISMATCH"); }
+    if now >= r.expiry.as_str() { return no("APPROVAL_EXPIRED"); }
+    if !db.execute("SELECT 1 FROM record_revocations WHERE request_digest=?",&[pin(request)])?.is_empty() {
+        return no("APPROVAL_REVOKED");
+    }
+    let rows = db.execute("SELECT r.position,d.position,e.position,l.seq,l.digest,d.actor
+        FROM record_requests r JOIN record_decisions d USING(request_digest)
+        JOIN record_effects e USING(request_digest)
+        JOIN record_ledger l ON l.request_digest=r.request_digest AND l.position=e.position
+        WHERE r.request_digest=? AND d.decision='APPROVED' AND l.event='LOCAL_RECORD_WRITTEN'",&[pin(request)])?;
+    if rows.is_empty() { return no("ACTION_NOT_CONSUMED"); }
+    let [row] = rows.as_slice() else { return Err(storage()); };
+    let [SqlValue::Integer(opened),SqlValue::Integer(signed),SqlValue::Integer(used),
+        SqlValue::Integer(seq),SqlValue::Blob(tip),SqlValue::Text(signer)] = row.as_slice()
+        else { return Err(storage()); };
+    if !(opened < signed && signed < used) || signer == actor.as_str() || !(1..=4096).contains(seq) {
+        return Err(storage());
+    }
+    let mut tip_hex = String::new();
+    if tip.len()!=32 { return Err(storage()); }
+    for byte in tip { write!(&mut tip_hex,"{byte:02x}").expect("String"); }
+    let tip = RawDigest::from_hex(&tip_hex)?;
+    if !syneqis_execution::has_exact_effect(db,request,action.bytes,action.digest)? ||
+        ledger::verify_prefix(db,scope,*seq,&tip)?.0!="VERIFIED" {
+        return Err(storage());
+    }
+    let human=OperatorId::parse(signer)?;
+    if !independent(db,&Context{scope,actor:&human,now,pos:*signed},action,&r)? {
+        return Err(storage());
+    }
+    if let Some(reason)=current_approval_basis(db,scope,action.proposal,action.verdict)? {
+        return no(reason);
+    }
+    Ok(Ok(ConsumedOrigin { effect_position:*used,signer_position:*signed,proposal }))
+}

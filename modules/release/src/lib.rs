@@ -93,15 +93,17 @@ pub struct Plan {
 }
 impl Plan {
     pub fn action_bytes(&self) -> &[u8] { &self.action }
-    /// Digest equality is only a binding check, not authority. The caller must
-    /// already hold the exact consumed local-record approval.
-    pub fn materialize(&self, out: &Path, consumed_action: &RawDigest) -> Outcome<()> {
-        if RawDigest::of(&self.action) != *consumed_action {
-            return Err(fault(FaultCode::Conflict));
-        }
-        let group: Vec<_> = self.audiences.iter()
-            .map(|a| (a.name,&a.bundle,&a.policy,&a.expected)).collect();
-        PreparedBundle::publish_group(out,&group)
+    fn groups(&self) -> Vec<(&str,&PreparedBundle,&DisclosurePolicy,&ExpectedSet)> {
+        self.audiences.iter().map(|a| (a.name,&a.bundle,&a.policy,&a.expected)).collect()
+    }
+    /// Low-level local I/O primitive, not an authority interface. Native callers
+    /// use LocalAuthority::release to reserve, revalidate and confirm publication.
+    pub fn materialize_local(&self, out: &Path) -> Outcome<()> {
+        PreparedBundle::publish_group(out,&self.groups())
+    }
+    /// Confirm only the exact prepared files, including sidecars and directories.
+    pub fn confirm_local(&self, out: &Path) -> Outcome<bool> {
+        PreparedBundle::confirm_group(out,&self.groups())
     }
 }
 pub fn prepare_fixture(scope: &ProductScope, cut: &[u8]) -> Outcome<Plan> {
