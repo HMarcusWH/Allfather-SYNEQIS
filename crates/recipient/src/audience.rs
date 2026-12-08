@@ -8,7 +8,7 @@ use crate::{Api79AE0833C1C6, Intent, Prerequisites, RecipientV1};
 use std::collections::BTreeSet;
 use syneqis_wire::*;
 
-const SUBJECT: &[u8] = br#"{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
+pub(crate) const SUBJECT: &[u8] = br#"{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
 pub(crate) const LINEAGE: &str = "n10-t04-release";
 pub(crate) const VERSION: &str = "1";
 
@@ -27,6 +27,20 @@ pub(crate) fn n10(audience: &str) -> Outcome<Namespace> {
 }
 
 impl Namespace {
+    pub(crate) fn pins(self) -> Outcome<(&'static str,&'static str,&'static str,bool)> {
+        match self {
+            Self::N10("review-full") => Ok((
+                "e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6",
+                "b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028",
+                "956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1",true)),
+            Self::N10("review-limited") => Ok((
+                "c1e1c5aa31163b826e286e1fa74621eed73d89ec8136f97bb54935bca86e83ec",
+                "614c2f94bcd1bc420ece674f7a00f626ab33e4808a7f1be17123f40b750c870e",
+                "2665ba0032f02e7f4c4cbe3a97bd186f431c87018fe57690412f3fe68108ff50",false)),
+            _ => Err(fault(FaultCode::Scope)),
+        }
+    }
+
     pub(crate) fn require_review_profile(self) -> Outcome<()> {
         match self {
             Self::Legacy => Ok(()),
@@ -99,11 +113,7 @@ impl Namespace {
                 }
             },
             Self::N10(audience) => {
-                let manifest_pin = match audience {
-                    "review-full" => "e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6",
-                    "review-limited" => "c1e1c5aa31163b826e286e1fa74621eed73d89ec8136f97bb54935bca86e83ec",
-                    _ => return Err(fault(FaultCode::Scope)),
-                };
+                let (manifest_pin,_,_,_) = self.pins()?;
                 if producer != "n10-fixture" || as_text(field(scope, "audience")?)? != audience
                     || hexadecimal(&WireV1::digest_manifest(package.manifest())?.sha256) != manifest_pin
                 {
@@ -115,10 +125,10 @@ impl Namespace {
     }
 }
 
-const CLOCK: &str = "2030-01-02T09:31:00.000Z";
-const VERIFIER: &str = "syneqis-d0-verifier-2.4";
-const CHECKPOINT: &[u8] = br#"{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
-const OUTCOME_REF: &[u8] = br#"{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
+pub(crate) const CLOCK: &str = "2030-01-02T09:31:00.000Z";
+pub(crate) const VERIFIER: &str = "syneqis-d0-verifier-2.4";
+pub(crate) const CHECKPOINT: &[u8] = br#"{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
+pub(crate) const OUTCOME_REF: &[u8] = br#"{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
 
 /// Independently supplied receipt commitment and optional typed handoff.
 /// The owner must retain the pins separately from the received package.
@@ -165,15 +175,7 @@ impl N10Admission {
         package: &FrozenPackage, receipt: &Receipt, prerequisites: &Prerequisites)
         -> Outcome<()>
     {
-        let (expected_pin, policy_pin, full) = match namespace {
-            Namespace::N10("review-full") => (
-                "b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028",
-                "956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1", true),
-            Namespace::N10("review-limited") => (
-                "614c2f94bcd1bc420ece674f7a00f626ab33e4808a7f1be17123f40b750c870e",
-                "2665ba0032f02e7f4c4cbe3a97bd186f431c87018fe57690412f3fe68108ff50", false),
-            _ => return Err(fault(FaultCode::Scope)),
-        };
+        let (_,expected_pin,policy_pin,full) = namespace.pins()?;
         let subject = NativeRef::try_from_wire(SUBJECT,&limits())?;
         let id = namespace.intake_identity(&subject, package)?;
         let inputs = RecipientV1::bind_receipt(package, receipt, prerequisites)?;

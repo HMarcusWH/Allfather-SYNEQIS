@@ -72,9 +72,7 @@ fn expect_rows(session: &mut SqliteSession, sql: &str, rows: &[Vec<SqlValue>]) -
 #[derive(PartialEq, Eq)]
 enum SchemaState { Fresh, Compatible }
 
-fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_number: i64) -> Outcome<SchemaState> {
-    empty(session.execute("BEGIN", &[])?)?;
-    let result = (|| {
+fn classify_in_transaction(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_number: i64) -> Outcome<SchemaState> {
         let application = session.execute("PRAGMA application_id", &[])?;
         let version = session.execute("PRAGMA user_version", &[])?;
         let schema = session.execute(SCHEMA, &[])?;
@@ -91,9 +89,37 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_num
         expect_rows(session, "PRAGMA integrity_check", &[vec![text("ok")]])?;
         empty(session.execute("PRAGMA foreign_key_check", &[])?)?;
         Ok(SchemaState::Compatible)
-    })();
+}
+
+fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_number: i64) -> Outcome<SchemaState> {
+    empty(session.execute("BEGIN", &[])?)?;
+    let result = classify_in_transaction(session,expected,version_number);
     let rollback = session.execute("ROLLBACK", &[]).and_then(empty);
     result.and_then(|state| { rollback?; Ok(state) })
+}
+
+/// Capture only an immutable N10 intake row from an existing, schema-checked
+/// recipient inbox. No creation, migration, acknowledgement or review write.
+/// The calling host owns the selected database and its directory.
+pub(crate) fn read_n10_intent(path: &Path, namespace: Namespace, subject: &NativeRef)
+    -> Outcome<Option<Intent>>
+{
+    if !matches!(namespace,Namespace::N10(_)) { return Err(fault(FaultCode::Scope)); }
+    let mut reference = SqliteSession::in_memory()?;
+    reference.migrate(N10_INITIALIZER)?;
+    let expected = reference.execute(SCHEMA,&[])?;
+    let mut session = SqliteSession::open_read_only(path)?;
+    empty(session.execute("BEGIN",&[])?)?;
+    let result = (|| {
+        if classify_in_transaction(&mut session,&expected,2)? != SchemaState::Compatible {
+            return Err(storage());
+        }
+        let key = namespace.key(subject)?;
+        single(session.execute(FIND_INTENT,&[blob(&key)])?)?
+            .map(|row| stored_intent(&row,namespace)).transpose()
+    })();
+    let rollback = session.execute("ROLLBACK",&[]).and_then(empty);
+    result.and_then(|intent| { rollback?; Ok(intent) })
 }
 
 struct Store {

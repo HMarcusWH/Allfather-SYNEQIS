@@ -1,0 +1,181 @@
+//! Read-only P05 basis and pure typed initial review for the fixed N10 T04
+//! receiving profile. No function in this module grants authority or writes a
+//! review. The N03 recipient-owned command authenticates and persists it.
+use crate::audience::{self,CLOCK,VERIFIER,SUBJECT,CHECKPOINT,OUTCOME_REF};
+use crate::error::fault;
+use crate::mapping::status_name;
+use crate::receipt_binding::{array,as_text,digest_from,field,hexadecimal,limits,read,
+    receipt_state,ref_set,same_digest,same_optional,wire_bytes};
+use crate::{Api5CE92036E095,Intent,IntakeState,PredicateDraft,RecipientV1};
+use std::collections::{BTreeMap,BTreeSet};
+use std::path::Path;
+use syneqis_wire::*;
+
+pub const BINDING_ID: &str = "n10-t04-required-events/v1";
+/// Separate from the real N03 evaluation clock. This is the frozen synthetic
+/// review event time, after the fixed synthetic verifier observation.
+pub const FIXTURE_REVIEW_TIME: &str = "2030-01-02T09:33:00.000Z";
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Audience { Full, Limited }
+impl Audience {
+    pub fn parse(value: &str) -> Outcome<Self> {
+        match value {
+            "review-full" => Ok(Self::Full),
+            "review-limited" => Ok(Self::Limited),
+            _ => Err(fault(FaultCode::Scope)),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Full=>"review-full", Self::Limited=>"review-limited" }
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Disposition { SupportedScoped, Gap, ReviewRequired }
+impl Disposition {
+    pub fn parse(value: &str) -> Outcome<Self> {
+        match value {
+            "SUPPORTED_SCOPED" => Ok(Self::SupportedScoped),
+            "GAP" => Ok(Self::Gap),
+            "REVIEW_REQUIRED" => Ok(Self::ReviewRequired),
+            _ => Err(fault(FaultCode::Unsupported)),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SupportedScoped=>"SUPPORTED_SCOPED", Self::Gap=>"GAP",
+            Self::ReviewRequired=>"REVIEW_REQUIRED",
+        }
+    }
+}
+
+fn object<const N: usize>(entries: [(&str,Value);N]) -> Value {
+    Value::Object(entries.into_iter().map(|(key,value)|(key.to_owned(),value)).collect::<BTreeMap<_,_>>())
+}
+fn text(value: &str) -> Value { Value::Text(value.to_owned()) }
+fn digest(value: &Digest) -> Value {
+    object([("algorithm",text("sha256")),("profile",text("syneqis-wire-v1")),
+        ("hex",text(&hexadecimal(&value.sha256)))])
+}
+fn subject() -> Outcome<NativeRef> { NativeRef::try_from_wire(SUBJECT,&limits()) }
+
+/// Confirm that the trusted host selected a real existing schema-2 inbox,
+/// including its immutable-history triggers. An empty inbox is allowed;
+/// it cannot provide a review basis until an intent has been admitted.
+pub fn check_inbox(path: &Path) -> Outcome<()> {
+    let namespace = audience::n10(Audience::Full.as_str())?;
+    crate::store::read_n10_intent(path,namespace,&subject()?)?;
+    Ok(())
+}
+
+fn fixed_binding() -> Outcome<Binding> {
+    let mut requirements = Vec::new();
+    for (kind,bytes) in [("REQUEST",SUBJECT),("CHECKPOINT",CHECKPOINT),("OUTCOME",OUTCOME_REF)] {
+        let reference = WireV1::parse_strict(bytes,&limits())?;
+        requirements.push(object([("kind",text(kind)),("role",text("required-event")),
+            ("required_ref",reference),("mandatory",Value::Bool(true)),("condition_id",text("ALWAYS"))]));
+    }
+    let binding = object([("schema_version",text("1.0")),("binding_id",text(BINDING_ID)),
+        ("framework",text("SYNTHETIC_T04")),("framework_edition",text("1")),
+        ("control_id",text("N10-T04")),("predicate_id",text("required-events")),
+        ("predicate_version",text("1")),("required_evidence",Value::Array(requirements)),
+        ("applicability",text("APPLIES")),("review_owner",text("recipient-local"))]);
+    Binding::try_from_wire(&wire_bytes(&binding)?,&limits())
+}
+
+/// Immutable, typed preparation from the actual admitted row. It is not a
+/// bearer permission; the fields are private and the object has no write API.
+pub struct Basis {
+    audience: Audience,
+    intent: Intent,
+    key: Vec<u8>,
+    receipt: Receipt,
+    binding: Binding,
+    draft: PredicateDraft,
+}
+impl Basis {
+    pub fn load(path: &Path,audience: Audience,receipt: &Receipt) -> Outcome<Self> {
+        let namespace=audience::n10(audience.as_str())?;
+        let subject=subject()?;
+        let intent=crate::store::read_n10_intent(path,namespace,&subject)?
+            .ok_or_else(||fault(FaultCode::MissingPrerequisite))?;
+        let (manifest_pin,expected_pin,policy_pin,full)=namespace.pins()?;
+        let actual=WireV1::digest_checked_wire(receipt);
+        let value=read(receipt)?;
+        let trust=match field(&value,"trust_digest")? {
+            Value::Null=>None,
+            value=>Some(digest_from(value)?),
+        };
+        let observed_state=receipt_state(&value)?;
+        if !same_digest(&actual,&intent.receipt_digest)
+            || !same_digest(&digest_from(field(&value,"bundle_digest")?)?,&intent.inputs.bundle)
+            || !same_digest(&digest_from(field(&value,"expected_set_digest")?)?,&intent.inputs.expected)
+            || !same_digest(&digest_from(field(&value,"policy_digest")?)?,&intent.inputs.policy)
+            || !same_optional(trust.as_ref(),intent.inputs.trust.as_ref())
+            || hexadecimal(&intent.inputs.bundle.sha256)!=manifest_pin
+            || hexadecimal(&intent.inputs.expected.sha256)!=expected_pin
+            || hexadecimal(&intent.inputs.policy.sha256)!=policy_pin
+            || intent.inputs.verifier.as_str()!=VERIFIER || intent.inputs.at.as_str()!=CLOCK
+            || as_text(field(&value,"verifier_release")?)?!=VERIFIER
+            || as_text(field(&value,"observation_time")?)?!=CLOCK
+            || std::mem::discriminant(&observed_state)!=std::mem::discriminant(&intent.state)
+        { return Err(fault(FaultCode::Identity)); }
+        let coverage=field(&value,"coverage")?;
+        let expected=BTreeSet::from([SUBJECT.to_vec(),CHECKPOINT.to_vec(),OUTCOME_REF.to_vec()]);
+        let present=if full { expected.clone() } else { BTreeSet::from([SUBJECT.to_vec()]) };
+        let withheld=expected.difference(&present).cloned().collect::<BTreeSet<_>>();
+        if ref_set(field(coverage,"expected")?)?!=expected
+            || ref_set(field(coverage,"present")?)?!=present
+            || ref_set(field(coverage,"withheld")?)?!=withheld
+            || !ref_set(field(coverage,"missing")?)?.is_empty()
+            || !ref_set(field(coverage,"unexpected")?)?.is_empty()
+            || !ref_set(field(coverage,"unresolved")?)?.is_empty()
+        { return Err(fault(FaultCode::Identity)); }
+        let checks=array(field(&value,"checks")?)?;
+        let [_,_,coverage_check,links_check]=checks else { return Err(fault(FaultCode::Identity)); };
+        let required=if full {"VALID"} else {"INCOMPLETE"};
+        if as_text(field(coverage_check,"status")?)?!=required
+            || as_text(field(links_check,"status")?)?!=required
+        { return Err(fault(FaultCode::Identity)); }
+        let binding=fixed_binding()?;
+        let at=Timestamp::try_from_text(FIXTURE_REVIEW_TIME)?;
+        let draft=RecipientV1::evaluate_binding(&binding,&intent.key,receipt,&at)?;
+        let key=namespace.key(&intent.key)?;
+        Ok(Self { audience,intent,key,
+            receipt:Receipt::try_from_wire(receipt.canonical_wire_bytes(),&limits())?,
+            binding,draft })
+    }
+    pub fn audience(&self)->Audience { self.audience }
+    pub fn intent_id(&self)->&str { self.intent.id.as_str() }
+    pub fn key_bytes(&self)->&[u8] { &self.key }
+    pub fn envelope_digest(&self)->&Digest { &self.intent.envelope_digest }
+    pub fn receipt(&self)->&Receipt { &self.receipt }
+    pub fn binding(&self)->&Binding { &self.binding }
+    pub fn evidence_status(&self)->&'static str { status_name(&self.draft.status) }
+    pub fn intake_state(&self)->&'static str {
+        match self.intent.state { IntakeState::Received=>"RECEIVED", _=>"PENDING" }
+    }
+
+    /// Construct the fixed initial review. A human disposition does not
+    /// alter receipt truth, acknowledgement, native assessment or reliance.
+    /// The caller must derive reviewer from a current N03 authenticated actor.
+    pub fn initial_review(&self,reviewer:&str,disposition:Disposition,reason:&str)->Outcome<Review> {
+        Id::try_from_text(reviewer)?;
+        if reason.trim().is_empty() || reason.len()>1024 { return Err(fault(FaultCode::BadArguments)); }
+        if disposition==Disposition::SupportedScoped && !matches!(self.draft.status,Status::Valid) {
+            return Err(fault(FaultCode::MissingPrerequisite));
+        }
+        let id_preimage=object([("intent_id",text(self.intent_id())),("binding_id",text(BINDING_ID))]);
+        let id=format!("review-{}",hexadecimal(&WireV1::digest_wire_value(&id_preimage,&limits())?.sha256));
+        let body=object([("schema_version",text("1.0")),("review_id",text(&id)),
+            ("native_assessment_id",Value::Null),("reviewer_id",text(reviewer)),
+            ("review_time",text(FIXTURE_REVIEW_TIME)),("binding_id",text(BINDING_ID)),
+            ("receipt_digest",digest(&self.intent.receipt_digest)),
+            ("applicability",text("APPLIES")),("evidence_status",text(self.evidence_status())),
+            ("scenario_outcome",text("NOT_EVALUATED")),("formal_claim",text("OPEN")),
+            ("deployment_correspondence",text("UNESTABLISHED")),("current_reliance",text("UNKNOWN")),
+            ("disposition",text(disposition.as_str())),("reason",text(reason)),("predecessor",Value::Null)]);
+        Review::try_from_wire(&wire_bytes(&body)?,&limits())
+    }
+}
