@@ -268,7 +268,7 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
     let subject = NativeRef::try_from_wire(N10_SUBJECT, &limits())?;
     // Check the typed subject against the independently pinned expected set
     // before allowing the original P05 intake operation to write.
-    if WireV1::canonical_wire(get(case,"request_ref")?, &limits())? != N10_SUBJECT {
+    if WireV1::canonical_wire(get(case,"request_ref")?, &limits())?.as_slice() != N10_SUBJECT {
         return Err(fault(FaultCode::Identity));
     }
     let mut store = RecipientV1::open_n10_audience(db, audience)?;

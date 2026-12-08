@@ -54,7 +54,7 @@ impl Namespace {
                 NativeRef::try_from_wire(&wire_bytes(&copied(field(&key, "subject")?))?, &limits())?
             },
         };
-        if self.key(&subject)? != bytes {
+        if self.key(&subject)?.as_slice() != bytes {
             return Err(fault(FaultCode::Identity));
         }
         Ok(subject)
