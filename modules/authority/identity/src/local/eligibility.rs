@@ -3,6 +3,7 @@
 use super::registry::{AgentRole, ContractProfile};
 use super::{fault, n, storage, t, Evaluation, Governed, LocalAuthority, SessionSecret};
 use syneqis_kernel::{CapabilityContractId, ProductScope, Timestamp, ValidatedText, ValkyrieId};
+use syneqis_proposals::ProposalProfile;
 use syneqis_storage::{SqlValue, SqliteSession};
 use syneqis_wire::{FaultCode, Outcome};
 
@@ -55,48 +56,9 @@ impl LocalAuthority {
         scope: &ProductScope,
         request: &CapabilityRequest<'_>,
     ) -> Outcome<Governed<CapabilityFinding>> {
-        let labels = [
-            request.tool,
-            request.operation,
-            request.action_class,
-            request.output,
-            request.data_scope,
-        ];
-        if request.version <= 0
-            || labels.iter().any(|label| {
-                label.is_empty()
-                    || label.len() > 191
-                    || !label.bytes().all(|ch| ch.is_ascii_graphic())
-            })
-        {
-            return Err(fault(FaultCode::BadArguments));
-        }
+        validate_request(request)?;
         self.with_evaluation(secret, scope, "valkyrie.read", |db, authority| {
-            let compatibility = if authority.may_request() {
-                Some(evaluate(db, &authority, request)?)
-            } else {
-                None
-            };
-            let reason = compatibility
-                .map(Compatibility::reason)
-                .unwrap_or(&authority.reason);
-            db.execute(
-                "INSERT INTO capability_checks(authority_position,agent_id,expected_contract,\
-                 expected_version,tool,operation,action_class,output,data_scope,reason) \
-                 VALUES(?,?,?,?,?,?,?,?,?,?)",
-                &[
-                    n(authority.position),
-                    t(request.agent.as_str()),
-                    t(request.contract.as_str()),
-                    n(request.version),
-                    t(request.tool),
-                    t(request.operation),
-                    t(request.action_class),
-                    t(request.output),
-                    t(request.data_scope),
-                    t(reason),
-                ],
-            )?;
+            let compatibility = record_check(db, &authority, request)?;
             match compatibility {
                 Some(compatibility) => Ok(Governed::Completed(CapabilityFinding {
                     authority_position: authority.position,
@@ -106,6 +68,59 @@ impl LocalAuthority {
             }
         })
     }
+}
+
+pub(super) fn validate_request(request: &CapabilityRequest<'_>) -> Outcome<()> {
+    let labels = [
+        request.tool,
+        request.operation,
+        request.action_class,
+        request.output,
+        request.data_scope,
+    ];
+    if request.version <= 0
+        || labels.iter().any(|label| {
+            label.is_empty() || label.len() > 191 || !label.bytes().all(|ch| ch.is_ascii_graphic())
+        })
+    {
+        return Err(fault(FaultCode::BadArguments));
+    }
+    Ok(())
+}
+
+// Admission uses the same checker and audit row under its proposal.submit
+// evaluation. It never accepts a prior inspection as a current capability.
+pub(super) fn record_check(
+    db: &mut SqliteSession,
+    authority: &Evaluation,
+    request: &CapabilityRequest<'_>,
+) -> Outcome<Option<Compatibility>> {
+    let compatibility = if authority.may_request() {
+        Some(evaluate(db, authority, request)?)
+    } else {
+        None
+    };
+    let reason = compatibility
+        .map(Compatibility::reason)
+        .unwrap_or(&authority.reason);
+    db.execute(
+        "INSERT INTO capability_checks(authority_position,agent_id,expected_contract,\
+                 expected_version,tool,operation,action_class,output,data_scope,reason) \
+                 VALUES(?,?,?,?,?,?,?,?,?,?)",
+        &[
+            n(authority.position),
+            t(request.agent.as_str()),
+            t(request.contract.as_str()),
+            n(request.version),
+            t(request.tool),
+            t(request.operation),
+            t(request.action_class),
+            t(request.output),
+            t(request.data_scope),
+            t(reason),
+        ],
+    )?;
+    Ok(compatibility)
 }
 
 fn evaluate(
@@ -166,36 +181,28 @@ fn evaluate(
         return Ok(Compatibility::Refused("CONTRACT_OUTSIDE_VALIDITY"));
     }
 
-    let (tool, operation, action, output) = if profile == ContractProfile::ResearchNote.label()
+    let permitted = if profile == ContractProfile::ResearchNote.label()
         && role == AgentRole::Researcher.label()
     {
-        (
-            "evidence_catalogue",
-            "read",
-            "OBSERVE",
-            "INTERNAL_RESEARCH_NOTE",
-        )
+        ProposalProfile::ResearchNote
     } else if profile == ContractProfile::ReplayAssessment.label()
         && role == AgentRole::Reviewer.label()
     {
-        (
-            "replay_catalogue",
-            "inspect",
-            "ANALYZE",
-            "REPLAY_TEST_ASSESSMENT",
-        )
+        ProposalProfile::ReplayAssessment
     } else {
         return Err(storage());
     };
-    Ok(if request.tool != tool || request.operation != operation {
-        Compatibility::Refused("CONTRACT_TOOL_RIGHT_VIOLATION")
-    } else if request.action_class != action {
-        Compatibility::Refused("ACTION_CLASS_EXCEEDS_CONTRACT_MAXIMUM")
-    } else if request.output != output {
-        Compatibility::Refused("CONTRACT_OUTPUT_CLASS_VIOLATION")
-    } else if request.data_scope != "SYNTHETIC_TEST_FIXTURES" {
-        Compatibility::Refused("CONTRACT_DATA_SCOPE_VIOLATION")
-    } else {
-        Compatibility::MatchesProfile
-    })
+    Ok(
+        if request.tool != permitted.tool() || request.operation != permitted.operation() {
+            Compatibility::Refused("CONTRACT_TOOL_RIGHT_VIOLATION")
+        } else if request.action_class != permitted.action_class() {
+            Compatibility::Refused("ACTION_CLASS_EXCEEDS_CONTRACT_MAXIMUM")
+        } else if request.output != permitted.output() {
+            Compatibility::Refused("CONTRACT_OUTPUT_CLASS_VIOLATION")
+        } else if request.data_scope != permitted.data_scope() {
+            Compatibility::Refused("CONTRACT_DATA_SCOPE_VIOLATION")
+        } else {
+            Compatibility::MatchesProfile
+        },
+    )
 }

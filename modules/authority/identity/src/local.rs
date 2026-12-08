@@ -1,5 +1,7 @@
 //! Owner-custodied local current permission service; no executable grants.
+pub mod admission;
 pub mod eligibility;
+pub mod inspection;
 pub mod registry;
 pub use eligibility::{CapabilityFinding, CapabilityRequest, Compatibility};
 
@@ -31,7 +33,7 @@ const CLOCK_INDEXES: [(&str, &str); 4] = [
 const CLOCK_FENCE_SQL: &str = "SELECT max(at) FROM (SELECT max(installed_at) AS at FROM authority_policies UNION ALL SELECT max(issued_at) FROM authority_sessions UNION ALL SELECT max(revoked_at) FROM authority_revocations UNION ALL SELECT max(evaluated_at) FROM authority_evaluations)";
 const SUPPORTED: &[&str] = &[
     "valkyrie.read", "valkyrie.register", "valkyrie.administer_contract",
-    "evidence.read", "evidence.submit", "mission.read", "mission.create",
+    "evidence.read", "evidence.submit", "evidence.annotate", "mission.read", "mission.create", "mission.activate",
     "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review",
     "arbiter.read", "approval.read", "approval.decide_exact_artifact",
     "decision.read", "decision.verify_integrity", "replay.read",
@@ -126,26 +128,33 @@ fn create_schema(db: &mut SqliteSession, schema: Schema) -> Outcome<()> {
     Ok(())
 }
 
+fn v2_schema() -> Schema {
+    let mut schema = identity_schema();
+    schema.extend(capability_schema());
+    schema
+}
+
 fn admit(db: &mut SqliteSession) -> Outcome<()> {
     match (number(db, "PRAGMA application_id")?, number(db, "PRAGMA user_version")?) {
         (0, 0) => {
             verify_schema(db, vec![])?;
-            create_schema(db, identity_schema())?;
-            create_schema(db, capability_schema())?;
+            create_schema(db, v2_schema())?;
             db.execute("PRAGMA application_id=0x53594e41", &[])?;
         }
         (APP_ID, 1) => {
             verify_schema(db, identity_schema())?;
             create_schema(db, capability_schema())?;
         }
-        (APP_ID, 2) => {
-            let mut schema = identity_schema();
-            schema.extend(capability_schema());
+        (APP_ID, 2) => verify_schema(db, v2_schema())?,
+        (APP_ID, 3) => {
+            let mut schema = v2_schema();
+            schema.extend(admission::schema());
             return verify_schema(db, schema);
         }
         _ => return Err(fault(FaultCode::Unsupported)),
     }
-    db.execute("PRAGMA user_version=2", &[])?;
+    create_schema(db, admission::schema())?;
+    db.execute("PRAGMA user_version=3", &[])?;
     Ok(())
 }
 
@@ -524,6 +533,27 @@ mod tests {
         value.unwrap_or_else(|_| panic!("authority clock test failed"))
     }
 
+    fn assert_schema_pin(db: &mut SqliteSession, expected: &str) {
+        let rows = ok(db.execute(
+            "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name", &[],
+        ));
+        let mut description = String::new();
+        for row in rows {
+            let [SqlValue::Text(name), SqlValue::Text(sql)] = row.as_slice() else { panic!("unexpected schema") };
+            description.push_str(&format!("{name}\n{sql}\n"));
+        }
+        assert_eq!(RawDigest::of(description.as_bytes()), ok(RawDigest::from_hex(expected)));
+    }
+
+    fn policy_for(permission: &str) -> String {
+        include_str!("../tests/fixtures/evidence_read.json")
+            .replace("syneqis-m02-evidence-read/v1","syneqis-m02-local-policy/v1")
+            .replace("  \"observed_at\": \"2030-01-01T12:00:00.000Z\",\n", "")
+            .replace("2030-01-01T12:00:00.000Z", "2000-01-01T00:00:00.000Z")
+            .replace("2030-01-01T13:00:00.000Z", "9999-12-31T23:59:59.999Z")
+            .replace("evidence.read", permission)
+    }
+
     fn previous_database() -> SqliteSession {
         let mut db = ok(SqliteSession::in_memory());
         ok(create_schema(&mut db, identity_schema()));
@@ -531,25 +561,14 @@ mod tests {
         ok(db.execute("PRAGMA user_version=1", &[]));
 
         // Pin all 16 original objects as observed at merge 52c57d212410.
-        let rows = ok(db.execute("SELECT name,sql FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name", &[]));
-        let mut description = String::new();
-        for row in rows {
-            let [SqlValue::Text(name), SqlValue::Text(sql)] = row.as_slice() else { panic!("unexpected schema") };
-            description.push_str(&format!("{name}\n{sql}\n"));
-        }
-        let pin = ok(RawDigest::from_hex("270471c41e0333983f842220f50bb23223d88c3c18ffabaa6b82fa5faf1c56dd"));
-        assert_eq!(RawDigest::of(description.as_bytes()), pin);
+        assert_schema_pin(&mut db, "270471c41e0333983f842220f50bb23223d88c3c18ffabaa6b82fa5faf1c56dd");
         db
     }
 
     #[test]
     fn exact_v1_upgrade_preserves_policy_session_and_history() {
         let mut authority = LocalAuthority { db: previous_database(), poisoned: false };
-        let json = include_str!("../tests/fixtures/evidence_read.json")
-            .replace("syneqis-m02-evidence-read/v1","syneqis-m02-local-policy/v1")
-            .replace("  \"observed_at\": \"2030-01-01T12:00:00.000Z\",\n", "")
-            .replace("2030-01-01T12:00:00.000Z", "2000-01-01T00:00:00.000Z")
-            .replace("2030-01-01T13:00:00.000Z", "9999-12-31T23:59:59.999Z");
+        let json = policy_for("evidence.read");
         let pin = RawDigest::of(json.as_bytes());
         let (scope, _) = ok(policy_value(json.as_bytes()));
         ok(authority.install_policy(None, json.as_bytes(), &pin));
@@ -557,7 +576,7 @@ mod tests {
         let before = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         ok(authority.tx(admit));
         ok(authority.tx(admit));
-        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),2);
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),3);
         let after = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         assert!(before.may_request() && after.may_request());
         assert_eq!((after.position, after.generation, after.policy_digest),(before.position+1,before.generation,pin));
@@ -573,6 +592,155 @@ mod tests {
         assert!(authority.tx(admit).is_err());
         assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),1);
         assert_eq!(ok(number(&mut authority.db, "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'capability_%'")),0);
+    }
+
+    fn previous_capability_store() -> LocalAuthority {
+        let mut db = previous_database();
+        ok(create_schema(&mut db, capability_schema()));
+        ok(db.execute("PRAGMA user_version=2", &[]));
+        // All 37 objects from the installed M03 candidate at 981a3ff3a3d1.
+        assert_schema_pin(
+            &mut db,
+            "af7e24e2e116694be2630781e83b1a6109da91f9977f32de79189d0acc6cdb3d",
+        );
+        LocalAuthority {
+            db,
+            poisoned: false,
+        }
+    }
+
+    #[test]
+    fn exact_v2_upgrade_preserves_registry_sessions_and_revocations() {
+        use registry::AgentRole;
+        use syneqis_kernel::ValkyrieId;
+
+        let mut authority = previous_capability_store();
+        let policy = policy_for("valkyrie.register");
+        let pin = RawDigest::of(policy.as_bytes());
+        let (scope, _) = ok(policy_value(policy.as_bytes()));
+        ok(authority.install_policy(None, policy.as_bytes(), &pin));
+        let actor = ok(OperatorId::parse("auditor"));
+        let session = ok(authority.issue_session(&actor, 3600));
+        let revoked = ok(authority.issue_session(&actor, 3600));
+        ok(authority.revoke_session(&revoked.session_id));
+
+        let agent = ok(ValkyrieId::parse("researcher"));
+        assert!(matches!(
+            ok(authority.register_agent(&session.secret, &scope, &agent, AgentRole::Researcher)),
+            Governed::Completed(())
+        ));
+        let existing = ok(authority.db.execute(
+            "SELECT * FROM capability_commands ORDER BY authority_position",
+            &[],
+        ));
+        assert_eq!(existing.len(), 1);
+
+        ok(authority.tx(admit));
+        ok(authority.tx(admit));
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 3);
+        assert_eq!(
+            existing,
+            ok(authority.db.execute(
+                "SELECT * FROM capability_commands ORDER BY authority_position",
+                &[]
+            ))
+        );
+        let refused = ok(authority.evaluate(&revoked.secret, &scope, "valkyrie.register"));
+        assert_eq!(refused.reason, "SESSION_REVOKED");
+        assert_eq!(refused.policy_digest, pin);
+        let other = ok(ValkyrieId::parse("second-agent"));
+        assert!(matches!(
+            ok(authority.register_agent(&session.secret, &scope, &other, AgentRole::Researcher)),
+            Governed::Completed(())
+        ));
+        assert_eq!(
+            ok(number(
+                &mut authority.db,
+                "SELECT count(*) FROM capability_agents"
+            )),
+            2
+        );
+    }
+
+    #[test]
+    fn altered_v2_is_refused_without_initializing_decision_tables() {
+        let mut authority = previous_capability_store();
+        ok(authority
+            .db
+            .execute("DROP INDEX capability_last_activation", &[]));
+        assert!(authority.tx(admit).is_err());
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 2);
+        assert_eq!(
+            ok(number(
+                &mut authority.db,
+                "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'decision_%'"
+            )),
+            0
+        );
+    }
+
+    #[test]
+    fn late_admission_audit_fault_rolls_back_authority_and_mission_together() {
+        use admission::MissionSpec;
+        use syneqis_kernel::{CapabilityContractId, MissionId, ValkyrieId};
+        let mut authority = LocalAuthority {
+            db: ok(SqliteSession::in_memory()),
+            poisoned: false,
+        };
+        ok(authority.tx(admit));
+        let policy = policy_for("mission.create");
+        let pin = RawDigest::of(policy.as_bytes());
+        let (scope, _) = ok(policy_value(policy.as_bytes()));
+        ok(authority.install_policy(None, policy.as_bytes(), &pin));
+        let session = ok(authority.issue_session(&ok(OperatorId::parse("auditor")), 3600));
+        let spec = MissionSpec {
+            id: &ok(MissionId::parse("mission-test")),
+            objective: "Summarize synthetic fixtures",
+            agent: &ok(ValkyrieId::parse("agent-test")),
+            contract: &ok(CapabilityContractId::parse("contract-test")),
+            version: 1,
+        };
+        ok(authority.db.execute(
+            "CREATE TEMP TRIGGER reject_attempt BEFORE INSERT ON decision_attempts BEGIN SELECT RAISE(ABORT, 'injected late failure'); END",
+            &[],
+        ));
+        assert!(authority
+            .create_mission(&session.secret, &scope, &spec)
+            .is_err());
+        for table in [
+            "authority_evaluations",
+            "decision_missions",
+            "decision_attempts",
+        ] {
+            assert_eq!(
+                ok(number(
+                    &mut authority.db,
+                    &format!("SELECT count(*) FROM {table}")
+                )),
+                0
+            );
+        }
+        ok(authority
+            .db
+            .execute("DROP TRIGGER temp.reject_attempt", &[]));
+        let retry = ok(authority.create_mission(&session.secret, &scope, &spec));
+        assert_eq!(
+            (retry.reason.as_str(), retry.authority_position),
+            ("MISSION_CREATED", 1)
+        );
+        for table in [
+            "authority_evaluations",
+            "decision_missions",
+            "decision_attempts",
+        ] {
+            assert_eq!(
+                ok(number(
+                    &mut authority.db,
+                    &format!("SELECT count(*) FROM {table}")
+                )),
+                1
+            );
+        }
     }
 
     #[test]

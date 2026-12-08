@@ -28,6 +28,7 @@ name = "syneqis-identity"
 version = "0.1.0"
 dependencies = [
  "syneqis-kernel",
+ "syneqis-proposals",
  "syneqis-storage",
  "syneqis-wire",
 ]
@@ -36,6 +37,15 @@ dependencies = [
 name = "syneqis-kernel"
 version = "0.1.0"
 dependencies = [
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-proposals"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
  "syneqis-wire",
 ]
 

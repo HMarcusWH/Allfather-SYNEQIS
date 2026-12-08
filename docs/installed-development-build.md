@@ -84,3 +84,13 @@ bin/syneqis-re2-check rational-add share/syneqis/encabulator/rational.json
 ```
 
 The certificate establishes the minimum of −9/2 at (1, 2). The second command adds the example rational operands and returns the reduced pair `["7","30"]`. The distributed example and its source notices are under `share/syneqis/encabulator/`. The build identity and installed file digests are in `install-manifest.json`. The release owner supplies the v1 schemas separately for installations assembled from a public checkout.
+
+## Submit and inspect an evidence-bound proposal
+
+Run the mission example in a fresh directory. It provisions a local synthetic operator and a versioned researcher contract, activates a mission, attaches evidence and submits a proposal.
+
+```sh
+bin/syneqis-cli mission-demo --out "$work/mission"
+```
+
+Compare the submission and retry digests in the JSON report. Both refer to one stored proposal. The report identifies the missing evidence on the first attempt and records separate refusals after withholding, outside the workspace and after revocation. Its readback includes the original proposal, the evidence before withholding and the refused evidence read after withholding. The SQLite database in the output directory retains the attempts and their authority evaluations.

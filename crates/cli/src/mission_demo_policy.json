@@ -1,0 +1,25 @@
+{
+  "schema": "syneqis-m02-local-policy/v1",
+  "scope": {"source_system":"demo","tenant":"synthetic","workspace":"mission-lab"},
+  "tenants": [{"tenant_id":"synthetic","status":"ACTIVE"}],
+  "workspaces": [{"workspace_id":"mission-lab","tenant_id":"synthetic","status":"ACTIVE"}],
+  "operators": [{"operator_id":"mission-operator","tenant_id":"synthetic","status":"ACTIVE"}],
+  "workspace_memberships": [{
+    "membership_id":"demo-membership","tenant_id":"synthetic","workspace_id":"mission-lab",
+    "principal_type":"OPERATOR","principal_id":"mission-operator","role_id":"mission-author",
+    "status":"ACTIVE","valid_from":"2000-01-01T00:00:00.000Z","valid_until":null
+  }],
+  "roles": [{"role_id":"mission-author","status":"ACTIVE"}],
+  "role_permissions": [
+    {"role_id":"mission-author","permission_key":"valkyrie.register"},
+    {"role_id":"mission-author","permission_key":"valkyrie.administer_contract"},
+    {"role_id":"mission-author","permission_key":"valkyrie.read"},
+    {"role_id":"mission-author","permission_key":"mission.create"},
+    {"role_id":"mission-author","permission_key":"mission.activate"},
+    {"role_id":"mission-author","permission_key":"evidence.submit"},
+    {"role_id":"mission-author","permission_key":"evidence.annotate"},
+    {"role_id":"mission-author","permission_key":"evidence.read"},
+    {"role_id":"mission-author","permission_key":"proposal.read"},
+    {"role_id":"mission-author","permission_key":"proposal.submit"}
+  ]
+}
