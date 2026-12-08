@@ -79,6 +79,8 @@ jobs:
           python3 -B tests/test_capability_demo.py
           python3 -B tests/test_mission_demo.py
           python3 -B tests/test_adjudication_demo.py
+          python3 -B tests/test_approval_demo.py
+          python3 -B -m unittest discover -s modules/assurance/replay -p 'test_*.py'
       - name: Reproduce the public baseline when its receipt or replay tools change
         env:
           EVENT_NAME: ${{ github.event_name }}

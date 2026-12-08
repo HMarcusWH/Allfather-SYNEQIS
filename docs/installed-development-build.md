@@ -124,3 +124,46 @@ done
 ```
 
 The first critic blocks progression. The second recommends human approval. Each result contains the original proposal, council and verdict identities. The critic decisions in this example are scripted. The mathematics establishes the reported numerical claims for its supplied inputs.
+
+## Observe an approved local write
+
+Run the installed approval demo with the FFBBP receipt from the preceding example. It uses synthetic operators and a local SQLite database. The numerical result supplies evidence. A separate human decision grants permission for an exact action.
+
+```sh
+evidence="$work/ffbbp-receipt.json"
+pin=$(sha256sum "$evidence" | cut -d' ' -f1)
+bin/syneqis-cli approval-demo --out "$work/decision" --evidence "$evidence" --evidence-sha256 "$pin" > "$work/report.json"
+```
+
+The following example opens the completed database, makes a consistent SQLite backup and hands it to the separately executable observer. It uses the demo's checkpoints for reproducibility. An independent reviewer retains the expected request and ledger pins under their own control.
+
+```sh
+python3 - "$work" <<'PYTHON'
+import hashlib, json, sqlite3, subprocess, sys
+from contextlib import closing
+from pathlib import Path
+
+work = Path(sys.argv[1]).resolve()
+report = json.loads((work / "report.json").read_bytes())
+database = work / "decision" / report["database"]
+snapshot = work / "observer.sqlite3"
+with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source:
+    with closing(sqlite3.connect(snapshot)) as target:
+        source.backup(target)
+snapshot_pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+for scenario, record in report["scenarios"].items():
+    request = record["cases"]["request"]["request_digest"]
+    reply = subprocess.check_output([
+        "bin/syneqis-effect-check", "--snapshot", str(snapshot), "--snapshot-sha256", snapshot_pin,
+        "--source-system", "demo", "--tenant", "synthetic", "--workspace", "council-lab",
+        "--request-sha256", request, "--sequence", str(report["history"]["sequence"]),
+        "--tip-sha256", report["history"]["tip"],
+    ])
+    result = json.loads(reply)
+    print(scenario, result["effect_count"], result["state"])
+PYTHON
+```
+
+The approved request has one physical effect across the first write and its retry. The denied, revoked, withheld-evidence and wrong-workspace requests each have zero effects at the retained checkpoint. The checker reads this local snapshot without operator credentials.
+
+The ledger commits the request, human decision, revocation and successful write. For the withheld and wrong-workspace cases, the last committed decision is `APPROVED` and the observed effect count is zero. Their individual refusal reasons are in the local attempt audit. An independently retained whole-snapshot digest also binds those audit bytes.

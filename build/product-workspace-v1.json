@@ -23,6 +23,25 @@
         "syneqis-wire"
       ]
     },
+    "syneqis-decision-records": {
+      "path": "modules/decision/records",
+      "requires": [
+        "syneqis-adjudication",
+        "syneqis-execution",
+        "syneqis-kernel",
+        "syneqis-proposals",
+        "syneqis-storage",
+        "syneqis-wire"
+      ]
+    },
+    "syneqis-execution": {
+      "path": "modules/execution",
+      "requires": [
+        "syneqis-kernel",
+        "syneqis-storage",
+        "syneqis-wire"
+      ]
+    },
     "syneqis-export": {
       "path": "crates/export",
       "requires": [
@@ -34,6 +53,7 @@
       "path": "modules/authority/identity",
       "requires": [
         "syneqis-adjudication",
+        "syneqis-decision-records",
         "syneqis-kernel",
         "syneqis-proposals",
         "syneqis-storage",
@@ -95,6 +115,8 @@
   "release_artifacts": [
     "libsyneqis_adjudication.rlib",
     "libsyneqis_cli.rlib",
+    "libsyneqis_decision_records.rlib",
+    "libsyneqis_execution.rlib",
     "libsyneqis_export.rlib",
     "libsyneqis_identity.rlib",
     "libsyneqis_kernel.rlib",
@@ -110,10 +132,12 @@
     "syneqis-verifier"
   ],
   "source_assets": {
+    "bin/syneqis-effect-check": "modules/assurance/replay/check_effect.py",
     "bin/syneqis-ffbbp-check": "math/ffbbp/finite_observation.py",
     "bin/syneqis-permansson": "math/permansson/residence.py",
     "bin/syneqis-re2-check": "math/encabulator/verify_affine.py",
     "share/syneqis/START-HERE.md": "docs/installed-development-build.md",
+    "share/syneqis/assurance/README.md": "modules/assurance/replay/README.md",
     "share/syneqis/encabulator/LICENSE": "math/encabulator/LICENSE",
     "share/syneqis/encabulator/NOTICE": "math/encabulator/NOTICE",
     "share/syneqis/encabulator/README.md": "math/encabulator/README.md",

@@ -25,25 +25,32 @@ const POLICY_PIN: &str = "7a677bbf62ed2efe36ce450dabd4f569eaae68e961534d7e8d493b
 const SAMPLE: &[u8] = b"Fixture: two samples, one missing calibration.\n";
 const SAMPLE_PIN: &str = "452fe435d9786f80b4893c74667c274001898f9fc6636210dadc4b962731c25d";
 
-struct Operators {
-    producer: IssuedSession,
+pub(super) struct Operators {
+    pub(super) producer: IssuedSession,
     critic: IssuedSession,
     chair: IssuedSession,
     arbiter: IssuedSession,
 }
 
-struct Mission {
-    scope: ProductScope,
-    id: MissionId,
+pub(super) struct Mission {
+    pub(super) scope: ProductScope,
+    pub(super) id: MissionId,
     author_agent: ValkyrieId,
     author_contract: CapabilityContractId,
     critic_agent: ValkyrieId,
     critic_contract: CapabilityContractId,
-    reference: NativeRef,
-    evidence_pin: RawDigest,
+    pub(super) reference: NativeRef,
+    pub(super) evidence_pin: RawDigest,
 }
 
-pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
+pub(super) struct DemoInput<'a> {
+    pub(super) directory: &'a Path,
+    pub(super) payload: Vec<u8>,
+    pub(super) pin: RawDigest,
+    pub(super) supplied: bool,
+}
+
+pub(super) fn input(args: &[String]) -> Outcome<DemoInput<'_>> {
     // Both evidence flags form a pair. Validate and pin the same bytes we attach before
     // claiming an output directory or issuing a local session.
     let flags = match args.len() {
@@ -64,14 +71,42 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     if RawDigest::of(&payload) != pin {
         return Err(fault(FaultCode::Conflict));
     }
-    let (mut db, path) = open_new_at(Path::new(flags["--out"]), POLICY, POLICY_PIN)?;
-    let mut issue = |id: &str| db.issue_session(&OperatorId::parse(id)?, 300);
-    let users = Operators {
-        producer: issue("producer")?,
-        critic: issue("critic")?,
-        chair: issue("chair")?,
-        arbiter: issue("arbiter")?,
-    };
+    Ok(DemoInput {
+        directory: Path::new(flags["--out"]),
+        payload,
+        pin,
+        supplied,
+    })
+}
+
+impl Operators {
+    pub(super) fn issue(db: &mut LocalAuthority) -> Outcome<Self> {
+        let mut issue = |id: &str| db.issue_session(&OperatorId::parse(id)?, 300);
+        Ok(Self {
+            producer: issue("producer")?,
+            critic: issue("critic")?,
+            chair: issue("chair")?,
+            arbiter: issue("arbiter")?,
+        })
+    }
+
+    pub(super) fn revoke(&self, db: &mut LocalAuthority) -> Outcome<()> {
+        for user in [&self.producer, &self.critic, &self.chair, &self.arbiter] {
+            db.revoke_session(&user.session_id)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
+    let DemoInput {
+        directory,
+        payload,
+        pin,
+        supplied,
+    } = input(args)?;
+    let (mut db, path) = open_new_at(directory, POLICY, POLICY_PIN)?;
+    let users = Operators::issue(&mut db)?;
     let outcomes = (|| {
         let mission = prepare(&mut db, &users, &payload, pin, supplied)?;
         let (blocked, eligible) = if supplied {
@@ -132,13 +167,11 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
         }
         success(Value::Object(report))
     });
-    for user in [&users.producer, &users.critic, &users.chair, &users.arbiter] {
-        db.revoke_session(&user.session_id)?;
-    }
+    users.revoke(&mut db)?;
     output
 }
 
-fn prepare(
+pub(super) fn prepare(
     db: &mut LocalAuthority,
     users: &Operators,
     payload: &[u8],
@@ -212,15 +245,15 @@ fn prepare(
     Ok(fixture)
 }
 
-struct Reviewed {
-    id: ProposalId,
-    proposal_pin: RawDigest,
+pub(super) struct Reviewed {
+    pub(super) id: ProposalId,
+    pub(super) proposal_pin: RawDigest,
     council_pin: RawDigest,
-    verdict_pin: RawDigest,
+    pub(super) verdict_pin: RawDigest,
     cases: Value,
 }
 
-fn review(
+pub(super) fn review(
     db: &mut LocalAuthority,
     users: &Operators,
     mission: &Mission,
@@ -398,10 +431,10 @@ fn finding(value: Finding) -> Value {
     ])
 }
 
-fn text(value: &str) -> Value {
+pub(super) fn text(value: &str) -> Value {
     Value::Text(value.into())
 }
-fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+pub(super) fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(
         fields
             .into_iter()

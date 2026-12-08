@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay installed mathematical receipts and follow the exact bytes through N04 and N05."""
+"""Follow each installed math receipt from proposal through a separately observed local effect."""
 import argparse
 from contextlib import closing
 import hashlib
@@ -17,6 +17,51 @@ def require(test, message):
 
 def run(*args):
     return subprocess.run(args, stdout=subprocess.PIPE, check=True).stdout
+
+
+def observe_execution(cli, receipt, directory, pin):
+    report = json.loads(run(cli, "approval-demo", "--out", directory,
+                            "--evidence", receipt, "--evidence-sha256", pin))
+    require(report["evidence_digest"] == pin, "approval used different evidence")
+    outcome = {"written": 1, "denied": 0, "revoked": 0, "withheld": 0, "wrong_workspace": 0}
+    require(report["scenarios"].keys() == outcome.keys(), "unexpected approval scenarios")
+    history = report["history"]
+    require(history["reason"] == "VERIFIED" and history["sequence"] == 12, "invalid decision checkpoint")
+    # SQLite's backup includes committed WAL pages and gives the observer a closed standalone file.
+    snapshot = directory / "observer.sqlite3"
+    original = receipt.read_bytes()
+    with closing(sqlite3.connect((directory / report["database"]).as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(snapshot)) as copy:
+            db.backup(copy)
+        citations = db.execute("""
+            SELECT c.proposal_id, c.payload_digest, e.payload
+              FROM decision_citations c JOIN decision_evidence e USING(reference)
+              JOIN record_requests r USING(proposal_id)
+        """).fetchall()
+        require(len(citations) == len(outcome) and {p for p, _, _ in citations} == outcome.keys()
+                and all(d.hex() == pin and payload == original for _, d, payload in citations),
+                "approval evidence does not match the math receipt")
+    snapshot_pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    for name, count in outcome.items():
+        scenario = report["scenarios"][name]
+        request = scenario["cases"]["request"]["request_digest"]
+        observed = json.loads(run(cli.with_name("syneqis-effect-check"), "--snapshot", snapshot,
+                                  "--snapshot-sha256", snapshot_pin,
+                                  "--source-system", "demo", "--tenant", "synthetic", "--workspace", "council-lab",
+                                  "--request-sha256", request, "--sequence", str(history["sequence"]),
+                                  "--tip-sha256", history["tip"]))
+        expected = {"schema": "syneqis-effect-observation/v1", "request_sha256": request,
+                    "proposal_sha256": scenario["proposal_digest"], "verdict_sha256": scenario["verdict_digest"],
+                    "action_sha256": scenario["action_digest"], "sequence": history["sequence"],
+                    "tip_sha256": history["tip"], "effect_count": count,
+                    "snapshot_sha256": snapshot_pin, "evidence_sha256": [pin],
+                    "effect_sha256": scenario["action_digest"] if count else None}
+        for field, value in expected.items():
+            require(observed[field] == value, f"{name}: independent observation disagrees on {field}")
+    written = report["scenarios"]["written"]["cases"]
+    require(written["retry"]["reason"] == "ALREADY_RECORDED"
+            and written["retry"]["entry_digest"] == written["consume"]["entry_digest"],
+            "retry did not return the original execution")
 
 
 def review_receipt(cli, receipt, directory):
@@ -43,6 +88,7 @@ def review_receipt(cli, receipt, directory):
                     "receipt changed between the checker and the decision")
             require(council_pin == hashlib.sha256(envelope).digest(), "verdict cites a different council result")
         require(db.execute("PRAGMA foreign_key_check").fetchall() == [], "invalid audit references")
+    observe_execution(cli, receipt, directory.with_name(directory.name + "-execution"), pin)
 
 
 def check(install, tmp):
@@ -103,4 +149,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         check(args.install.resolve(), Path(temp))
-    print("Five installed mathematical operations verified through five independent council databases.")
+    print("Five installed math receipts checked through council and human approval. "
+          "A separate verifier observed 5 single effects and 20 zero-effect requests.")
