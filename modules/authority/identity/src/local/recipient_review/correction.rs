@@ -2,7 +2,7 @@
 //! The existing recipient owner, policy and SQLite writer transaction
 //! govern the correction; no independent mutable review ledger exists.
 use super::*;
-use super::super::{field,text as field_text,Schema};
+use super::super::{text as field_text,Schema};
 use syneqis_recipient::governed_review::MAX_CORRECTIONS;
 
 pub const FULL_CORRECTION_PERMISSION:&str="recipient.correct.full";
