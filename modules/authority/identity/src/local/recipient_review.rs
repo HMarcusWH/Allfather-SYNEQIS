@@ -22,7 +22,7 @@ const TABLES:&[(&str,&str)]=&[
     ("recipient_initial_reviews","CREATE TABLE recipient_initial_reviews (review_id TEXT PRIMARY KEY NOT NULL, intent_id TEXT NOT NULL UNIQUE, audience TEXT NOT NULL CHECK(audience IN ('review-full','review-limited')), key_json BLOB NOT NULL, envelope_digest BLOB NOT NULL CHECK(length(envelope_digest)=32), receipt_digest BLOB NOT NULL CHECK(length(receipt_digest)=32), receipt_json BLOB NOT NULL, binding_json BLOB NOT NULL, evidence_status TEXT NOT NULL CHECK(evidence_status IN ('VALID','INCOMPLETE','UNVERIFIED')), intake_state TEXT NOT NULL CHECK(intake_state IN ('RECEIVED','PENDING')), review_json BLOB NOT NULL, review_digest BLOB NOT NULL CHECK(length(review_digest)=32), request_digest BLOB NOT NULL CHECK(length(request_digest)=32), authority_position INTEGER NOT NULL UNIQUE REFERENCES authority_evaluations(position)) STRICT"),
     ("recipient_review_attempts","CREATE TABLE recipient_review_attempts (authority_position INTEGER PRIMARY KEY REFERENCES authority_evaluations(position), audience TEXT NOT NULL CHECK(audience IN ('review-full','review-limited')), offered_intent TEXT NOT NULL, receipt_pin BLOB NOT NULL CHECK(length(receipt_pin)=32), request_digest BLOB NOT NULL CHECK(length(request_digest)=32), result TEXT NOT NULL, review_id TEXT REFERENCES recipient_initial_reviews(review_id), CHECK((result IN ('CREATED','EXISTING'))=(review_id IS NOT NULL))) STRICT"),
 ];
-const INSERT_GUARD:&str="CREATE TRIGGER recipient_initial_review_authority BEFORE INSERT ON recipient_initial_reviews WHEN NOT EXISTS (SELECT 1 FROM authority_evaluations e JOIN authority_sessions s ON e.session_id=s.session_id AND e.actor=s.actor WHERE e.position=NEW.authority_position AND e.reason='GRANTED' AND e.generation=s.generation AND e.source_system='fixture-source' AND e.tenant='tenant-a' AND e.workspace='lab-b' AND e.permission=CASE NEW.audience WHEN 'review-full' THEN 'recipient.review.full' WHEN 'review-limited' THEN 'recipient.review.limited' END) BEGIN SELECT RAISE(ABORT, 'missing exact recipient review authority'); END";
+const INSERT_GUARD:&str="CREATE TRIGGER recipient_initial_review_authority BEFORE INSERT ON recipient_initial_reviews WHEN NOT EXISTS (SELECT 1 FROM authority_evaluations e JOIN authority_sessions s ON e.session_id=s.session_id AND e.actor=s.actor WHERE e.position=NEW.authority_position AND e.reason='GRANTED' AND e.generation=s.generation AND e.generation=(SELECT max(generation) FROM authority_policies) AND s.issued_at<=e.evaluated_at AND e.evaluated_at<s.expires_at AND NOT EXISTS (SELECT 1 FROM authority_revocations v WHERE v.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM recipient_review_attempts a WHERE a.authority_position=e.position) AND e.source_system='fixture-source' AND e.tenant='tenant-a' AND e.workspace='lab-b' AND e.permission=CASE NEW.audience WHEN 'review-full' THEN 'recipient.review.full' WHEN 'review-limited' THEN 'recipient.review.limited' END) BEGIN SELECT RAISE(ABORT, 'missing exact recipient review authority'); END";
 const FIND:&str="SELECT review_id,intent_id,audience,key_json,envelope_digest,receipt_digest,receipt_json,binding_json,evidence_status,intake_state,review_json,review_digest,request_digest,authority_position FROM recipient_initial_reviews WHERE intent_id=?";
 
 fn fault(code:FaultCode)->Fault { Fault{code,locus:None} }
@@ -458,10 +458,17 @@ mod tests {
         let refused=ok(a.submit_initial_review(&SessionSecret::from_bytes([0;32]),&scope,&f.request()));
         assert_eq!(refused.result,"AUTHENTICATION_FAILED");
         let session=ok(a.issue_session(&reviewer(),300));
+        let bad_pin=Digest{profile:DigestProfile::Wire,sha256:[0;32]};
+        let consumed=ok(a.submit_initial_review(&session.secret,&scope,&ReviewRequest{receipt_pin:&bad_pin,..f.request()}));
+        assert!(consumed.authority.may_request());
+        assert_eq!(consumed.result,"RECEIPT_PIN_MISMATCH");
         assert_eq!(ok(a.submit_initial_review(&session.secret,&scope,&f.request())).result,"CREATED");
-        // New IDs avoid unique-key failures: the insert guard itself must
-        // reject binding a durable review to a denied authority position.
-        assert!(matches!(a.authority.db.execute("INSERT INTO recipient_initial_reviews SELECT 'other-review','other-intent',audience,key_json,envelope_digest,receipt_digest,receipt_json,binding_json,evidence_status,intake_state,review_json,review_digest,request_digest,? FROM recipient_initial_reviews",&[n(refused.authority.position)]),Err(Fault{code:FaultCode::Storage,..})));
+        // New IDs avoid unique-key failures: the insert guard must refuse
+        // either a denied evaluation or an already consumed positive
+        // evaluation whose domain operation was refused.
+        for position in [refused.authority.position,consumed.authority.position] {
+            assert!(matches!(a.authority.db.execute("INSERT INTO recipient_initial_reviews SELECT 'other-review','other-intent',audience,key_json,envelope_digest,receipt_digest,receipt_json,binding_json,evidence_status,intake_state,review_json,review_digest,request_digest,? FROM recipient_initial_reviews",&[n(position)]),Err(Fault{code:FaultCode::Storage,..})));
+        }
         assert_eq!(count(&mut a,"recipient_initial_reviews"),1);
     }
 
