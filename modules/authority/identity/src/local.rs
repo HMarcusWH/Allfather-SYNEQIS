@@ -18,6 +18,13 @@ const TABLES: [(&str, &str); 4] = [
     ("authority_revocations", "CREATE TABLE authority_revocations (session_id TEXT PRIMARY KEY NOT NULL REFERENCES authority_sessions(session_id), revoked_at TEXT NOT NULL) STRICT"),
     ("authority_evaluations", "CREATE TABLE authority_evaluations (position INTEGER PRIMARY KEY CHECK(position > 0), evaluated_at TEXT NOT NULL, session_id TEXT REFERENCES authority_sessions(session_id), actor TEXT, generation INTEGER NOT NULL REFERENCES authority_policies(generation), policy_digest BLOB NOT NULL CHECK(length(policy_digest)=32), source_system TEXT NOT NULL, tenant TEXT NOT NULL, workspace TEXT, permission TEXT NOT NULL, reason TEXT NOT NULL, matched_roles BLOB NOT NULL) STRICT"),
 ];
+const CLOCK_INDEXES: [(&str, &str); 4] = [
+    ("authority_policies", "installed_at"),
+    ("authority_sessions", "issued_at"),
+    ("authority_revocations", "revoked_at"),
+    ("authority_evaluations", "evaluated_at"),
+];
+const CLOCK_FENCE_SQL: &str = "SELECT max(at) FROM (SELECT max(installed_at) AS at FROM authority_policies UNION ALL SELECT max(issued_at) FROM authority_sessions UNION ALL SELECT max(revoked_at) FROM authority_revocations UNION ALL SELECT max(evaluated_at) FROM authority_evaluations)";
 const SUPPORTED: &[&str] = &[
     "evidence.read", "evidence.submit", "mission.read", "mission.create",
     "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review",
@@ -61,6 +68,11 @@ fn schema() -> Vec<(String, String)> {
             result.push((trigger, sql));
         }
     }
+    for (table, column) in CLOCK_INDEXES {
+        let name = format!("{table}_clock");
+        let sql = format!("CREATE INDEX {name} ON {table}({column})");
+        result.push((name, sql));
+    }
     result.sort_by(|a, b| a.0.cmp(&b.0));
     result
 }
@@ -69,13 +81,13 @@ fn admit(db: &mut SqliteSession) -> Outcome<()> {
     let app = number(db, "PRAGMA application_id")?;
     let version = number(db, "PRAGMA user_version")?;
     let existing = db.execute(
-        "SELECT name, substr(sql,1,4096) FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name LIMIT 13", &[],
+        "SELECT name, substr(sql,1,4096) FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name LIMIT 17", &[],
     )?;
     let expected = schema();
     if app == 0 && version == 0 && existing.is_empty() {
         for (_, sql) in TABLES { db.execute(sql, &[])?; }
         for (_, sql) in &expected {
-            if sql.starts_with("CREATE TRIGGER ") { db.execute(sql, &[])?; }
+            if sql.starts_with("CREATE TRIGGER ") || sql.starts_with("CREATE INDEX ") { db.execute(sql, &[])?; }
         }
         db.execute("PRAGMA application_id=0x53594e41", &[])?;
         db.execute("PRAGMA user_version=1", &[])?;
@@ -177,9 +189,9 @@ fn clock(db: &mut SqliteSession, ttl: u32) -> Outcome<(Timestamp, Timestamp)> {
     )?)?).map_err(|_| storage())? else { return Err(storage()); };
     let now = Timestamp::try_from_text(&now)?;
     let end = Timestamp::try_from_text(&end)?;
-    let last = one(db.execute(
-        "SELECT max(at) FROM (SELECT max(installed_at) AS at FROM authority_policies UNION ALL SELECT max(issued_at) FROM authority_sessions UNION ALL SELECT max(revoked_at) FROM authority_revocations UNION ALL SELECT max(evaluated_at) FROM authority_evaluations)", &[],
-    )?)?;
+    // Each inner MAX can seek its covering timestamp index. Only the four
+    // resulting rows enter the outer aggregate, even with a long history.
+    let last = one(db.execute(CLOCK_FENCE_SQL, &[])?)?;
     match last.as_slice() {
         [SqlValue::Null] => (),
         [SqlValue::Text(last)] => {
@@ -373,4 +385,38 @@ fn evaluate_at(db: &mut SqliteSession, p: &Policy, secret: &SessionSecret, scope
     let position = number(db, "SELECT last_insert_rowid()")?;
     if position <= 0 { return Err(storage()); }
     Ok(Evaluation { position, generation: p.generation, policy_digest: p.digest, evaluated_at: now.as_str().to_owned(), actor, scope: scope.clone(), permission: permission.to_owned(), reason: reason.to_owned(), matched_role_ids: roles })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ok<T>(value: Outcome<T>) -> T {
+        value.unwrap_or_else(|_| panic!("authority clock test failed"))
+    }
+
+    #[test]
+    fn clock_fence_uses_four_covering_indexes_not_history_table_scans() {
+        let mut db = ok(SqliteSession::in_memory());
+        ok(db.execute("BEGIN IMMEDIATE", &[]));
+        ok(admit(&mut db));
+        ok(db.execute("COMMIT", &[]));
+        let plan = ok(db.execute(&format!("EXPLAIN QUERY PLAN {CLOCK_FENCE_SQL}"), &[]));
+        let details: Vec<_> = plan.iter().filter_map(|row| match row.last() {
+            Some(SqlValue::Text(detail)) => Some(detail.as_str()),
+            _ => None,
+        }).collect();
+        for (table, _) in CLOCK_INDEXES {
+            let name = format!("{table}_clock");
+            assert!(details.iter().any(|d| d.contains("SEARCH") && d.contains("COVERING INDEX") && d.contains(&name)), "{details:?}");
+            assert!(!details.iter().any(|d| d.starts_with(&format!("SCAN {table}"))), "{details:?}");
+        }
+        let (now,_) = ok(clock(&mut db, 0));
+        ok(db.execute("INSERT INTO authority_policies(generation,payload,digest,installed_at) VALUES(1,?,?,?)",
+            &[b(b"synthetic clock test"),b(&[0;32]),t(now.as_str())]));
+        ok(clock(&mut db, 0));
+        ok(db.execute("INSERT INTO authority_policies(generation,payload,digest,installed_at) VALUES(2,?,?,?)",
+            &[b(b"synthetic future timestamp"),b(&[0;32]),t("9999-12-31T23:59:59.999Z")]));
+        assert!(matches!(clock(&mut db, 0), Err(syneqis_wire::Fault{code:FaultCode::InconsistentCut,..})));
+    }
 }
