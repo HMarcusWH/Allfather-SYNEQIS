@@ -102,3 +102,24 @@ impl crate::RecipientV1 {
         crate::store::open_n10(path, n10(audience)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn original_reference_and_versioned_audience_keys_do_not_collapse() {
+        let subject=NativeRef::try_from_wire(SUBJECT,&limits()).unwrap_or_else(|_|panic!("fixture"));
+        let full=n10("review-full").unwrap_or_else(|_|panic!("fixture"));
+        let limited=n10("review-limited").unwrap_or_else(|_|panic!("fixture"));
+        let a=full.key(&subject).unwrap_or_else(|_|panic!("fixture"));
+        let b=limited.key(&subject).unwrap_or_else(|_|panic!("fixture"));
+        assert_ne!(a,b);
+        assert!(limited.decode_key(&a).is_err());
+        assert!(full.decode_key(&b).is_err());
+        assert!(Namespace::Legacy.decode_key(&a).is_err());
+        let original=full.decode_key(&a).unwrap_or_else(|_|panic!("fixture"));
+        assert_eq!(original.canonical_wire_bytes(),SUBJECT);
+        assert_eq!(Namespace::Legacy.id(&subject).unwrap_or_else(|_|panic!("fixture")),
+            format!("intent-{}",hexadecimal(&WireV1::digest_checked_wire(&subject).sha256)));
+    }
+}

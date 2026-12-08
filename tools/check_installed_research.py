@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 
 from replay_n10_projection import expected_inventory
+from check_n10_intake import observe_receiving
 
 
 def require(test, message):
@@ -274,6 +275,7 @@ def observe_release(cli, directory):
         refused_copy("fifo",fifo_policy,"invalid input size/type")
     print("N10: two checked audience projections, one approval effect and one durable publication receipt; substitution and inventory controls passed.")
     print("N10: independent projection oracle, four isolated scope refusals and sixteen whole-tree adverse controls passed.")
+    observe_receiving(cli,root,directory/"recipient-observation")
 
 
 def check(install, tmp):

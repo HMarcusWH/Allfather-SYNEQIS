@@ -78,3 +78,57 @@ counts describe the three fixed fixture events; they do not establish
 external origin trust, recipient acknowledgement, or general policy
 qualification. The existing independent verification and negative tests
 remain required.
+
+## P05 receiving profile: first N10 slice
+
+A distinct `verify-n10-v1` route now issues the existing typed v1 receipt.
+It accepts only the two independently pinned public T04 packages and their
+separately supplied policy, disclosure and expected-set documents. It uses
+the frozen fixture clock 2030-01-02T09:31:00.000Z. The legacy R-017 profile
+and its expected inputs are unchanged. Without an external handoff the
+receipt is unverified for trust and the process returns 10. A supplied
+handoff requires its own independently retained canonical wire SHA-256 pin.
+The full audience can meet the finite fixture evidence checks; the limited
+audience has two required records withheld and its coverage and checkpoint
+link remain incomplete even with an accepted fictional handoff. No native
+preimage replay, general authority, production trust or compliance result is
+inferred.
+
+`syneqis-cli n10-intake` receives the actual typed receipt and independently
+retained canonical receipt digest, not a disclosure-only report. Use a
+separate recipient-owned database. P05's original transaction, idempotency
+and receipt-binding implementation is reused. Its explicit schema-2 profile
+stores the canonical tuple (original NativeRef, audience, release lineage,
+release version) in `key_json`; the original source reference is unchanged.
+Both audiences use the same schema-2 database. The legacy schema-1 inbox
+is not automatically converted or reinterpreted. The fixed release lineage
+is `n10-t04-release`, version `1`. Replaying identical bytes returns the
+original intent; changed verification inputs under that same key retain a
+conflict observation. New release versions and predecessor adoption are
+not yet implemented.
+
+`syneqis-cli n10-local-ack` consumes a separately supplied typed Ack and
+its canonical digest through the existing P05 acknowledgement gate.
+Only RECEIVED can be acknowledged; PENDING cannot. The native record field
+is restricted to the explicitly fictional `local-synthetic-<intent_id>`
+identity. Acknowledgement is append-only, idempotent and distinct from review,
+trust, correction, withdrawal and resume. This is not a partner-native
+acknowledgement. R06's authorized audience-specific review, supersession,
+withdrawal, and release-version correction lifecycle remain open.
+
+The public development reference and installed observer are in
+`tools/check_n10_intake.py`. The reference-only invocation computes six
+expected typed receipts and verifies the two independent policy pins:
+
+```sh
+python3 -B tools/check_n10_intake.py --release OWNER_DIR/release --work NEW_REFERENCE_DIR
+```
+
+With `--cli INSTALLED/bin/syneqis-cli` it executes both real processes,
+compares their receipts to the reference, opens the two audiences in the same
+P05 inbox, exercises restart, conflict, substitution and acknowledgement
+refusals, and independently reads back the SQLite records. The test
+constructs fictional external trust/ack inputs; in actual operation the
+separate custodian supplies these exact inputs and pins. The installed smoke
+invokes this observer on the generated N10 release. No external traffic,
+production credentials or partner writes are admitted.
