@@ -35,7 +35,7 @@ pub struct CorrectionRequest<'a> {
     pub reason:&'a str,
 }
 
-fn correction_pin(request:&CorrectionRequest<'_>)->Outcome<RawDigest> {
+fn correction_pin(request:&CorrectionRequest<'_>,version:ReleaseVersion)->Outcome<RawDigest> {
     Id::try_from_text(request.intent_id)?;
     Id::try_from_text(request.predecessor_id)?;
     if !matches!(request.receipt_pin.profile,DigestProfile::Wire)
@@ -47,7 +47,7 @@ fn correction_pin(request:&CorrectionRequest<'_>)->Outcome<RawDigest> {
         ("schema".to_owned(),Value::Text("syneqis-n10-review-correction/v1".to_owned())),
         ("audience".to_owned(),Value::Text(request.audience.as_str().to_owned())),
         ("intent_id".to_owned(),Value::Text(request.intent_id.to_owned())),
-        ("binding_id".to_owned(),Value::Text(BINDING_ID.to_owned())),
+        ("binding_id".to_owned(),Value::Text(governed_review::binding_id(version).to_owned())),
         ("receipt_pin".to_owned(),Value::Text(hex(&request.receipt_pin.sha256))),
         ("offered_receipt".to_owned(),Value::Text(hex(&actual.sha256))),
         ("predecessor_id".to_owned(),Value::Text(request.predecessor_id.to_owned())),
@@ -117,7 +117,7 @@ fn history(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest)->Outcome<Opti
     let expected=basis.initial_review(&actor,disposition,&reason)?;
     let initial_request=ReviewRequest{audience:basis.audience(),intent_id:basis.intent_id(),
         receipt:basis.receipt(),receipt_pin,disposition,reason:&reason};
-    let pin=super::request_digest(&initial_request)?;
+    let pin=super::request_digest(&initial_request,basis.version())?;
     if &observed!=id || expected.canonical_wire_bytes()!=review_bytes.as_slice()
         || *review_digest!=b(&WireV1::digest_checked_wire(&original).sha256)
         || *request_digest!=b(pin.as_bytes()) {return Err(storage());}
@@ -140,7 +140,7 @@ fn history(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest)->Outcome<Opti
         let expected=basis.corrected_review(&prior.review,*seq,&actor,disposition,&reason)?;
         let request=CorrectionRequest{audience:basis.audience(),intent_id:basis.intent_id(),receipt:basis.receipt(),
             receipt_pin,predecessor_id:&prior.id,predecessor_pin:&prior_pin,disposition,reason:&reason};
-        let pin=correction_pin(&request)?;
+        let pin=correction_pin(&request,basis.version())?;
         if &observed!=id||expected.canonical_wire_bytes()!=bytes.as_slice()
             || *digest!=b(&WireV1::digest_checked_wire(&review).sha256)||*request_digest!=b(pin.as_bytes())
         {return Err(storage());}
@@ -154,23 +154,27 @@ fn history(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest)->Outcome<Opti
 
 impl RecipientReviewAuthority {
     pub fn submit_correction(&mut self,secret:&SessionSecret,scope:&ProductScope,
-        request:&CorrectionRequest<'_>)->Outcome<ReviewFinding>
+        request:&CorrectionRequest<'_>)->Outcome<ReviewFinding>{
+        self.submit_correction_for(secret,scope,ReleaseVersion::V1,request)
+    }
+    pub fn submit_correction_for(&mut self,secret:&SessionSecret,scope:&ProductScope,
+        version:ReleaseVersion,request:&CorrectionRequest<'_>)->Outcome<ReviewFinding>
     {
-        let pin=correction_pin(request)?;
+        let pin=correction_pin(request,version)?;
         let inbox=&self.inbox;
         self.authority.with_evaluation(secret,scope,permission_for(request.audience),|db,auth|{
             if !auth.may_request(){
                 let reason=auth.reason.clone();
                 return complete(db,auth,request,&pin,&reason,None);
             }
-            if *scope!=fixture_scope()? || request.intent_id!=governed_review::intent_id(request.audience)? {
+            if *scope!=fixture_scope()? || request.intent_id!=governed_review::intent_id_for(request.audience,version)? {
                 return complete(db,auth,request,&pin,"INTENT_SCOPE_MISMATCH",None);
             }
             if WireV1::digest_checked_wire(request.receipt).sha256!=request.receipt_pin.sha256 {
                 return complete(db,auth,request,&pin,"RECEIPT_PIN_MISMATCH",None);
             }
             inbox.check()?;
-            let basis=match Basis::load(&inbox.path,request.audience,request.receipt) {
+            let basis=match Basis::load_for(&inbox.path,request.audience,version,request.receipt) {
                 Ok(value)=>value,
                 Err(Fault{code:FaultCode::MissingPrerequisite,..})=>return complete(db,auth,request,&pin,"INTAKE_MISSING",None),
                 Err(Fault{code:FaultCode::Identity|FaultCode::Scope,..})=>return complete(db,auth,request,&pin,"RECEIPT_BASIS_MISMATCH",None),

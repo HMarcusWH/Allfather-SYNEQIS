@@ -7,7 +7,8 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path,PathBuf};
 use syneqis_kernel::{OperatorId,ProductScope,RawDigest,SourceSystemId,TenantId,WorkspaceId};
-use syneqis_recipient::governed_review::{self,Basis,BINDING_ID};
+use syneqis_recipient::governed_review::{self,Basis};
+pub use syneqis_recipient::ReleaseVersion;
 pub use syneqis_recipient::governed_review::{Audience,Disposition};
 use syneqis_storage::{SqlValue,SqliteSession};
 use syneqis_wire::{Api43BE90E95A9E,ApiC3938B54D1E7,Digest,DigestProfile,Fault,FaultCode,
@@ -127,7 +128,7 @@ pub struct ReviewFinding {
     pub original_authority_position:Option<i64>,
 }
 
-fn request_digest(request:&ReviewRequest<'_>)->Outcome<RawDigest> {
+fn request_digest(request:&ReviewRequest<'_>,version:ReleaseVersion)->Outcome<RawDigest> {
     // All offered inputs are independently committed; the authenticated actor
     // is bound by the authority evaluation and the resulting review document.
     Id::try_from_text(request.intent_id)?;
@@ -143,7 +144,7 @@ fn request_digest(request:&ReviewRequest<'_>)->Outcome<RawDigest> {
         ("schema".to_owned(),Value::Text("syneqis-n10-initial-review/v1".to_owned())),
         ("audience".to_owned(),Value::Text(request.audience.as_str().to_owned())),
         ("intent_id".to_owned(),Value::Text(request.intent_id.to_owned())),
-        ("binding_id".to_owned(),Value::Text(BINDING_ID.to_owned())),
+        ("binding_id".to_owned(),Value::Text(governed_review::binding_id(version).to_owned())),
         ("receipt_pin".to_owned(),Value::Text(hex(&request.receipt_pin.sha256))),
         ("offered_receipt".to_owned(),Value::Text(hex(&actual.sha256))),
         ("disposition".to_owned(),Value::Text(request.disposition.as_str().to_owned())),
@@ -219,9 +220,15 @@ impl RecipientReviewAuthority {
     /// P05 basis and review/attempt append share one authority writer lock.
     /// No arbitrary review object, actor label or cached grant is accepted.
     pub fn submit_initial_review(&mut self,secret:&SessionSecret,scope:&ProductScope,
-        request:&ReviewRequest<'_>)->Outcome<ReviewFinding>
+        request:&ReviewRequest<'_>)->Outcome<ReviewFinding>{
+        self.submit_initial_review_for(secret,scope,ReleaseVersion::V1,request)
+    }
+    /// Explicit profile selection. Initial review of another source
+    /// revision never copies acknowledgement, disposition or reliance.
+    pub fn submit_initial_review_for(&mut self,secret:&SessionSecret,scope:&ProductScope,
+        version:ReleaseVersion,request:&ReviewRequest<'_>)->Outcome<ReviewFinding>
     {
-        let pin=request_digest(request)?;
+        let pin=request_digest(request,version)?;
         let inbox=&self.inbox;
         self.authority.with_evaluation(secret,scope,permission(request.audience),|db,auth|{
             if !auth.may_request(){
@@ -230,7 +237,7 @@ impl RecipientReviewAuthority {
             }
             // No basis is read for an unauthorized caller. Scope and
             // recipient intent are exact, even if the actor holds both roles.
-            if *scope!=fixture_scope()? || request.intent_id!=governed_review::intent_id(request.audience)? {
+            if *scope!=fixture_scope()? || request.intent_id!=governed_review::intent_id_for(request.audience,version)? {
                 return finish(db,auth,request,&pin,"INTENT_SCOPE_MISMATCH",None);
             }
             let actual=WireV1::digest_checked_wire(request.receipt);
@@ -238,7 +245,7 @@ impl RecipientReviewAuthority {
                 return finish(db,auth,request,&pin,"RECEIPT_PIN_MISMATCH",None);
             }
             inbox.check()?;
-            let basis=match Basis::load(&inbox.path,request.audience,request.receipt) {
+            let basis=match Basis::load_for(&inbox.path,request.audience,version,request.receipt) {
                 Ok(value)=>value,
                 Err(Fault{code:FaultCode::MissingPrerequisite,..})=>
                     return finish(db,auth,request,&pin,"INTAKE_MISSING",None),
@@ -247,7 +254,7 @@ impl RecipientReviewAuthority {
                 Err(error)=>return Err(error),
             };
             inbox.check()?;
-            if basis.intent_id()!=request.intent_id || basis.audience()!=request.audience {
+            if basis.intent_id()!=request.intent_id || basis.audience()!=request.audience || basis.version()!=version {
                 return Err(fault(FaultCode::Identity));
             }
             let actor=auth.actor.as_deref().ok_or_else(storage)?;
