@@ -539,6 +539,148 @@ fn verify_disclosure(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
     Ok((0, WireV1::canonical_wire(&report, &HARD).map_err(package_failure)?))
 }
 
+/// Fixed, separately pinned public N10 receipt profile. This is not a
+/// general-purpose verifier, a native assessment or an operational grant.
+/// It uses the original typed receipt contract without changing R-017.
+fn verify_n10(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
+    let args = arguments(argv, &["--audience", "--bundle", "--expected", "--policy",
+        "--disclosure", "--as-of"], &["--trust", "--trust-sha256"])?;
+    let (manifest_pin, expected_pin, disclosure_pin, verifier_policy_pin, count) =
+        match args["--audience"] {
+            "review-full" => (
+                "e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6",
+                "b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028",
+                "866d5cf8061febfb40df8b2f7d8bbf892caaed7699b3d12444047959d14bc36e",
+                "956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1", 3usize),
+            "review-limited" => (
+                "c1e1c5aa31163b826e286e1fa74621eed73d89ec8136f97bb54935bca86e83ec",
+                "614c2f94bcd1bc420ece674f7a00f626ab33e4808a7f1be17123f40b750c870e",
+                "cec006352661728fddbd5bec81118c6bba28b40cd1c14493d8cdfec3316b0ea2",
+                "2665ba0032f02e7f4c4cbe3a97bd186f431c87018fe57690412f3fe68108ff50", 1usize),
+            _ => return Err(invalid("PROFILE", "POLICY")),
+        };
+    let policy_value = WireV1::parse_strict(&read_regular_document(args["--policy"])?, &HARD)
+        .map_err(parse_failure)?;
+    let policy_pin = wire_digest(&policy_value).map_err(parse_failure)?;
+    demand(hex(&policy_pin.sha256) == verifier_policy_pin, "PROFILE", "POLICY")?;
+    let policy = read_policy(&policy_value).map_err(parse_failure)?;
+    demand(same_digest(&policy_digest(&policy).map_err(parse_failure)?, &policy_pin),
+        "PROFILE", "POLICY")?;
+    let at = WireV1::parse_timestamp(args["--as-of"]).map_err(parse_failure)?;
+    demand(at.as_str() == policy.freeze_clock.as_str(), "CLOCK", "POLICY")?;
+    let expected = ExpectedSet::try_from_wire(&read_regular_document(args["--expected"])?, &HARD)
+        .map_err(parse_failure)?;
+    let expected_digest = WireV1::digest_checked_wire(&expected);
+    demand(hex(&expected_digest.sha256) == expected_pin, "EXPECTED_BINDING", "POLICY")?;
+    let disclosure = DisclosurePolicy::try_from_wire(&read_regular_document(args["--disclosure"])?, &HARD)
+        .map_err(parse_failure)?;
+    let disclosure_digest = WireV1::digest_checked_wire(&disclosure);
+    demand(hex(&disclosure_digest.sha256) == disclosure_pin
+        && same_digest(&disclosure_digest, &policy.accepted_disclosure_digest),
+        "DISCLOSURE_BINDING", "POLICY")?;
+    let rules = decoded(&disclosure).map_err(parse_failure)?;
+    let limits = tight_limits(&policy.limits,
+        &read_limits(field(&rules,"limits").map_err(parse_failure)?).map_err(parse_failure)?);
+    let package = VerifierV1::open_bounded_bundle(Path::new(args["--bundle"]), &limits)
+        .map_err(package_failure)?;
+    let bundle = WireV1::digest_manifest(package.manifest()).map_err(package_failure)?;
+    demand(hex(&bundle.sha256) == manifest_pin && package.members().len() == count,
+        "MANIFEST_BINDING", "INTEGRITY")?;
+    let manifest = decoded(package.manifest()).map_err(package_failure)?;
+    let scope = crate::references::scope_value(field(&manifest, "scope").map_err(package_failure)?)
+        .map_err(package_failure)?;
+    let expected_value = decoded(&expected).map_err(parse_failure)?;
+    demand(scope.audience.as_ref().map(|value| value.as_str()) == Some(args["--audience"])
+        && same_digest(&wire_digest(field(&manifest,"scope").map_err(package_failure)?).map_err(package_failure)?,
+            &wire_digest(field(&expected_value,"scope").map_err(parse_failure)?).map_err(parse_failure)?)
+        && same_digest(&read_digest(field(&manifest,"expected_set_digest").map_err(package_failure)?).map_err(package_failure)?, &expected_digest)
+        && same_digest(&read_digest(field(&manifest,"policy_digest").map_err(package_failure)?).map_err(package_failure)?, &disclosure_digest)
+        && string(field(&manifest,"expected_set_id").map_err(package_failure)?).map_err(package_failure)?
+            == string(field(&expected_value,"set_id").map_err(parse_failure)?).map_err(parse_failure)?
+        && string(field(&manifest,"producer_release").map_err(package_failure)?).map_err(package_failure)?
+            == policy.producer_release.as_str()
+        && scope.source_system.as_str() == policy.producer_id.as_str(),
+        "EXPECTED_BINDING", "INTEGRITY")?;
+    let permitted = disclosure_allowed(&manifest, &package, &rules, projected_field)
+        .map_err(package_failure)?;
+    demand(permitted, "DISCLOSURE_FIELDS", "POLICY")?;
+    let mut integrity = VerifierV1::check_disclosed_bytes(&package).map_err(package_failure)?;
+    let mut references = VerifierV1::check_references(&package, &scope).map_err(package_failure)?;
+    // An omission is counted as withheld only when the exact, independently
+    // pinned manifest identifies it. Do not remove it from the denominator.
+    let mut omissions = Vec::new();
+    for omission in array(field(&manifest,"omissions").map_err(package_failure)?).map_err(package_failure)? {
+        demand(string(field(omission,"code").map_err(package_failure)?).map_err(package_failure)?
+            == "WITHHELD_KIND", "PROFILE", "COVERAGE")?;
+        let reference = native_ref(field(omission,"reference").map_err(package_failure)?)
+            .map_err(package_failure)?;
+        omissions.push(Check { id: id("N10_WITHHELD").map_err(parse_failure)?,
+            status: Status::Incomplete, basis: Basis::DisclosedRecomputed, refs: Vec::new(),
+            gap: Some(Gap { code: id("WITHHELD").map_err(parse_failure)?,
+                reference: Some(reference), detail: "Record withheld by the frozen audience policy.".to_owned(),
+                affected_predicates: Vec::new() }) });
+    }
+    let coverage = VerifierV1::compare_expected(&expected, &package, &omissions).map_err(parse_failure)?;
+    demand(coverage.expected.len() == 3 && coverage.present.len() == count
+        && coverage.withheld.len() == 3 - count && omissions.len() == 3 - count
+        && coverage.missing.is_empty() && coverage.unexpected.is_empty() && coverage.unresolved.is_empty(),
+        "PROFILE", "COVERAGE")?;
+    let linked_checkpoint = package.members().iter().find(|member| member.identity().same_identity(&policy.required_link.from))
+        .map(|member| decoded(member.envelope()).and_then(|row| linked(&row, &policy.required_link.to)))
+        .transpose().map_err(package_failure)?.unwrap_or(false);
+    demand(linked_checkpoint == (count == 3), "PROFILE", "COVERAGE")?;
+    let mut link_check = references.pop().ok_or_else(|| invalid("RECEIPT_CONTRACT","RECEIPT"))?;
+    if !linked_checkpoint {
+        link_check.status = Status::Incomplete;
+        link_check.gap = Some(Gap { code: id("N10_REQUIRED_LINK_WITHHELD").map_err(parse_failure)?,
+            reference: Some(native_ref(&decoded(&policy.required_link.from).map_err(parse_failure)?).map_err(parse_failure)?),
+            detail: "The required checkpoint-to-request link cannot be checked in this audience.".to_owned(),
+            affected_predicates: Vec::new() });
+    }
+    if let Some(gap) = link_check.gap.as_mut() { gap.affected_predicates.clear(); }
+    let trust = match (args.get("--trust"), args.get("--trust-sha256")) {
+        (None,None) => None,
+        (Some(path),Some(pin)) => {
+            let trust = HandoffTrust::try_from_wire(&read_regular_document(path)?, &HARD).map_err(parse_failure)?;
+            demand(hex(&WireV1::digest_checked_wire(&trust).sha256) == *pin,
+                "TRUST_BINDING", "POLICY")?;
+            Some(trust)
+        },
+        _ => return Err(invalid("TRUST_BINDING","POLICY")),
+    };
+    // This is the existing offline handoff mechanism, with a different
+    // independently frozen policy and a separately supplied exact trust pin.
+    // The test custodian is fictional; this never establishes partner trust.
+    let mut trust_check = VerifierV1::check_trust(package.manifest(), &expected, trust.as_ref(), &policy, &at)
+        .map_err(parse_failure)?;
+    if let Some(gap) = trust_check.gap.as_mut() { gap.affected_predicates.clear(); }
+    let coverage_gap = coverage.withheld.first().map(|reference| -> Outcome<Gap> {
+        Ok(Gap { code: id("N10_REQUIRED_EVENTS_WITHHELD")?, reference: Some(native_ref(&decoded(reference)?)?),
+            detail: "The frozen denominator includes events withheld from this audience.".to_owned(),
+            affected_predicates: Vec::new() })
+    }).transpose().map_err(parse_failure)?;
+    let complete = matches!(trust_check.status, Status::Valid)
+        && coverage.withheld.is_empty() && matches!(link_check.status, Status::Valid);
+    let checks = [
+        integrity.pop().ok_or_else(|| invalid("RECEIPT_CONTRACT","RECEIPT"))?,
+        trust_check,
+        Check { id: id("EXPECTED_COVERAGE").map_err(parse_failure)?,
+            status: if coverage.withheld.is_empty() { Status::Valid } else { Status::Incomplete },
+            basis: Basis::IndependentlyObserved, refs: copy_refs(&coverage.expected).map_err(parse_failure)?,
+            gap: coverage_gap },
+        link_check,
+    ];
+    let inputs = ReceiptInputs { bundle, expected: expected_digest, policy: policy_pin,
+        trust: trust.as_ref().map(WireV1::digest_checked_wire),
+        verifier: id(crate::receipt::RELEASE).map_err(parse_failure)?, at };
+    let residual = Gap { code: id("SYNTHETIC_N10_T04_ONLY").map_err(parse_failure)?, reference: None,
+        detail: "Fixed public synthetic T04 audience trace only; no native preimage, live authority, partner receipt or assessment established.".to_owned(),
+        affected_predicates: Vec::new() };
+    let receipt = VerifierV1::make_receipt(&checks, &coverage, &inputs, &[residual])
+        .map_err(|_| invalid("RECEIPT_CONTRACT","RECEIPT"))?;
+    Ok((if complete { 0 } else { 10 }, receipt.canonical_wire_bytes().to_vec()))
+}
+
 /// Report byte-level observations from a single immutable capture. This route has
 /// no expected set or trust policy and never constructs a verification receipt.
 fn inspect_record(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
@@ -566,6 +708,7 @@ impl Api73E38FA00F15 for VerifierV1 {
         let result = match argv.split_first() {
             Some((command, args)) if command == "inspect-record" => inspect_record(args),
             Some((command, args)) if command == "verify-disclosure-v1" => verify_disclosure(args),
+            Some((command, args)) if command == "verify-n10-v1" => verify_n10(args),
             _ => process(argv).map(|inspection| {
                 let exit = if inspection.incomplete { 10 } else { 0 };
                 (exit, inspection.receipt.canonical_wire_bytes().to_vec())
