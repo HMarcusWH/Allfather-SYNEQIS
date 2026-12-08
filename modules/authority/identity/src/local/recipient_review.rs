@@ -747,4 +747,74 @@ mod tests {
         assert_eq!(replay.review.expect("retained correction").canonical_wire_bytes(),correction.canonical_wire_bytes());
         assert_eq!(count(&mut upgraded,"recipient_release_supersessions"),0);
     }
+
+    // Private deterministic unit fixture. The installed test separately
+    // executes the producer, verifier and real admission to obtain these
+    // v2 inputs; this seam isolates the transaction's failure boundary.
+    const V2_RECEIPT:&[u8]=br#"{"bundle_digest":{"algorithm":"sha256","hex":"4dc7dad002001632675413a4cdf930948bc49dfa1bba98ddfc75c3b85f22fbb8","profile":"syneqis-wire-v1"},"checks":[{"basis":"RECOMPUTED_DISCLOSED","check_id":"DISCLOSED_INTEGRITY","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"TRUST","checked_refs":[],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"EXPECTED_COVERAGE","checked_refs":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"RECOMPUTED_DISCLOSED","check_id":"REQUIRED_LINKS","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"gap":null,"status":"VALID"}],"coverage":{"expected":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"missing":[],"present":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"unexpected":[],"unresolved":[],"withheld":[]},"expected_set_digest":{"algorithm":"sha256","hex":"124be078ba22b3117d25e559486b0d551b6366ba774e807bc8f37b9efa067e79","profile":"syneqis-wire-v1"},"limits":[{"affected_predicates":[],"code":"SYNTHETIC_N10_T04_ONLY","detail":"Fixed corrected T04 source revision only; no new execution, supersession, native preimage, partner receipt or assessment established.","reference":null}],"observation_time":"2030-01-02T09:31:30.000Z","policy_digest":{"algorithm":"sha256","hex":"9c9e8844af3c71af88fe8a3b3b9bad07f6befb23afbdf448a1b35c499bc301ec","profile":"syneqis-wire-v1"},"receipt_id":"vr-2e568eaa2cf68ad12b80e0a740eacdc320b979dfe2c1589e0ae531b1b8d2b500","schema_version":"1.0","trust_digest":{"algorithm":"sha256","hex":"de60f704ac1069ccd8e5b6b90526c5f8e6efa7a8e9fb44b906a8895ee903cc97","profile":"syneqis-wire-v1"},"verifier_release":"syneqis-d0-verifier-2.4"}"#;
+    const V2_INTENT:&str="intent-53ede8826f419fe30fe4c7605a225787ced2cd1bd3271c6a379cf30ed3a93855";
+    const V2_KEY:&[u8]=br#"{"audience":"review-full","profile":"syneqis-audience-intake/v1","release_lineage":"n10-t04-release","release_version":"2","subject":{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}}"#;
+
+    #[test]
+    fn supersession_attempt_failure_rolls_back_event_and_authority_and_recovers() {
+        let f=Fixture::new();
+        let receipt=ok(Receipt::try_from_wire(V2_RECEIPT,&Limits::hard()));
+        let receipt_pin=WireV1::digest_checked_wire(&receipt);
+        assert_eq!(hex(&receipt_pin.sha256),"f8bd41ee8aa4a453c686bf661ed6b10424ae58291f0ccb722be3e8d022a2c7b0");
+        {
+            let mut db=ok(SqliteSession::open(&f.inbox));
+            ok(db.execute("INSERT INTO intake_intents(intent_id,key_json,envelope_digest,bundle_digest,expected_digest,policy_digest,trust_digest,verifier_release,observed_at,receipt_digest,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                &[t(V2_INTENT),b(V2_KEY),t(&"22".repeat(32)),t("4dc7dad002001632675413a4cdf930948bc49dfa1bba98ddfc75c3b85f22fbb8"),
+                  t("124be078ba22b3117d25e559486b0d551b6366ba774e807bc8f37b9efa067e79"),t("9c9e8844af3c71af88fe8a3b3b9bad07f6befb23afbdf448a1b35c499bc301ec"),
+                  t("de60f704ac1069ccd8e5b6b90526c5f8e6efa7a8e9fb44b906a8895ee903cc97"),
+                  t("syneqis-d0-verifier-2.4"),t("2030-01-02T09:31:30.000Z"),t(&hex(&receipt_pin.sha256)),t("RECEIVED")]));
+        }
+        let mut a=f.open();
+        let scope=ok(fixture_scope());
+        let policy=ok(WireV1::parse_strict(correction_policy(&f).as_bytes(),&Limits::hard()));
+        let Value::Object(mut policy)=policy else{panic!("policy object");};
+        let Some(Value::Array(permissions))=policy.get_mut("role_permissions") else{panic!("permission array");};
+        permissions.push(Value::Object([
+            ("role_id".to_owned(),Value::Text("reviewer".to_owned())),
+            ("permission_key".to_owned(),Value::Text(FULL_SUPERSESSION_PERMISSION.to_owned())),
+        ].into_iter().collect()));
+        let policy=ok(WireV1::canonical_wire(&Value::Object(policy),&Limits::hard()));
+        ok(a.install_policy(Some(1),&policy,&RawDigest::of(&policy)));
+        let session=ok(a.issue_session(&reviewer(),300));
+        let root=ok(a.submit_initial_review(&session.secret,&scope,&f.request())).review.expect("v1 root");
+        let (root_id,root_pin)=review_identity(&root);
+        let v2_request=ReviewRequest{audience:Audience::Full,intent_id:V2_INTENT,receipt:&receipt,
+            receipt_pin:&receipt_pin,disposition:Disposition::SupportedScoped,reason:"Review corrected fixture."};
+        let v2=ok(a.submit_initial_review_for(&session.secret,&scope,ReleaseVersion::V2,&v2_request)).review.expect("v2 root");
+        let (v2_id,v2_pin)=review_identity(&v2);
+        let request=SupersessionRequest{audience:Audience::Full,
+            predecessor:VersionHead{intent_id:INTENT,receipt:&f.receipt,receipt_pin:&f.pin,review_id:&root_id,review_pin:&root_pin},
+            successor:VersionHead{intent_id:V2_INTENT,receipt:&receipt,receipt_pin:&receipt_pin,review_id:&v2_id,review_pin:&v2_pin},
+            reason:"Choose the corrected source version."};
+        ok(a.authority.db.execute("CREATE TEMP TRIGGER fail_supersession_attempt BEFORE INSERT ON recipient_supersession_attempts WHEN NEW.result='CREATED' BEGIN SELECT RAISE(ABORT,'injected supersession attempt failure'); END",&[]));
+        assert!(matches!(a.submit_supersession(&session.secret,&scope,&request),Err(Fault{code:FaultCode::Storage,..})));
+        assert_eq!(count(&mut a,"recipient_initial_reviews"),2);
+        assert_eq!(count(&mut a,"recipient_release_supersessions"),0);
+        assert_eq!(count(&mut a,"recipient_supersession_attempts"),0);
+        assert_eq!(count(&mut a,"authority_evaluations"),2);
+        ok(a.authority.db.execute("DROP TRIGGER temp.fail_supersession_attempt",&[]));
+        let first=ok(a.submit_supersession(&session.secret,&scope,&request));
+        assert_eq!(first.result,"CREATED");
+        let position=first.original_authority_position;
+        let event=first.event.expect("supersession");
+        let correction=CorrectionRequest{audience:Audience::Full,intent_id:V2_INTENT,receipt:&receipt,
+            receipt_pin:&receipt_pin,predecessor_id:&v2_id,predecessor_pin:&v2_pin,
+            disposition:Disposition::Gap,reason:"Later human correction."};
+        assert_eq!(ok(a.submit_correction_for(&session.secret,&scope,ReleaseVersion::V2,&correction)).result,"CREATED");
+        drop(a);
+        let mut a=ok(RecipientReviewAuthority::open(&f.inbox));
+        let retry=ok(a.submit_supersession(&session.secret,&scope,&request));
+        assert_eq!(retry.result,"EXISTING");
+        assert_eq!(retry.event.expect("original event"),event);
+        assert_eq!(retry.original_authority_position,position);
+        assert_eq!(count(&mut a,"recipient_release_supersessions"),1);
+        assert_eq!(count(&mut a,"recipient_supersession_attempts"),2);
+        assert_eq!(count(&mut a,"recipient_review_corrections"),1);
+        assert_eq!(count(&mut a,"authority_evaluations"),5);
+    }
 }
