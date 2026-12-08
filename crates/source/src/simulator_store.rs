@@ -1,4 +1,6 @@
 use std::collections::BTreeSet;
+mod versioned;
+pub use versioned::{T04_ORIGINAL_CUT_PIN,T04_CORRECTED_CUT_PIN};
 
 use crate::error::fault;
 use crate::fixture::scenario::{Event, Seed};
@@ -272,6 +274,9 @@ impl Drop for Transaction<'_> {
 impl SourceTx for Transaction<'_> {
     fn append(&mut self, row: &NativeRow) -> Outcome<()> {
         let (key, kind) = native_fields(&row.identity)?;
+        // Historical fixture transactions cannot create or reinterpret
+        // a corrected source version through the ordinary append route.
+        if key.get(5)!=Some(&sql_text("1")) { return Err(fault(FaultCode::Unsupported)); }
         if kind != kind_name(&row.kind) { return Err(fault(FaultCode::Identity)); }
         let seed = self.store.seed()?;
         ProducerV1::validate_scoped_ref(&seed.request.scope, &row.identity, decode_kind(&kind)?, &ScopeEligibility { tenant_wide_kinds: Vec::new() })?;
@@ -411,7 +416,7 @@ struct FixtureReader<'a> { store: &'a FixtureStore, scope: Scope }
 impl Reader for FixtureReader<'_> {
     fn freeze(&mut self) -> Outcome<Snapshot> {
         self.store.sql.statement("BEGIN", &[])?;
-        let rows = self.store.sql.statement("SELECT position,envelope FROM fixture_rows WHERE source_system=? AND tenant=? AND workspace=? ORDER BY position", &scoped(&self.scope)?);
+        let rows = self.store.sql.statement("SELECT position,envelope FROM fixture_rows WHERE source_system=? AND tenant=? AND workspace=? AND version='1' ORDER BY position", &scoped(&self.scope)?);
         let finish = self.store.sql.statement(if rows.is_ok() { "COMMIT" } else { "ROLLBACK" }, &[]);
         let ordered = rows?.into_iter().map(|row| match row.as_slice() {
             [SqlValue::Integer(position), SqlValue::Blob(bytes)] => Ok((*position, bytes.clone())),

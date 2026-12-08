@@ -341,6 +341,38 @@ pub(super) fn command(argv: &[String]) -> Outcome<CliReply> {
     ].into_iter().collect()))
 }
 
+/// Fixed historical source-data correction, never a fixture execution.
+pub(super) fn correct_t04(argv:&[String])->Outcome<CliReply>{
+    let args=flag_values(argv,&["--db","--predecessor","--predecessor-sha256","--snapshot"])?;
+    let db=Path::new(args["--db"]);
+    let prior=Path::new(args["--predecessor"]);
+    let out=Path::new(args["--snapshot"]);
+    check_output(out)?;
+    let database_files=database_sidecars(db);
+    distinct_paths(&[db,prior,out,&database_files[0],&database_files[1],&database_files[2]])?;
+    if !fs::symlink_metadata(db).map_err(|_|fault(FaultCode::MissingPrerequisite))?.file_type().is_file(){
+        return Err(fault(FaultCode::InvalidPath));
+    }
+    let raw=super::read_input(prior,65536)?;
+    let predecessor=syneqis_wire::Snapshot::try_from_wire(&raw,&limits())?;
+    let pin=WireV1::digest_checked_wire(&predecessor);
+    if raw!=predecessor.canonical_wire_bytes() || super::hex(&pin.sha256)!=args["--predecessor-sha256"]
+        || args["--predecessor-sha256"]!=syneqis_source::T04_ORIGINAL_CUT_PIN
+    {return Err(fault(FaultCode::Identity));}
+    let mut store=FixtureStore::open(Box::new(SourceSession::open(db)?),
+        Box::new(Trace{directory:db.parent().unwrap_or_else(||Path::new(".")).to_path_buf()}),"n10-fixture")?;
+    let corrected=store.correct_t04_configuration(&predecessor,&pin)?;
+    drop(store);
+    snapshot_file(out,corrected.canonical_wire_bytes())?;
+    success(Value::Object([
+        ("schema".to_owned(),Value::Text("syneqis-t04-source-correction/v1".to_owned())),
+        ("predecessor".to_owned(),digest_value(&pin)),
+        ("snapshot_digest".to_owned(),digest_value(&WireV1::digest_checked_wire(&corrected))),
+        ("source_version".to_owned(),Value::Text("2".to_owned())),
+        ("execution".to_owned(),Value::Text("NO_NEW_EXECUTION".to_owned())),
+    ].into_iter().collect()))
+}
+
 impl Api4B5C3ADE17C6 for CliV1 {
     fn run_fixture(argv: &[String]) -> Outcome<CliReply> { reply(command(argv)) }
 }
