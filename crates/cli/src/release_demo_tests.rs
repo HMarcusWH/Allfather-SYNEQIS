@@ -159,3 +159,58 @@ fn withheld_evidence_blocks_a_reserved_release() {
     assert!(!f.destination.exists());
     assert_eq!(f.count("release_publications"),0);
 }
+
+#[test]
+fn corrected_source_cut_preserves_original_rows_and_replays() {
+    let dir=Directory::new();
+    let scope=ok(scope());
+    let (original,_)=ok(fixture_plan(&dir.0,&scope));
+    let path=dir.0.join("source.sqlite3");
+    let rows=|sql:&str|{
+        let mut db=ok(SqliteSession::open_read_only(&path));
+        ok(db.execute(sql,&[]))
+    };
+    let before=rows("SELECT * FROM fixture_rows ORDER BY position");
+    let grants=rows("SELECT * FROM fixture_grants ORDER BY grant_id");
+    let first=ok(versioned::correct(&dir.0,&dir.0.join("corrected.json")));
+    assert_eq!(RawDigest::of(&first),ok(RawDigest::from_hex(syneqis_release::CORRECTED_CUT_PIN)));
+    let all=rows("SELECT * FROM fixture_rows ORDER BY position");
+    assert_eq!(all.len(),6);
+    assert_eq!(&all[..3],before.as_slice());
+    assert_eq!(rows("SELECT * FROM fixture_grants ORDER BY grant_id"),grants);
+    assert_eq!(rows("SELECT count(*) FROM fixture_rows WHERE dispatch IS NOT NULL OR units!=0"),vec![vec![SqlValue::Integer(0)]]);
+    assert_eq!(ok(versioned::correct(&dir.0,&dir.0.join("retry.json"))),first);
+    assert_eq!(rows("SELECT * FROM fixture_rows ORDER BY position"),all);
+    let arg=|p:&std::path::Path|p.to_str().unwrap().to_owned();
+    let replay=dir.0.join("original-retry.json");
+    ok(super::super::fixture::command(&[
+        "--case".into(),"T04-foreign-workspace".into(),"--db".into(),arg(&path),
+        "--snapshot".into(),arg(&replay),"--trace".into(),arg(&dir.0.join("source-trace")),
+        "--release".into(),"n10-fixture".into(),
+    ]));
+    assert_eq!(fs::read(replay).unwrap(),original);
+    assert!(matches!(syneqis_release::prepare_fixture(&scope,&first),Err(Fault{code:FaultCode::Conflict,..})));
+}
+
+#[test]
+fn corrected_source_requires_the_exact_predecessor() {
+    let dir=Directory::new();
+    let scope=ok(scope());
+    let (original,_)=ok(fixture_plan(&dir.0,&scope));
+    let path=dir.0.join("source.sqlite3");
+    let before={
+        let mut db=ok(SqliteSession::open_read_only(&path));
+        ok(db.execute("SELECT * FROM fixture_rows ORDER BY position",&[]))
+    };
+    let arg=|p:&std::path::Path|p.to_str().unwrap().to_owned();
+    let target=dir.0.join("wrong-pin.json");
+    let command=[
+        "--db".into(),arg(&path),"--predecessor".into(),arg(&dir.0.join("source-cut.json")),
+        "--predecessor-sha256".into(),"0".repeat(64),"--snapshot".into(),arg(&target),
+    ];
+    assert!(matches!(super::super::fixture::correct_t04(&command),Err(Fault{code:FaultCode::Identity,..})));
+    assert!(!target.exists());
+    let mut db=ok(SqliteSession::open_read_only(&path));
+    assert_eq!(ok(db.execute("SELECT * FROM fixture_rows ORDER BY position",&[])),before);
+    assert_eq!(fs::read(dir.0.join("source-cut.json")).unwrap(),original);
+}

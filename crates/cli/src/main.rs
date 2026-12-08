@@ -193,6 +193,7 @@ impl ApiA35A356E7C04 for CliV1 {
         let result = match argv.split_first().map(|(verb, args)| (verb.as_str(), args)) {
             Some(("intake-demo", args)) => intake_demo::run(args),
             Some(("release-demo", args)) => release_demo::run(args),
+            Some(("release-version-demo", args)) => release_demo::run_versioned(args),
             Some(("approval-demo", args)) => approval_demo::run(args),
             Some(("adjudication-demo", args)) => adjudication_demo::run(args),
             Some(("mission-demo", args)) => mission_demo::run(args),
