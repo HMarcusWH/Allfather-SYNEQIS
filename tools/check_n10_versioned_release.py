@@ -132,3 +132,5 @@ def observe_versioned_release(cli,out):
         wrong=list(cmd);wrong[wrong.index("--bundle")+1]=out/"v1/release"/audience/"bundle"
         execute(wrong,20)
     print("N10 versioned release: two immutable source cuts, two approved publications, four v2 typed receipts, predecessor controls and no recipient promotion passed.")
+    from check_n10_versioned_recipient import observe_versioned_recipient
+    observe_versioned_recipient(cli,out,out/"versioned-recipient")
