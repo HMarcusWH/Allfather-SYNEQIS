@@ -671,7 +671,7 @@ fn verify_n10(argv: &[String]) -> VerifyResult<(u8, Vec<u8>)> {
         link_check,
     ];
     let inputs = ReceiptInputs { bundle, expected: expected_digest, policy: policy_pin,
-        trust: trust.as_ref().map(WireV1::digest_checked_wire),
+        trust: trust.as_ref().map(|value| WireV1::digest_checked_wire(value)),
         verifier: id(crate::receipt::RELEASE).map_err(parse_failure)?, at };
     let residual = Gap { code: id("SYNTHETIC_N10_T04_ONLY").map_err(parse_failure)?, reference: None,
         detail: "Fixed public synthetic T04 audience trace only; no native preimage, live authority, partner receipt or assessment established.".to_owned(),

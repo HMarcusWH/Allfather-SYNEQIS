@@ -202,7 +202,7 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
         return Err(fault(FaultCode::Identity));
     }
     let trust: Option<HandoffTrust> = trust_path.map(read_wire).transpose()?;
-    let trust_digest = trust.as_ref().map(WireV1::digest_checked_wire);
+    let trust_digest = trust.as_ref().map(|value| WireV1::digest_checked_wire(value));
     match trust_digest.as_ref() {
         Some(pin) if hex(&pin.sha256) == flags["--trust-sha256"] => (),
         None if flags["--trust-sha256"] == "none" => (),
