@@ -1,9 +1,11 @@
-use crate::{Api6E83CB2A0868, IntakeState, Intent, RecipientStore, RecipientTx, RecipientV1};
+use crate::audience::{N10Admission, Namespace};
+use crate::{Api6E83CB2A0868, IntakeState, Intent, Prerequisites, RecipientStore, RecipientTx, RecipientV1};
 use std::path::{Path, PathBuf};
 use syneqis_storage::{prepare_database_path, SqlValue, SqliteSession};
 use syneqis_wire::*;
 
 const MIGRATION: &str = include_str!("../migrations/001_intake.sql");
+const N10_INITIALIZER: &str = include_str!("../migrations/002_n10_intake.sql");
 const SCHEMA: &str = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name";
 const FIND_INTENT: &str = "SELECT intent_id,key_json,envelope_digest,bundle_digest,expected_digest,policy_digest,trust_digest,verifier_release,observed_at,receipt_digest,state FROM intake_intents WHERE key_json=?";
 const FIND_ACK: &str = "SELECT ack_id,ack_json FROM acknowledgements WHERE intent_id=?";
@@ -70,7 +72,7 @@ fn expect_rows(session: &mut SqliteSession, sql: &str, rows: &[Vec<SqlValue>]) -
 #[derive(PartialEq, Eq)]
 enum SchemaState { Fresh, Compatible }
 
-fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>]) -> Outcome<SchemaState> {
+fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_number: i64) -> Outcome<SchemaState> {
     empty(session.execute("BEGIN", &[])?)?;
     let result = (|| {
         let application = session.execute("PRAGMA application_id", &[])?;
@@ -82,7 +84,7 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>]) -> Outcome<
             return Ok(SchemaState::Fresh);
         }
         if application != [vec![SqlValue::Integer(1_398_361_682)]]
-            || version != [vec![SqlValue::Integer(1)]] || schema != expected
+            || version != [vec![SqlValue::Integer(version_number)]] || schema != expected
         {
             return Err(storage());
         }
@@ -94,21 +96,35 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>]) -> Outcome<
     result.and_then(|state| { rollback?; Ok(state) })
 }
 
-struct Store { path: PathBuf }
+struct Store {
+    path: PathBuf,
+    namespace: Namespace,
+    admission: Option<N10Admission>,
+    prepared_intake: Option<Vec<SqlValue>>,
+}
 
 impl Store {
-    fn open(path: &Path) -> Outcome<Self> {
+    fn open(path: &Path, namespace: Namespace, admission: Option<N10Admission>) -> Outcome<Self> {
         let path = prepare_database_path(path)?;
+        // The v2 profile stores the canonical audience/release/subject
+        // composite in key_json. Its version is distinct even though the
+        // append-only tables and transaction protocol remain identical.
+        // Never reinterpret or migrate an existing v1 database implicitly.
+        let migration = match namespace {
+            Namespace::Legacy => MIGRATION,
+            Namespace::N10(_) => N10_INITIALIZER,
+        };
+        let version = namespace.schema_version();
         let mut expected = SqliteSession::in_memory()?;
-        expected.migrate(MIGRATION)?;
+        expected.migrate(migration)?;
         let expected = expected.execute(SCHEMA, &[])?;
         let mut session = SqliteSession::open(&path)?;
-        if classify(&mut session, &expected)? == SchemaState::Fresh {
-            let migrate = session.migrate(MIGRATION);
+        if classify(&mut session, &expected, version)? == SchemaState::Fresh {
+            let migrate = session.migrate(migration);
             // Re-open even on a failed delivery; another process may have initialized it.
             drop(session);
             session = SqliteSession::open(&path)?;
-            if !matches!(classify(&mut session, &expected), Ok(SchemaState::Compatible)) {
+            if !matches!(classify(&mut session, &expected, version), Ok(SchemaState::Compatible)) {
                 migrate?;
                 return Err(storage());
             }
@@ -117,7 +133,7 @@ impl Store {
         expect_rows(&mut session, "PRAGMA synchronous", &[vec![SqlValue::Integer(2)]])?;
         expect_rows(&mut session, "PRAGMA foreign_keys", &[vec![SqlValue::Integer(1)]])?;
         expect_rows(&mut session, "PRAGMA busy_timeout", &[vec![SqlValue::Integer(10_000)]])?;
-        Ok(Self { path })
+        Ok(Self { path, namespace, admission, prepared_intake: None })
     }
 }
 
@@ -129,15 +145,37 @@ struct Readback {
 
 struct Transaction {
     path: PathBuf,
+    namespace: Namespace,
+    prepared_intake: Option<Vec<SqlValue>>,
     session: Option<SqliteSession>,
     writes: Vec<Readback>,
 }
 
 impl RecipientStore for Store {
+    fn intake_identity(&self, subject: &NativeRef, package: &FrozenPackage) -> Outcome<Id> {
+        self.namespace.intake_identity(subject, package)
+    }
+
+    fn prepare_intake(&mut self, intent: &Intent, package: &FrozenPackage,
+        receipt: &Receipt, prerequisites: &Prerequisites) -> Outcome<()>
+    {
+        self.prepared_intake = None;
+        if matches!(self.namespace, Namespace::N10(_)) {
+            let admission = self.admission.as_ref().ok_or_else(missing)?;
+            admission.validate(self.namespace, intent, package, receipt, prerequisites)?;
+            self.prepared_intake = Some(intent_row(intent,self.namespace)?);
+        }
+        Ok(())
+    }
+
+    fn require_review_profile(&self) -> Outcome<()> { self.namespace.require_review_profile() }
+
     fn begin(&mut self) -> Outcome<Box<dyn RecipientTx + '_>> {
+        let prepared_intake = self.prepared_intake.take();
         let mut session = SqliteSession::open(&self.path)?;
         empty(session.execute("BEGIN IMMEDIATE", &[])?)?;
-        Ok(Box::new(Transaction { path: self.path.clone(), session: Some(session), writes: Vec::new() }))
+        Ok(Box::new(Transaction { path: self.path.clone(), namespace: self.namespace,
+            prepared_intake, session: Some(session), writes: Vec::new() }))
     }
 }
 
@@ -157,7 +195,7 @@ impl Transaction {
 
     fn require_intent(&mut self, offered: &Intent) -> Outcome<Intent> {
         let durable = self.find_intent(&offered.key)?.ok_or_else(missing)?;
-        if intent_row(&durable)? != intent_row(offered)? { return Err(identity()); }
+        if intent_row(&durable, self.namespace)? != intent_row(offered, self.namespace)? { return Err(identity()); }
         Ok(durable)
     }
 
@@ -165,7 +203,7 @@ impl Transaction {
         single(self.query(FIND_ACK, &[text(intent.id.as_str())])?)?.map(|row| {
             let [SqlValue::Text(id), SqlValue::Blob(encoded)] = row.as_slice() else { return Err(storage()); };
             let ack = checked::<Ack>(encoded)?;
-            if ack_id(&ack, intent).map_err(|_| storage())? != *id { return Err(storage()); }
+            if ack_id(&ack, intent, self.namespace).map_err(|_| storage())? != *id { return Err(storage()); }
             Ok(ack)
         }).transpose()
     }
@@ -182,10 +220,6 @@ fn checked<T: FromCheckedWire + WireRead>(bytes: &[u8]) -> Outcome<T> {
     Ok(decoded)
 }
 
-fn intent_id(subject: &NativeRef) -> String {
-    format!("intent-{}", hex(&WireV1::digest_checked_wire(subject).sha256))
-}
-
 fn digest_as_text(value: &Digest) -> Outcome<SqlValue> {
     if !matches!(value.profile, DigestProfile::Wire) { return Err(identity()); }
     Ok(SqlValue::Text(hex(&value.sha256)))
@@ -196,15 +230,15 @@ fn digest_from_text(value: &str) -> Outcome<Digest> {
     Ok(Digest { profile: DigestProfile::Wire, sha256 })
 }
 
-fn intent_row(intent: &Intent) -> Outcome<Vec<SqlValue>> {
-    if intent.id.as_str() != intent_id(&intent.key) { return Err(identity()); }
+fn intent_row(intent: &Intent, namespace: Namespace) -> Outcome<Vec<SqlValue>> {
+    if intent.id.as_str() != namespace.id(&intent.key)? { return Err(identity()); }
     let state = match intent.state {
         IntakeState::Received => "RECEIVED",
         IntakeState::Pending => "PENDING",
         _ => return Err(invalid_transition()),
     };
     Ok(vec![
-        text(intent.id.as_str()), blob(intent.key.canonical_wire_bytes()),
+        text(intent.id.as_str()), blob(&namespace.key(&intent.key)?),
         digest_as_text(&intent.envelope_digest)?, digest_as_text(&intent.inputs.bundle)?,
         digest_as_text(&intent.inputs.expected)?, digest_as_text(&intent.inputs.policy)?,
         intent.inputs.trust.as_ref().map(digest_as_text).transpose()?.unwrap_or(SqlValue::Null),
@@ -213,12 +247,12 @@ fn intent_row(intent: &Intent) -> Outcome<Vec<SqlValue>> {
     ])
 }
 
-fn stored_intent(row: &[SqlValue]) -> Outcome<Intent> {
+fn stored_intent(row: &[SqlValue], namespace: Namespace) -> Outcome<Intent> {
     use SqlValue::{Blob, Text};
     let [Text(id), Blob(subject), Text(envelope), Text(bundle), Text(expected), Text(policy), trust,
          Text(verifier), Text(at), Text(receipt), Text(state)] = row else { return Err(storage()); };
-    let key = checked::<NativeRef>(subject)?;
-    if *id != intent_id(&key) { return Err(storage()); }
+    let key = namespace.decode_key(subject).map_err(|_| storage())?;
+    if *id != namespace.id(&key).map_err(|_| storage())? { return Err(storage()); }
     let trust = match trust {
         SqlValue::Null => None,
         Text(trust) => Some(digest_from_text(trust)?),
@@ -259,7 +293,7 @@ fn binding_digest_matches(value: Option<&Value>, digest: &Digest) -> bool {
         && field_text(value, "hex") == Some(&hex(&digest.sha256))
 }
 
-fn ack_id(ack: &Ack, intent: &Intent) -> Outcome<String> {
+fn ack_id(ack: &Ack, intent: &Intent, namespace: Namespace) -> Outcome<String> {
     let value = WireV1::parse_strict(ack.canonical_wire_bytes(), &limits())?;
     if field_text(&value, "state") != Some("ACKNOWLEDGED")
         || field_text(&value, "intake_key") != Some(intent.id.as_str())
@@ -270,6 +304,7 @@ fn ack_id(ack: &Ack, intent: &Intent) -> Outcome<String> {
     {
         return Err(identity());
     }
+    namespace.validate_local_ack(intent,&value)?;
     field_text(&value, "ack_id").map(str::to_owned).ok_or_else(identity)
 }
 
@@ -319,8 +354,9 @@ fn same_event(left: &VersionEvent, right: &VersionEvent) -> bool {
 
 impl RecipientTx for Transaction {
     fn find_intent(&mut self, subject: &NativeRef) -> Outcome<Option<Intent>> {
-        single(self.query(FIND_INTENT, &[blob(subject.canonical_wire_bytes())])?)?
-            .map(|row| stored_intent(&row)).transpose()
+        let key = self.namespace.key(subject)?;
+        single(self.query(FIND_INTENT, &[blob(&key)])?)?
+            .map(|row| stored_intent(&row, self.namespace)).transpose()
     }
 
     fn find_ack(&mut self, intent: &Intent) -> Outcome<Option<Ack>> {
@@ -329,9 +365,14 @@ impl RecipientTx for Transaction {
     }
 
     fn append_intent(&mut self, intent: &Intent) -> Outcome<SameKey<Intent>> {
-        let desired = intent_row(intent)?;
+        let desired = intent_row(intent, self.namespace)?;
+        if matches!(self.namespace, Namespace::N10(_))
+            && self.prepared_intake.take().as_ref() != Some(&desired)
+        {
+            return Err(missing());
+        }
         if let Some(existing) = self.find_intent(&intent.key)? {
-            if intent_row(&existing)?[..10] == desired[..10] { return Ok(SameKey::Existing(existing)); }
+            if intent_row(&existing, self.namespace)?[..10] == desired[..10] { return Ok(SameKey::Existing(existing)); }
             let parameters = vec![desired[0].clone(), desired[2].clone(), desired[9].clone()];
             if single(self.query(FIND_EVENT, &parameters)?)?.is_none() {
                 self.append(
@@ -353,12 +394,12 @@ impl RecipientTx for Transaction {
             &desired,
             Readback { sql: FIND_INTENT, parameters: vec![desired[1].clone()], row: desired.clone() },
         )?;
-        Ok(SameKey::Created(stored_intent(&desired)?))
+        Ok(SameKey::Created(stored_intent(&desired, self.namespace)?))
     }
 
     fn append_ack(&mut self, intent: &Intent, ack: &Ack) -> Outcome<Ack> {
         let durable = self.require_intent(intent)?;
-        let id = ack_id(ack, &durable)?;
+        let id = ack_id(ack, &durable, self.namespace)?;
         if let Some(original) = self.stored_ack(&durable)? {
             if original.canonical_wire_bytes() != ack.canonical_wire_bytes() { return Err(conflict()); }
             return Ok(original);
@@ -378,6 +419,7 @@ impl RecipientTx for Transaction {
     }
 
     fn append_disposition(&mut self, review: &Review) -> Outcome<()> {
+        self.namespace.require_review_profile()?;
         let body = WireV1::parse_strict(review.canonical_wire_bytes(), &limits())?;
         let digest = field(&body, "receipt_digest").ok_or_else(identity)?;
         let value = field_text(digest, "hex").ok_or_else(identity)?;
@@ -385,7 +427,7 @@ impl RecipientTx for Transaction {
         let key = match rows.as_slice() {
             [] => return Err(missing()),
             [row] => match row.as_slice() {
-                [SqlValue::Blob(key)] => checked::<NativeRef>(key)?,
+                [SqlValue::Blob(key)] => self.namespace.decode_key(key).map_err(|_| storage())?,
                 _ => return Err(storage()),
             },
             _ => return Err(identity()),
@@ -394,6 +436,7 @@ impl RecipientTx for Transaction {
     }
 
     fn append_bound_disposition(&mut self, subject: &NativeRef, review: &Review) -> Outcome<()> {
+        self.namespace.require_review_profile()?;
         let intent = self.find_intent(subject)?.ok_or_else(missing)?;
         let (review_id, predecessor) = review_fields(review, &intent)?;
         let query = vec![text(&review_id)];
@@ -432,6 +475,7 @@ impl RecipientTx for Transaction {
     }
 
     fn append_withdrawal(&mut self, subject: &NativeRef, review_id: &Id, event: &VersionEvent) -> Outcome<SameKey<()>> {
+        self.namespace.require_review_profile()?;
         let intent = self.find_intent(subject)?.ok_or_else(missing)?;
         if self.scoped_review(&intent, FIND_BOUND, review_id)?.is_none() { return Err(missing()); }
         if let Some(original) = self.find_withdrawal(subject, review_id)? {
@@ -473,11 +517,45 @@ impl RecipientTx for Transaction {
 }
 
 impl Api6E83CB2A0868 for RecipientV1 {
-    fn open(path: &Path) -> Outcome<Box<dyn RecipientStore>> { Ok(Box::new(Store::open(path)?)) }
+    fn open(path: &Path) -> Outcome<Box<dyn RecipientStore>> { Ok(Box::new(Store::open(path, Namespace::Legacy, None)?)) }
     fn begin(store: &mut dyn RecipientStore) -> Outcome<Box<dyn RecipientTx + '_>> { store.begin() }
     fn commit(tx: Box<dyn RecipientTx + '_>) -> Outcome<()> { tx.commit() }
     fn rollback(tx: Box<dyn RecipientTx + '_>) -> Outcome<()> { tx.rollback() }
     fn append_intent(tx: &mut dyn RecipientTx, intent: &Intent) -> Outcome<SameKey<Intent>> { tx.append_intent(intent) }
     fn append_ack(tx: &mut dyn RecipientTx, intent: &Intent, ack: &Ack) -> Outcome<Ack> { tx.append_ack(intent, ack) }
     fn append_disposition(tx: &mut dyn RecipientTx, review: &Review) -> Outcome<()> { tx.append_disposition(review) }
+}
+
+pub(crate) fn open_n10(path: &Path, namespace: Namespace, admission: Option<N10Admission>) -> Outcome<Box<dyn RecipientStore>> {
+    Ok(Box::new(Store::open(path, namespace, admission)?))
+}
+
+#[cfg(test)]
+mod initializer_tests {
+    use super::*;
+
+    fn ok<T>(result: Outcome<T>) -> T {
+        result.unwrap_or_else(|_| panic!("recipient initializer regression"))
+    }
+
+    #[test]
+    fn exact_release_initializers_are_admitted_but_modified_scripts_are_not() {
+        for (script, version) in [(MIGRATION, 1_i64), (N10_INITIALIZER, 2_i64)] {
+            let mut session = ok(SqliteSession::in_memory());
+            let modified = format!("{script}\n");
+            assert!(matches!(session.migrate(&modified), Err(Fault { code: FaultCode::Storage, .. })));
+            assert_eq!(ok(session.execute("PRAGMA user_version", &[])),
+                vec![vec![SqlValue::Integer(0)]]);
+            assert!(ok(session.execute(SCHEMA, &[])).is_empty());
+            ok(session.migrate(script));
+            assert_eq!(ok(session.execute("PRAGMA application_id", &[])),
+                vec![vec![SqlValue::Integer(1_398_361_682)]]);
+            assert_eq!(ok(session.execute("PRAGMA user_version", &[])),
+                vec![vec![SqlValue::Integer(version)]]);
+            assert_eq!(ok(session.execute("PRAGMA integrity_check", &[])),
+                vec![vec![text("ok")]]);
+            assert!(ok(session.execute("PRAGMA foreign_key_check", &[])).is_empty());
+            assert!(!ok(session.execute(SCHEMA, &[])).is_empty());
+        }
+    }
 }

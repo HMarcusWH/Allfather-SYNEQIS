@@ -17,10 +17,11 @@ from pathlib import Path
 import sqlite3
 import sys
 
-# MIGRATE accepts only the two release-owned scripts.
+# MIGRATE accepts only the exact release-owned scripts (including N10's separate inbox schema).
 MIGRATIONS = {
     "d520bff570593b0f89aa3ea061826c02583653db61affdec4c0127743e0b879e",
     "889281ca037ca707b4c8ed82959c6156cdc2282042a2ea487f07d2b5069ac20d",
+    "9d9b473e2057fe77710d8cb2d33b687dd0536828e3a788c666b9266ddbb9695c",
 }
 
 

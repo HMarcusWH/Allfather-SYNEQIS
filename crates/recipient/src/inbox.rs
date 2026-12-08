@@ -1,5 +1,5 @@
 use crate::error::fault;
-use crate::receipt_binding::{field, hexadecimal, limits, read, receipt_state, ref_set, same_digest, same_optional, verify_coverage};
+use crate::receipt_binding::{field, limits, read, receipt_state, ref_set, same_digest, same_optional, verify_coverage};
 use crate::{Api16E0A1C8ADD9, Api79AE0833C1C6, Intent, Prerequisites, RecipientStore, RecipientTx, RecipientV1};
 use syneqis_wire::*;
 
@@ -41,14 +41,14 @@ impl Api16E0A1C8ADD9 for RecipientV1 {
             return Err(fault(FaultCode::Identity));
         }
         verify_coverage(package, &value)?;
-        let subject_digest = WireV1::digest_checked_wire(subject);
         let intent = Intent {
-            id: Id::try_from_text(&format!("intent-{}", hexadecimal(&subject_digest.sha256)))?,
+            id: store.intake_identity(subject, package)?,
             key: NativeRef::try_from_wire(subject.canonical_wire_bytes(), &limits())?,
             envelope_digest: WireV1::digest_checked_wire(member.envelope()),
             receipt_digest: WireV1::digest_checked_wire(receipt), inputs,
             state: receipt_state(&value)?,
         };
+        store.prepare_intake(&intent, package, receipt, prerequisites)?;
         transact(store, |tx| tx.append_intent(&intent))
     }
 }
