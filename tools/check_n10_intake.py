@@ -250,6 +250,27 @@ def observe_receiving(cli, root, work):
     refused(ack_args(inbox,limited,limited_ack,limited_pin))
     refused(ack_args(inbox,limited,full_ack,full_pin))
     refused(ack_args(inbox,full,full_ack,"0"*64))
+    # A caller cannot turn a fixture acknowledgement into a partner claim.
+    native_claim=copy.deepcopy(full_value)
+    native_claim["native_record_id"]="claimed-partner-native-record"
+    native_claim_path=work/"claimed-native-ack.json"
+    refused(ack_args(inbox,full,native_claim_path,write_new(native_claim_path,native_claim)))
+    # Correctly shaped, newly pinned receipt which tries to relabel the
+    # limited audience's two withheld required records as complete.
+    fabricated=copy.deepcopy(expected_receipt(limited,trust(limited)))
+    for index in (2,3):
+        fabricated["checks"][index]["status"]="VALID"
+        fabricated["checks"][index]["gap"]=None
+    del fabricated["receipt_id"]
+    fabricated["receipt_id"]="vr-"+sha(canon(fabricated))
+    fabricated_path=work/"fabricated-complete-limited.json"
+    fabricated_pin=write_new(fabricated_path,fabricated)
+    group,policy_path=inputs[limited]
+    _,_,trust_path,trust_pin=cases[(limited,"trusted")]
+    refused([cli,"n10-intake","--audience",limited,"--bundle",group/"bundle",
+        "--receipt",fabricated_path,"--receipt-sha256",fabricated_pin,
+        "--expected",group/"expected.json","--policy",policy_path,
+        "--trust",trust_path,"--trust-sha256",trust_pin,"--db",inbox])
     first=execute(ack_args(inbox,full,full_ack,full_pin),0)
     require(first["state"]=="ACKNOWLEDGED" and first["scope"]=="SYNTHETIC_LOCAL_ONLY"
             and first["native_partner_acknowledgement"]=="NOT_ASSESSED","local acknowledgement overclaimed")

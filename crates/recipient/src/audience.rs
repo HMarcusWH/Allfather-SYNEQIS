@@ -207,7 +207,8 @@ impl N10Admission {
         };
         let trusted = self.trust_eligible(&inputs)?;
         let status = if full { "VALID" } else { "INCOMPLETE" };
-        if as_text(field(trust_check,"status")?)? != if trusted { "VALID" } else { "UNVERIFIED" }
+        let trust_status = if trusted { "VALID" } else { "UNVERIFIED" };
+        if as_text(field(trust_check,"status")?)? != trust_status
             || as_text(field(coverage_check,"status")?)? != status
             || as_text(field(links_check,"status")?)? != status
         {
@@ -249,6 +250,107 @@ impl crate::RecipientV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn ok<T>(value: Outcome<T>) -> T {
+        value.unwrap_or_else(|_| panic!("N10 boundary fixture failed"))
+    }
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            static SERIAL: AtomicU64 = AtomicU64::new(0);
+            for _ in 0..64 {
+                let serial = SERIAL.fetch_add(1,Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "syneqis-recipient-boundary-{}-{serial}",std::process::id()));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    Err(e) => panic!("test scratch creation: {e}"),
+                }
+            }
+            panic!("test scratch exhausted")
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    fn digest(byte: u8) -> Digest {
+        Digest { profile: DigestProfile::Wire, sha256: [byte;32] }
+    }
+
+    fn intent(namespace: Namespace) -> Intent {
+        let subject = ok(NativeRef::try_from_wire(SUBJECT,&limits()));
+        Intent {
+            id: ok(Id::try_from_text(&ok(namespace.id(&subject)))),
+            key: subject,
+            envelope_digest: digest(1), receipt_digest: digest(2),
+            inputs: ReceiptInputs { bundle: digest(3), expected: digest(4),
+                policy: digest(5), trust: Some(digest(6)),
+                verifier: ok(Id::try_from_text(VERIFIER)),
+                at: ok(Timestamp::try_from_text(CLOCK)) },
+            state: crate::IntakeState::Received,
+        }
+    }
+
+    #[test]
+    fn direct_n10_transaction_cannot_append_without_validated_receipt_basis() {
+        let scratch = Scratch::new();
+        let db = scratch.0.join("inbox.sqlite3");
+        let namespace = ok(n10("review-full"));
+        let offered = intent(namespace);
+        // Even a well-formed row, carrying the right namespaced identity,
+        // is not a checked receipt admission. Read/ack openers cannot write it.
+        for mut store in [
+            ok(RecipientV1::open_n10_audience(&db,"review-full")),
+            ok(RecipientV1::open_n10_intake(&db,"review-full",&offered.receipt_digest,None,None)),
+        ] {
+            assert!(matches!(store.require_review_profile(),
+                Err(Fault { code: FaultCode::Unsupported, .. })));
+            let mut tx = ok(store.begin());
+            assert!(matches!(tx.append_intent(&offered),
+                Err(Fault { code: FaultCode::MissingPrerequisite, .. })));
+            assert!(ok(tx.find_intent(&offered.key)).is_none());
+            ok(tx.commit());
+        }
+        let mut reopened = ok(RecipientV1::open_n10_audience(&db,"review-full"));
+        let mut tx = ok(reopened.begin());
+        assert!(ok(tx.find_intent(&offered.key)).is_none());
+        ok(tx.rollback());
+        assert!(Namespace::Legacy.require_review_profile().is_ok());
+    }
+
+    #[test]
+    fn n10_acknowledgement_is_local_and_namespaced_at_storage_boundary() {
+        let full = ok(n10("review-full"));
+        let limited = ok(n10("review-limited"));
+        let offered = intent(full);
+        let value = |id: String| Value::Object([
+            ("native_record_id".to_owned(),Value::Text(id))
+        ].into_iter().collect());
+        let local = value(format!("local-synthetic-{}",offered.id.as_str()));
+        assert!(full.validate_local_ack(&offered,&local).is_ok());
+        assert!(matches!(limited.validate_local_ack(&offered,&local),
+            Err(Fault { code: FaultCode::Scope, .. })));
+        let claimed_native = value("partner-native-record".to_owned());
+        assert!(matches!(full.validate_local_ack(&offered,&claimed_native),
+            Err(Fault { code: FaultCode::Scope, .. })));
+        assert!(Namespace::Legacy.validate_local_ack(&offered,&claimed_native).is_ok());
+    }
+
+    #[test]
+    fn admission_rejects_unpaired_trust_pin_and_non_wire_receipt_pin() {
+        assert!(N10Admission::new(&digest(1),None,None).is_ok());
+        assert!(matches!(N10Admission::new(&digest(1),None,Some(&digest(2))),
+            Err(Fault { code: FaultCode::Identity, .. })));
+        let raw = Digest { profile: DigestProfile::Raw, sha256: [1;32] };
+        assert!(matches!(N10Admission::new(&raw,None,None),
+            Err(Fault { code: FaultCode::Identity, .. })));
+    }
+
     #[test]
     fn original_reference_and_versioned_audience_keys_do_not_collapse() {
         let subject=NativeRef::try_from_wire(SUBJECT,&limits()).unwrap_or_else(|_|panic!("fixture"));
