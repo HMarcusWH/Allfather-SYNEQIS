@@ -8,6 +8,7 @@ mod audience;
 mod corrections;
 mod error;
 mod handoff;
+pub mod governed_review;
 mod inbox;
 mod mapping;
 mod receipt_binding;

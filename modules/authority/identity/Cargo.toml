@@ -6,6 +6,7 @@ rust-version = "1.85.1"
 publish = false
 
 [dependencies]
+syneqis-recipient = { path = "../../../crates/recipient" }
 syneqis-release = { path = "../../release" }
 syneqis-monitoring = { path = "../../intake/monitoring" }
 syneqis-decision-records = { path = "../../decision/records" }

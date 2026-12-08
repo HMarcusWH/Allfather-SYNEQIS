@@ -1,0 +1,498 @@
+//! N10 initial review under current recipient-owned N03 authority.
+//! The existing P05 inbox is an immutable evidence source, not a second
+//! writable review ledger. No cached evaluation or public grant is accepted.
+use super::{b,create_schema,history_schema,identity_schema,n,number,object,policy_value,
+    one,storage,t,verify_schema,Evaluation,IssuedSession,LocalAuthority,SessionSecret};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path,PathBuf};
+use syneqis_kernel::{OperatorId,ProductScope,RawDigest,SourceSystemId,TenantId,WorkspaceId};
+use syneqis_recipient::governed_review::{self,Basis,BINDING_ID};
+pub use syneqis_recipient::governed_review::{Audience,Disposition};
+use syneqis_storage::{SqlValue,SqliteSession};
+use syneqis_wire::{Api43BE90E95A9E,ApiC3938B54D1E7,Digest,DigestProfile,Fault,FaultCode,
+    FromCheckedWire,Id,Limits,Outcome,Receipt,Review,ValidatedText,Value,WireRead,WireV1};
+
+const APP_ID:i64=0x53595256; // SYRV: recipient-owned review authority, not producer SYNA.
+const VERSION:i64=1;
+pub const FULL_PERMISSION:&str="recipient.review.full";
+pub const LIMITED_PERMISSION:&str="recipient.review.limited";
+const TABLES:&[(&str,&str)]=&[
+    ("recipient_review_config","CREATE TABLE recipient_review_config (singleton INTEGER PRIMARY KEY CHECK(singleton=1), inbox_path TEXT NOT NULL, inbox_device TEXT NOT NULL, inbox_inode TEXT NOT NULL) STRICT"),
+    ("recipient_initial_reviews","CREATE TABLE recipient_initial_reviews (review_id TEXT PRIMARY KEY NOT NULL, intent_id TEXT NOT NULL UNIQUE, audience TEXT NOT NULL CHECK(audience IN ('review-full','review-limited')), key_json BLOB NOT NULL, envelope_digest BLOB NOT NULL CHECK(length(envelope_digest)=32), receipt_digest BLOB NOT NULL CHECK(length(receipt_digest)=32), receipt_json BLOB NOT NULL, binding_json BLOB NOT NULL, evidence_status TEXT NOT NULL CHECK(evidence_status IN ('VALID','INCOMPLETE','UNVERIFIED')), intake_state TEXT NOT NULL CHECK(intake_state IN ('RECEIVED','PENDING')), review_json BLOB NOT NULL, review_digest BLOB NOT NULL CHECK(length(review_digest)=32), request_digest BLOB NOT NULL CHECK(length(request_digest)=32), authority_position INTEGER NOT NULL UNIQUE REFERENCES authority_evaluations(position)) STRICT"),
+    ("recipient_review_attempts","CREATE TABLE recipient_review_attempts (authority_position INTEGER PRIMARY KEY REFERENCES authority_evaluations(position), audience TEXT NOT NULL CHECK(audience IN ('review-full','review-limited')), offered_intent TEXT NOT NULL, receipt_pin BLOB NOT NULL CHECK(length(receipt_pin)=32), request_digest BLOB NOT NULL CHECK(length(request_digest)=32), result TEXT NOT NULL, review_id TEXT REFERENCES recipient_initial_reviews(review_id), CHECK((result IN ('CREATED','EXISTING'))=(review_id IS NOT NULL))) STRICT"),
+];
+const INSERT_GUARD:&str="CREATE TRIGGER recipient_initial_review_authority BEFORE INSERT ON recipient_initial_reviews WHEN NOT EXISTS (SELECT 1 FROM authority_evaluations e JOIN authority_sessions s ON e.session_id=s.session_id AND e.actor=s.actor WHERE e.position=NEW.authority_position AND e.reason='GRANTED' AND e.generation=s.generation AND e.generation=(SELECT max(generation) FROM authority_policies) AND s.issued_at<=e.evaluated_at AND e.evaluated_at<s.expires_at AND NOT EXISTS (SELECT 1 FROM authority_revocations v WHERE v.session_id=s.session_id) AND NOT EXISTS (SELECT 1 FROM recipient_review_attempts a WHERE a.authority_position=e.position) AND e.source_system='fixture-source' AND e.tenant='tenant-a' AND e.workspace='lab-b' AND e.permission=CASE NEW.audience WHEN 'review-full' THEN 'recipient.review.full' WHEN 'review-limited' THEN 'recipient.review.limited' END) BEGIN SELECT RAISE(ABORT, 'missing exact recipient review authority'); END";
+const FIND:&str="SELECT review_id,intent_id,audience,key_json,envelope_digest,receipt_digest,receipt_json,binding_json,evidence_status,intake_state,review_json,review_digest,request_digest,authority_position FROM recipient_initial_reviews WHERE intent_id=?";
+
+fn fault(code:FaultCode)->Fault { Fault{code,locus:None} }
+fn permission(audience:Audience)->&'static str {
+    match audience { Audience::Full=>FULL_PERMISSION,Audience::Limited=>LIMITED_PERMISSION }
+}
+
+pub fn fixture_scope()->Outcome<ProductScope> {
+    Ok(ProductScope{source_system:SourceSystemId::parse("fixture-source")?,
+        tenant:TenantId::parse("tenant-a")?,workspace:Some(WorkspaceId::parse("lab-b")?)})
+}
+
+#[derive(PartialEq,Eq)]
+struct InboxIdentity { path:PathBuf,device:u64,inode:u64 }
+impl InboxIdentity {
+    fn capture(path:&Path)->Outcome<Self> {
+        let before=fs::symlink_metadata(path).map_err(|_|fault(FaultCode::Io))?;
+        if !before.is_file() || before.nlink()!=1 {return Err(fault(FaultCode::InvalidPath));}
+        let canonical=path.canonicalize().map_err(|_|fault(FaultCode::Io))?;
+        let after=fs::symlink_metadata(&canonical).map_err(|_|fault(FaultCode::Io))?;
+        if !after.is_file() || after.nlink()!=1 || (before.dev(),before.ino())!=(after.dev(),after.ino())
+            || canonical.to_str().is_none()
+        {return Err(fault(FaultCode::InvalidPath));}
+        Ok(Self{path:canonical,device:after.dev(),inode:after.ino()})
+    }
+    fn check(&self)->Outcome<()> {
+        if Self::capture(&self.path)?!=*self {return Err(fault(FaultCode::InconsistentCut));}
+        Ok(())
+    }
+    fn row(&self)->Outcome<Vec<SqlValue>> {
+        Ok(vec![t(self.path.to_str().ok_or_else(||fault(FaultCode::InvalidPath))?),
+            t(&self.device.to_string()),t(&self.inode.to_string())])
+    }
+    fn review_path(&self)->PathBuf {
+        let mut path=self.path.as_os_str().to_os_string();
+        path.push(".n10-review.sqlite3");
+        PathBuf::from(path)
+    }
+}
+
+fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
+    let mut schema=identity_schema();
+    schema.extend(history_schema(TABLES));
+    schema.push(("recipient_initial_review_authority".to_owned(),INSERT_GUARD.to_owned()));
+    match (number(db,"PRAGMA application_id")?,number(db,"PRAGMA user_version")?) {
+        (0,0)=>{
+            verify_schema(db,vec![])?;
+            create_schema(db,schema)?;
+            db.execute("PRAGMA application_id=0x53595256",&[])?;
+            db.execute("PRAGMA user_version=1",&[])?;
+            db.execute("INSERT INTO recipient_review_config(singleton,inbox_path,inbox_device,inbox_inode) VALUES(1,?,?,?)",&inbox.row()?)?;
+        },
+        (APP_ID,VERSION)=>verify_schema(db,schema)?,
+        _=>return Err(fault(FaultCode::Unsupported)),
+    }
+    let stored=one(db.execute("SELECT inbox_path,inbox_device,inbox_inode FROM recipient_review_config WHERE singleton=1",&[])?)?;
+    if stored!=inbox.row()? {return Err(fault(FaultCode::Identity));}
+    if db.execute("PRAGMA integrity_check",&[])?!=vec![vec![t("ok")]]
+        || !db.execute("PRAGMA foreign_key_check",&[])?.is_empty()
+    {return Err(storage());}
+    Ok(())
+}
+
+/// Only the trusted recipient host chooses the existing inbox. The single
+/// derived sibling DB holds both N03 authority and its sole N10 review ledger.
+/// Do not expose this administrative handle or its directory to requesters.
+/// File replacement, copying/restore, arbitrary SQL and administrator tampering
+/// are outside this first local fixture's authority boundary.
+pub struct RecipientReviewAuthority {
+    authority:LocalAuthority,
+    inbox:InboxIdentity,
+}
+
+#[derive(Clone,Copy)]
+pub struct ReviewRequest<'a> {
+    pub audience:Audience,
+    pub intent_id:&'a str,
+    pub receipt:&'a Receipt,
+    pub receipt_pin:&'a Digest,
+    pub disposition:Disposition,
+    pub reason:&'a str,
+}
+
+pub struct ReviewFinding {
+    pub authority:Evaluation,
+    pub result:String,
+    pub review:Option<Review>,
+    pub original_authority_position:Option<i64>,
+}
+
+fn request_digest(request:&ReviewRequest<'_>)->Outcome<RawDigest> {
+    // All offered inputs are independently committed; the authenticated actor
+    // is bound by the authority evaluation and the resulting review document.
+    Id::try_from_text(request.intent_id)?;
+    if !matches!(request.receipt_pin.profile,DigestProfile::Wire)
+        || request.reason.trim().is_empty() || request.reason.len()>1024
+    {return Err(fault(FaultCode::BadArguments));}
+    let actual=WireV1::digest_checked_wire(request.receipt);
+    let pin=RawDigest::of(request.receipt.canonical_wire_bytes());
+    // Wire and raw SHA-256 both hash these canonical bytes, but the offered
+    // profile is separately checked above.
+    if actual.sha256!=*pin.as_bytes() {return Err(fault(FaultCode::Identity));}
+    let value=Value::Object([
+        ("schema".to_owned(),Value::Text("syneqis-n10-initial-review/v1".to_owned())),
+        ("audience".to_owned(),Value::Text(request.audience.as_str().to_owned())),
+        ("intent_id".to_owned(),Value::Text(request.intent_id.to_owned())),
+        ("binding_id".to_owned(),Value::Text(BINDING_ID.to_owned())),
+        ("receipt_pin".to_owned(),Value::Text(hex(&request.receipt_pin.sha256))),
+        ("offered_receipt".to_owned(),Value::Text(hex(&actual.sha256))),
+        ("disposition".to_owned(),Value::Text(request.disposition.as_str().to_owned())),
+        ("reason".to_owned(),Value::Text(request.reason.to_owned())),
+    ].into_iter().collect());
+    Ok(RawDigest::of(&WireV1::canonical_wire(&value,&Limits::hard())?))
+}
+fn hex(bytes:&[u8;32])->String {
+    bytes.iter().map(|byte|format!("{byte:02x}")).collect()
+}
+
+fn finish(db:&mut SqliteSession,auth:Evaluation,request:&ReviewRequest<'_>,pin:&RawDigest,
+    result:&str,review:Option<(Review,i64,String)>)->Outcome<ReviewFinding>
+{
+    let review_id=review.as_ref().map(|(_,_,id)|t(id)).unwrap_or(SqlValue::Null);
+    let expected=vec![n(auth.position),t(request.audience.as_str()),t(request.intent_id),
+        b(&request.receipt_pin.sha256),b(pin.as_bytes()),t(result),review_id];
+    db.execute("INSERT INTO recipient_review_attempts(authority_position,audience,offered_intent,receipt_pin,request_digest,result,review_id) VALUES(?,?,?,?,?,?,?)",&expected)?;
+    if one(db.execute("SELECT authority_position,audience,offered_intent,receipt_pin,request_digest,result,review_id FROM recipient_review_attempts WHERE authority_position=?",&[n(auth.position)])?)?!=expected
+    {return Err(storage());}
+    let (review,position)=match review {Some((review,pos,_))=>(Some(review),Some(pos)),None=>(None,None)};
+    Ok(ReviewFinding{authority:auth,result:result.to_owned(),review,original_authority_position:position})
+}
+
+impl RecipientReviewAuthority {
+    pub fn open(inbox_path:&Path)->Outcome<Self> {
+        let inbox=InboxIdentity::capture(inbox_path)?;
+        governed_review::check_inbox(&inbox.path)?;
+        inbox.check()?;
+        let path=inbox.review_path();
+        // Reject symlink and hardlink aliases before opening. The recipient
+        // host exclusively controls the parent and recovery of these files.
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() || meta.nlink()!=1 =>return Err(fault(FaultCode::InvalidPath)),
+            Ok(_)=>(),
+            Err(err) if err.kind()==std::io::ErrorKind::NotFound=>(),
+            Err(_)=>return Err(fault(FaultCode::Io)),
+        }
+        let mut authority=LocalAuthority{db:SqliteSession::open(&path)?,poisoned:false};
+        authority.db.execute("PRAGMA recursive_triggers=ON",&[])?;
+        // WAL/FULL is a property of the authority+review transaction DB,
+        // not an attempt to coordinate two writable SQLite files.
+        if authority.db.execute("PRAGMA journal_mode=WAL",&[])?!=vec![vec![t("wal")]]
+            || number(&mut authority.db,"PRAGMA synchronous")?!=2
+            || number(&mut authority.db,"PRAGMA foreign_keys")?!=1
+        {return Err(storage());}
+        authority.tx(|db|admit(db,&inbox))?;
+        inbox.check()?;
+        Ok(Self{authority,inbox})
+    }
+
+    /// Install a separately pinned recipient policy. Only explicit
+    /// audience review permissions may be granted in this dedicated DB.
+    pub fn install_policy(&mut self,expected_generation:Option<i64>,bytes:&[u8],pin:&RawDigest)->Outcome<i64> {
+        self.inbox.check()?;
+        let (scope,value)=policy_value(bytes)?;
+        if scope!=fixture_scope()? {return Err(fault(FaultCode::Scope));}
+        let p=super::Projection::read(object(&value)?)?;
+        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION)) {
+            return Err(fault(FaultCode::Unsupported));
+        }
+        self.authority.install_policy(expected_generation,bytes,pin)
+    }
+    pub fn issue_session(&mut self,operator:&OperatorId,ttl_seconds:u32)->Outcome<IssuedSession> {
+        self.inbox.check()?;
+        self.authority.issue_session(operator,ttl_seconds)
+    }
+    pub fn revoke_session(&mut self,session_id:&str)->Outcome<()> {
+        self.authority.revoke_session(session_id)
+    }
+
+    /// Authentication, exact audience permission, admission of the immutable
+    /// P05 basis and review/attempt append share one authority writer lock.
+    /// No arbitrary review object, actor label or cached grant is accepted.
+    pub fn submit_initial_review(&mut self,secret:&SessionSecret,scope:&ProductScope,
+        request:&ReviewRequest<'_>)->Outcome<ReviewFinding>
+    {
+        let pin=request_digest(request)?;
+        let inbox=&self.inbox;
+        self.authority.with_evaluation(secret,scope,permission(request.audience),|db,auth|{
+            if !auth.may_request(){
+                let reason=auth.reason.clone();
+                return finish(db,auth,request,&pin,&reason,None);
+            }
+            // No basis is read for an unauthorized caller. Scope and
+            // recipient intent are exact, even if the actor holds both roles.
+            if *scope!=fixture_scope()? || request.intent_id!=governed_review::intent_id(request.audience)? {
+                return finish(db,auth,request,&pin,"INTENT_SCOPE_MISMATCH",None);
+            }
+            let actual=WireV1::digest_checked_wire(request.receipt);
+            if actual.sha256!=request.receipt_pin.sha256 {
+                return finish(db,auth,request,&pin,"RECEIPT_PIN_MISMATCH",None);
+            }
+            inbox.check()?;
+            let basis=match Basis::load(&inbox.path,request.audience,request.receipt) {
+                Ok(value)=>value,
+                Err(Fault{code:FaultCode::MissingPrerequisite,..})=>
+                    return finish(db,auth,request,&pin,"INTAKE_MISSING",None),
+                Err(Fault{code:FaultCode::Identity|FaultCode::Scope,..})=>
+                    return finish(db,auth,request,&pin,"RECEIPT_BASIS_MISMATCH",None),
+                Err(error)=>return Err(error),
+            };
+            inbox.check()?;
+            if basis.intent_id()!=request.intent_id || basis.audience()!=request.audience {
+                return Err(fault(FaultCode::Identity));
+            }
+            let actor=auth.actor.as_deref().ok_or_else(storage)?;
+            let review=match basis.initial_review(actor,request.disposition,request.reason) {
+                Ok(value)=>value,
+                Err(Fault{code:FaultCode::MissingPrerequisite,..})=>
+                    return finish(db,auth,request,&pin,"EVIDENCE_INSUFFICIENT",None),
+                Err(error)=>return Err(error),
+            };
+            let value=WireV1::parse_strict(review.canonical_wire_bytes(),&Limits::hard())?;
+            let review_id=super::text(object(&value)?,"review_id")?.to_owned();
+            let review_digest=WireV1::digest_checked_wire(&review);
+            let mut desired=vec![t(&review_id),t(basis.intent_id()),t(basis.audience().as_str()),
+                b(basis.key_bytes()),b(&basis.envelope_digest().sha256),b(&actual.sha256),
+                b(basis.receipt().canonical_wire_bytes()),b(basis.binding().canonical_wire_bytes()),
+                t(basis.evidence_status()),t(basis.intake_state()),b(review.canonical_wire_bytes()),
+                b(&review_digest.sha256),b(pin.as_bytes())];
+            let existing=db.execute(FIND,&[t(basis.intent_id())])?;
+            if !existing.is_empty() {
+                let row=one(existing)?;
+                let [stored_id,stored_intent,stored_audience,_,_,_,_,_,_,_,_,_,stored_request,SqlValue::Integer(original)]=row.as_slice()
+                    else {return Err(storage());};
+                if *stored_id!=t(&review_id) || *stored_intent!=t(basis.intent_id()) || *stored_audience!=t(basis.audience().as_str())
+                {return Err(storage());}
+                // The exact same authenticated actor and command reproduce
+                // the original immutable bytes. Another actor or changed
+                // reason/disposition is a conflict, not an update.
+                if *stored_request!=b(pin.as_bytes()) || row[10]!=b(review.canonical_wire_bytes()){
+                    return finish(db,auth,request,&pin,"REVIEW_CONFLICT",None);
+                }
+                if row[..13]!=desired[..] {return Err(storage());}
+                let prior=one(db.execute("SELECT actor,permission,reason,source_system,tenant,workspace FROM authority_evaluations WHERE position=?",&[n(*original)])?)?;
+                if prior!=vec![t(actor),t(permission(request.audience)),t("GRANTED"),
+                    t(scope.source_system.as_str()),t(scope.tenant.as_str()),
+                    t(scope.workspace.as_ref().ok_or_else(storage)?.as_str())]
+                {return Err(storage());}
+                let stored=Review::try_from_wire(review.canonical_wire_bytes(),&Limits::hard())?;
+                return finish(db,auth,request,&pin,"EXISTING",Some((stored,*original,review_id)));
+            }
+            let pos=auth.position;
+            desired.push(n(pos));
+            db.execute("INSERT INTO recipient_initial_reviews(review_id,intent_id,audience,key_json,envelope_digest,receipt_digest,receipt_json,binding_json,evidence_status,intake_state,review_json,review_digest,request_digest,authority_position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",&desired)?;
+            if one(db.execute(FIND,&[t(basis.intent_id())])?)?!=desired {return Err(storage());}
+            finish(db,auth,request,&pin,"CREATED",Some((review,pos,review_id)))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64,Ordering};
+    use syneqis_recipient::RecipientV1;
+
+    #[track_caller]
+    fn ok<T>(value:Outcome<T>)->T {
+        value.unwrap_or_else(|error| {
+            let code=match error.code {
+                FaultCode::Encoding=>"ENCODING",FaultCode::Duplicate=>"DUPLICATE",
+                FaultCode::OutOfRange=>"OUT_OF_RANGE",FaultCode::Limit=>"LIMIT",
+                FaultCode::Unsupported=>"UNSUPPORTED",FaultCode::Shape=>"SHAPE",
+                FaultCode::Scope=>"SCOPE",FaultCode::Identity=>"IDENTITY",
+                FaultCode::Conflict=>"CONFLICT",FaultCode::InvalidTransition=>"INVALID_TRANSITION",
+                FaultCode::Storage=>"STORAGE",FaultCode::Io=>"IO",FaultCode::Busy=>"BUSY",
+                FaultCode::MissingPrerequisite=>"MISSING_PREREQUISITE",
+                FaultCode::InvalidPath=>"INVALID_PATH",FaultCode::InconsistentCut=>"INCONSISTENT_CUT",
+                FaultCode::BadArguments=>"BAD_ARGUMENTS",
+            };
+            panic!("recipient authority fixture: {code}")
+        })
+    }
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new()->Self {
+            static NEXT:AtomicU64=AtomicU64::new(0);
+            for _ in 0..64 {
+                let serial=NEXT.fetch_add(1,Ordering::Relaxed);
+                let path=std::env::temp_dir().join(format!("syneqis-recipient-authority-{}-{serial}",std::process::id()));
+                match fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(())=>return Self(path),
+                    Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>(),
+                    Err(error)=>panic!("scratch creation: {error}"),
+                }
+            }
+            panic!("scratch exhausted")
+        }
+    }
+    impl Drop for Scratch { fn drop(&mut self){let _=fs::remove_dir_all(&self.0);} }
+
+    // Unit-test seam only: seed a checked historical v1 row, independently
+    // pinned from the public full-audience T04 receipt reference. The installed
+    // regression does not use this seam: it runs exporter, separate verifier
+    // and P05 admission to create its real inbox.
+    const RECEIPT:&[u8]=br#"{"bundle_digest":{"algorithm":"sha256","hex":"e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6","profile":"syneqis-wire-v1"},"checks":[{"basis":"RECOMPUTED_DISCLOSED","check_id":"DISCLOSED_INTEGRITY","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"TRUST","checked_refs":[],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"EXPECTED_COVERAGE","checked_refs":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"RECOMPUTED_DISCLOSED","check_id":"REQUIRED_LINKS","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"gap":null,"status":"VALID"}],"coverage":{"expected":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"missing":[],"present":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}],"unexpected":[],"unresolved":[],"withheld":[]},"expected_set_digest":{"algorithm":"sha256","hex":"b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028","profile":"syneqis-wire-v1"},"limits":[{"affected_predicates":[],"code":"SYNTHETIC_N10_T04_ONLY","detail":"Fixed public synthetic T04 audience trace only; no native preimage, live authority, partner receipt or assessment established.","reference":null}],"observation_time":"2030-01-02T09:31:00.000Z","policy_digest":{"algorithm":"sha256","hex":"956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1","profile":"syneqis-wire-v1"},"receipt_id":"vr-a893a26b0246f34dc575b77c5a25356b6212ce00fb9d754e88d2c614582f8d4a","schema_version":"1.0","trust_digest":{"algorithm":"sha256","hex":"702b9171401c3ebcf66382390e2fca712ae03a61a9fab8110bf3376b34672fb6","profile":"syneqis-wire-v1"},"verifier_release":"syneqis-d0-verifier-2.4"}"#;
+    const RECEIPT_PIN:&str="3e177feb212103e1d04b4ef0b43bcab03589def667ac776b30de3eb62be132c0";
+    const INTENT:&str="intent-9dfd6b68febc3783d12a92c21bc7a4c2068dcd5398c8c5a7587d1b2e4de5184e";
+    const KEY:&[u8]=br#"{"audience":"review-full","profile":"syneqis-audience-intake/v1","release_lineage":"n10-t04-release","release_version":"1","subject":{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}}"#;
+
+    struct Fixture {
+        _scratch:Scratch,
+        inbox:PathBuf,
+        receipt:Receipt,
+        pin:Digest,
+        policy:String,
+    }
+    impl Fixture {
+        fn new()->Self {
+            let scratch=Scratch::new();
+            let inbox=scratch.0.join("inbox.sqlite3");
+            drop(ok(RecipientV1::open_n10_audience(&inbox,"review-full")));
+            let receipt=ok(Receipt::try_from_wire(RECEIPT,&Limits::hard()));
+            let pin=WireV1::digest_checked_wire(&receipt);
+            assert_eq!(hex(&pin.sha256),RECEIPT_PIN);
+            assert_eq!(ok(governed_review::intent_id(Audience::Full)),INTENT);
+            {
+                let mut db=ok(SqliteSession::open(&inbox));
+                ok(db.execute("INSERT INTO intake_intents(intent_id,key_json,envelope_digest,bundle_digest,expected_digest,policy_digest,trust_digest,verifier_release,observed_at,receipt_digest,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    &[t(INTENT),b(KEY),t(&"11".repeat(32)),t("e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6"),
+                      t("b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028"),t("956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1"),t("702b9171401c3ebcf66382390e2fca712ae03a61a9fab8110bf3376b34672fb6"),
+                      t("syneqis-d0-verifier-2.4"),t("2030-01-02T09:31:00.000Z"),t(RECEIPT_PIN),t("RECEIVED")]));
+            }
+            let policy=super::super::tests::policy_for(FULL_PERMISSION)
+                .replace("\"demo\"","\"fixture-source\"").replace("\"north\"","\"tenant-a\"")
+                .replace("\"lab\"","\"lab-b\"");
+            Self{_scratch:scratch,inbox,receipt,pin,policy}
+        }
+        fn open(&self)->RecipientReviewAuthority {
+            let mut authority=ok(RecipientReviewAuthority::open(&self.inbox));
+            assert_eq!(ok(authority.install_policy(None,self.policy.as_bytes(),&RawDigest::of(self.policy.as_bytes()))),1);
+            authority
+        }
+        fn request(&self)->ReviewRequest<'_> {
+            ReviewRequest{audience:Audience::Full,intent_id:INTENT,receipt:&self.receipt,
+                receipt_pin:&self.pin,disposition:Disposition::SupportedScoped,reason:"Exact fixture evidence."}
+        }
+    }
+    fn count(store:&mut RecipientReviewAuthority,table:&str)->i64 {
+        // Test-owned constants only.
+        ok(number(&mut store.authority.db,&format!("SELECT count(*) FROM {table}")))
+    }
+    fn reviewer()->OperatorId {ok(OperatorId::parse("auditor"))}
+
+    #[test]
+    fn native_review_retry_is_authorized_again_and_preserves_original_record() {
+        let f=Fixture::new();
+        let mut a=f.open();
+        let scope=ok(fixture_scope());
+        let session=ok(a.issue_session(&reviewer(),300));
+        let created=ok(a.submit_initial_review(&session.secret,&scope,&f.request()));
+        assert_eq!(created.result,"CREATED");
+        let bytes=created.review.as_ref().expect("created review").canonical_wire_bytes().to_vec();
+        let original=created.authority.position;
+        assert_eq!(created.original_authority_position,Some(original));
+        assert_eq!(count(&mut a,"recipient_initial_reviews"),1);
+        drop(a);
+        let mut a=ok(RecipientReviewAuthority::open(&f.inbox));
+        let existing=ok(a.submit_initial_review(&session.secret,&scope,&f.request()));
+        assert_eq!(existing.result,"EXISTING");
+        assert_eq!(existing.original_authority_position,Some(original));
+        assert_eq!(existing.review.expect("existing review").canonical_wire_bytes(),bytes.as_slice());
+        ok(a.revoke_session(&session.session_id));
+        let denied=ok(a.submit_initial_review(&session.secret,&scope,&f.request()));
+        assert_eq!(denied.result,"SESSION_REVOKED");
+        assert!(denied.review.is_none());
+        assert_eq!(count(&mut a,"recipient_initial_reviews"),1);
+        assert_eq!(count(&mut a,"recipient_review_attempts"),3);
+        assert_eq!(count(&mut a,"authority_evaluations"),3);
+    }
+
+    #[test]
+    fn expired_session_and_membership_cannot_create_review() {
+        let f=Fixture::new();
+        let mut a=f.open();
+        let scope=ok(fixture_scope());
+        // Deterministic expired session in the private test fixture; no
+        // requester-supplied clock and no timing-dependent sleep.
+        let secret=SessionSecret::from_bytes([9;32]);
+        ok(a.authority.db.execute("INSERT INTO authority_sessions(session_id,secret_digest,actor,generation,issued_at,expires_at) VALUES(?,?,?,?,?,?)",
+            &[t("00000000-0000-4000-8000-000000000001"),b(secret.digest().as_bytes()),t("auditor"),n(1),
+              t("2001-01-01T00:00:00.000Z"),t("2001-01-01T00:00:01.000Z")]));
+        let refused=ok(a.submit_initial_review(&secret,&scope,&f.request()));
+        assert_eq!(refused.result,"SESSION_EXPIRED");
+        assert!(refused.review.is_none());
+        let policy=f.policy.replace("9999-12-31T23:59:59.999Z","2001-01-01T00:00:00.000Z");
+        ok(a.install_policy(Some(1),policy.as_bytes(),&RawDigest::of(policy.as_bytes())));
+        let session=ok(a.issue_session(&reviewer(),300));
+        let refused=ok(a.submit_initial_review(&session.secret,&scope,&f.request()));
+        assert_eq!(refused.result,"ROLE_ASSIGNMENT_NOT_ACTIVE");
+        assert!(refused.review.is_none());
+        assert_eq!(count(&mut a,"recipient_initial_reviews"),0);
+        assert_eq!(count(&mut a,"recipient_review_attempts"),2);
+    }
+
+    #[test]
+    fn failed_attempt_append_rolls_back_both_review_and_authority_evaluation() {
+        let f=Fixture::new();
+        let mut a=f.open();
+        let scope=ok(fixture_scope());
+        let session=ok(a.issue_session(&reviewer(),300));
+        // Inject a fault only on this private SQLite connection, after the
+        // review insert but before the attempt/evaluation can commit.
+        ok(a.authority.db.execute("CREATE TEMP TRIGGER fail_review_attempt BEFORE INSERT ON recipient_review_attempts WHEN NEW.result='CREATED' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END",&[]));
+        assert!(matches!(a.submit_initial_review(&session.secret,&scope,&f.request()),Err(Fault{code:FaultCode::Storage,..})));
+        for table in ["recipient_initial_reviews","recipient_review_attempts","authority_evaluations"] {
+            assert_eq!(count(&mut a,table),0);
+        }
+        ok(a.authority.db.execute("DROP TRIGGER temp.fail_review_attempt",&[]));
+        let result=ok(a.submit_initial_review(&session.secret,&scope,&f.request()));
+        assert_eq!(result.result,"CREATED");
+        for table in ["recipient_initial_reviews","recipient_review_attempts","authority_evaluations"] {
+            assert_eq!(count(&mut a,table),1);
+        }
+    }
+
+    #[test]
+    fn denied_evaluation_cannot_be_substituted_at_review_insert_boundary() {
+        let f=Fixture::new();
+        let mut a=f.open();
+        let scope=ok(fixture_scope());
+        let refused=ok(a.submit_initial_review(&SessionSecret::from_bytes([0;32]),&scope,&f.request()));
+        assert_eq!(refused.result,"AUTHENTICATION_FAILED");
+        let session=ok(a.issue_session(&reviewer(),300));
+        let bad_pin=Digest{profile:DigestProfile::Wire,sha256:[0;32]};
+        let consumed=ok(a.submit_initial_review(&session.secret,&scope,&ReviewRequest{receipt_pin:&bad_pin,..f.request()}));
+        assert!(consumed.authority.may_request());
+        assert_eq!(consumed.result,"RECEIPT_PIN_MISMATCH");
+        assert_eq!(ok(a.submit_initial_review(&session.secret,&scope,&f.request())).result,"CREATED");
+        // New IDs avoid unique-key failures: the insert guard must refuse
+        // either a denied evaluation or an already consumed positive
+        // evaluation whose domain operation was refused.
+        for position in [refused.authority.position,consumed.authority.position] {
+            assert!(matches!(a.authority.db.execute("INSERT INTO recipient_initial_reviews SELECT 'other-review','other-intent',audience,key_json,envelope_digest,receipt_digest,receipt_json,binding_json,evidence_status,intake_state,review_json,review_digest,request_digest,? FROM recipient_initial_reviews",&[n(position)]),Err(Fault{code:FaultCode::Storage,..})));
+        }
+        assert_eq!(count(&mut a,"recipient_initial_reviews"),1);
+    }
+
+    #[test]
+    fn review_store_refuses_other_permissions_scope_and_inbox_aliases() {
+        let f=Fixture::new();
+        let mut a=f.open();
+        let outside=f.policy.replace(FULL_PERMISSION,"release.publish_local");
+        assert!(matches!(a.install_policy(Some(1),outside.as_bytes(),&RawDigest::of(outside.as_bytes())),Err(Fault{code:FaultCode::Unsupported,..})));
+        let wrong=f.policy.replace("fixture-source","another-source");
+        assert!(matches!(a.install_policy(Some(1),wrong.as_bytes(),&RawDigest::of(wrong.as_bytes())),Err(Fault{code:FaultCode::Scope,..})));
+        assert_eq!(count(&mut a,"authority_policies"),1);
+        let sidecar=a.inbox.review_path();
+        drop(a);
+        assert!(LocalAuthority::open(&sidecar).is_err());
+        let alias=f._scratch.0.join("alias.sqlite3");
+        fs::hard_link(&f.inbox,&alias).expect("fixture hardlink");
+        assert!(matches!(RecipientReviewAuthority::open(&alias),Err(Fault{code:FaultCode::InvalidPath,..})));
+        fs::remove_file(alias).expect("remove fixture alias");
+        // Restoring or replacing a database at the same path must not
+        // silently bind an earlier review ledger to a different inode.
+        let previous=f._scratch.0.join("old-inbox.sqlite3");
+        fs::rename(&f.inbox,&previous).expect("fixture rename");
+        fs::copy(&previous,&f.inbox).expect("fixture copy");
+        assert!(matches!(RecipientReviewAuthority::open(&f.inbox),Err(Fault{code:FaultCode::Identity,..})));
+    }
+}
