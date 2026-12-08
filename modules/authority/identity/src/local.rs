@@ -11,6 +11,7 @@ pub mod eligibility;
 pub mod inspection;
 pub mod monitoring;
 pub mod release;
+pub mod recipient_review;
 #[cfg(test)]
 mod release_tests;
 #[cfg(test)]
@@ -50,6 +51,7 @@ const SUPPORTED: &[&str] = &[
     "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review", "hmwh.assess",
     "arbiter.read", "arbiter.evaluate", "policy_change.propose", "approval.request_local_record", "approval.consume_local_record", "approval.revoke_local_record", "approval.read", "approval.decide_exact_artifact",
     "decision.read", "decision.verify_integrity", "replay.read", "intake.register_local_schedule", "release.publish_local",
+    "recipient.review.full", "recipient.review.limited",
 ];
 const EXCLUDED: &[&str] = &[
     "crm.send", "campaign.modify", "external_message.approve_or_send",

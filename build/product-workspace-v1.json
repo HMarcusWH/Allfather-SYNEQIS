@@ -58,6 +58,7 @@
         "syneqis-kernel",
         "syneqis-monitoring",
         "syneqis-proposals",
+        "syneqis-recipient",
         "syneqis-release",
         "syneqis-storage",
         "syneqis-wire"

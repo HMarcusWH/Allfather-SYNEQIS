@@ -11,7 +11,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::path::Path;
 use syneqis_wire::*;
 
-pub const BINDING_ID: &str = "n10-t04-required-events/v1";
+pub const BINDING_ID: &str = "n10-t04-required-events:v1";
 /// Separate from the real N03 evaluation clock. This is the frozen synthetic
 /// review event time, after the fixed synthetic verifier observation.
 pub const FIXTURE_REVIEW_TIME: &str = "2030-01-02T09:33:00.000Z";
@@ -59,6 +59,11 @@ fn digest(value: &Digest) -> Value {
         ("hex",text(&hexadecimal(&value.sha256)))])
 }
 fn subject() -> Outcome<NativeRef> { NativeRef::try_from_wire(SUBJECT,&limits()) }
+
+/// Compute the exact receiving identity without reading either audience.
+pub fn intent_id(audience: Audience) -> Outcome<String> {
+    audience::n10(audience.as_str())?.id(&subject()?)
+}
 
 /// Confirm that the trusted host selected a real existing schema-2 inbox,
 /// including its immutable-history triggers. An empty inbox is allowed;
