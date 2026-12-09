@@ -1,5 +1,8 @@
 """Installed owner-side corrected release witness and independent byte readback."""
 import json
+import os
+import runpy
+import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -7,6 +10,52 @@ from pathlib import Path
 from replay_n10_projection import SOURCE_PIN,SCOPE,expected_files,encode,sha
 from replay_n10_v2 import CORRECTED_PIN,CLOCK,AUDIENCES,PINS,correct,projection,trust,receipt,require
 from check_n10_intake import execute,write_new
+
+
+def stage_capture(root, captured):
+    root.mkdir(parents=True,exist_ok=False,mode=0o700)
+    for name,raw in captured.items():
+        target=root/name
+        target.parent.mkdir(parents=True,exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(raw)
+
+
+def check_adverse_inventory(capture_inventory, root, inventory, work):
+    """Run the same eight v1 controls against each corrected audience."""
+    work.mkdir(mode=0o700)
+    def refused(label,mutate):
+        bad=work/label
+        shutil.copytree(root,bad)
+        mutate(bad)
+        try:
+            capture_inventory(bad,inventory)
+        except (ValueError,OSError):
+            pass
+        else:
+            raise ValueError("versioned audience inventory accepted "+label)
+        finally:
+            shutil.rmtree(bad)
+    refused("extra-root",lambda p:(p/"surplus.json").write_text("{}"))
+    refused("extra-bundle",lambda p:(p/"bundle/surplus.json").write_text("{}"))
+    refused("extra-empty",lambda p:(p/"bundle/empty").mkdir())
+    refused("missing",lambda p:(p/"expected.json").unlink())
+    refused("changed-expected",lambda p:(p/"expected.json").write_text("{}"))
+    def alias(p,link):
+        target=p/"disclosure.json"
+        target.unlink()
+        link(root/"disclosure.json",target)
+    refused("symlink",lambda p:alias(p,os.symlink))
+    refused("hardlink",lambda p:alias(p,os.link))
+    def fifo(p):
+        target=p/"disclosure.json"
+        target.unlink()
+        os.mkfifo(target)
+    refused("fifo",fifo)
+    # The earlier observer's rglob/is_file expression missed this distinct
+    # case: an unexpected special file that is not an expected member.
+    refused("extra-fifo",lambda p:os.mkfifo(p/"unexpected.fifo"))
+
 
 def observe_versioned_release(cli,out):
     report=json.loads(subprocess.check_output([cli,"release-version-demo","--out",out],timeout=120))
@@ -45,7 +94,19 @@ def observe_versioned_release(cli,out):
         require(db.execute("SELECT count(*) FROM release_reservations").fetchone()==(2,),"unexpected reservations")
         require(db.execute("SELECT count(*) FROM release_publications").fetchone()==(2,),"unexpected publications")
         require(db.execute("SELECT count(*) FROM record_effects").fetchone()==(4,),"approved descriptor effect inventory")
+        slot=db.execute("""SELECT r.request_digest FROM release_reservations r
+            JOIN decision_evidence e ON e.reference=r.source_reference
+            JOIN authority_evaluations a ON a.position=r.position
+            WHERE a.source_system=? AND a.tenant=? AND a.workspace=? AND e.payload_digest=?""",
+            (SCOPE["source_system"],SCOPE["tenant"],SCOPE["workspace"],bytes.fromhex(CORRECTED_PIN))).fetchall()
+        require(slot==[(bytes.fromhex(report["v2"]["request_sha256"]),)],"logical corrected release slot differs")
     observer_pin=sha(observer.read_bytes())
+    checker=runpy.run_path(str(cli.with_name("syneqis-release-check")))
+    capture_inventory=checker["capture_inventory"]
+    # Subsequent verifier and recipient observations consume only the
+    # checked captured files, not paths reopened in the original group.
+    checked=out/"checked-releases"
+    checked.mkdir(mode=0o700)
     predecessor=None
     for i,raw in enumerate((original,corrected),1):
         name="v"+str(i);version=report[name]
@@ -55,12 +116,12 @@ def observe_versioned_release(cli,out):
         for audience in AUDIENCES:
             expected=expected_files(original,audience) if i==1 else projection(original,audience)[0]
             root=out/name/"release"/audience
-            actual={str(p.relative_to(root)):p.read_bytes() for p in root.rglob("*") if p.is_file()}
-            require(actual==expected and all(not p.is_symlink() for p in root.rglob("*")),
-                    "versioned projection bytes differ: "+name+"/"+audience)
-            directories={str(p.relative_to(root)) for p in root.rglob("*") if p.is_dir()}
-            expected_dirs={str(parent) for file in expected for parent in Path(file).parents if str(parent)!="."}
-            require(directories==expected_dirs,"unexpected audience directory")
+            inventory={path:sha(data) for path,data in expected.items()}
+            actual=capture_inventory(root,inventory)
+            require(actual==expected,"versioned projection bytes differ: "+name+"/"+audience)
+            stage_capture(checked/name/"release"/audience,actual)
+            if i==2:
+                check_adverse_inventory(capture_inventory,root,inventory,out/("adverse-v2-"+audience))
             bindings.append({"audience":audience,"manifest_sha256":sha(expected["bundle/manifest.json"]),
                 "disclosure_sha256":sha(expected["disclosure.json"]),"expected_sha256":sha(expected["expected.json"])})
         plan=dict(SCOPE,schema="syneqis-local-release-plan/v"+str(i),
@@ -102,9 +163,9 @@ def observe_versioned_release(cli,out):
                 "action_sha256":version["action_sha256"],"publication_sha256":version["publication_sha256"]}
     # Exercise the actual independently executable v2 verifier. Keep the
     # existing v1 receiving gate closed, including the same producer release.
-    receipts=out/"v2-receipts";receipts.mkdir()
+    receipts=checked/"v2-receipts";receipts.mkdir(mode=0o700)
     for audience in AUDIENCES:
-        group=out/"v2/release"/audience
+        group=checked/"v2/release"/audience
         _,policy=projection(original,audience)
         policy_path=receipts/(audience+"-policy.json")
         require(write_new(policy_path,policy)==PINS[audience][3],"v2 verifier policy pin")
@@ -129,6 +190,7 @@ def observe_versioned_release(cli,out):
                     and not Path(legacy[-1]).exists(),"v1 recipient silently accepted v2")
         wrong=list(cmd);wrong[1]="verify-n10-v1"
         execute(wrong,20)
-        wrong=list(cmd);wrong[wrong.index("--bundle")+1]=out/"v1/release"/audience/"bundle"
+        wrong=list(cmd);wrong[wrong.index("--bundle")+1]=checked/"v1/release"/audience/"bundle"
         execute(wrong,20)
     print("N10 versioned release: two immutable source cuts, two approved publications, four v2 typed receipts, predecessor controls and no recipient promotion passed.")
+    print("N10 versioned release inventory: shared descriptor-relative capture, private checked verifier input, 18 adverse v2 controls and unique corrected slot passed.")
