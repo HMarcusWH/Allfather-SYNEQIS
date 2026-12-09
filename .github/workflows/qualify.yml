@@ -6,8 +6,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-d0-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Preserve exact-revision runs across successive commits; avoid cancelling
+  # a predecessor just because a newer revision has been submitted.
+  group: public-d0-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   public-control:
     runs-on: ubuntu-24.04
