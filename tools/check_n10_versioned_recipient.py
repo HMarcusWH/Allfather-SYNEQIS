@@ -178,22 +178,48 @@ def event(req,actor,position,when,states):
         "current_reliance":"UNKNOWN","native_partner_assessment":"NOT_ASSESSED",
         "producer_publication_authentication":"NOT_ASSESSED"}
 
-def check_reviews(sql,roots,corrections,expected_cases,observed):
-    actual=sql.execute("""SELECT r.intent_id,r.audience,r.key_json,r.receipt_digest,r.receipt_json,
-        r.binding_json,r.evidence_status,r.intake_state,r.review_json,r.review_digest,r.authority_position,
+def review_case(audience,version,fixture,disposition,reason,actor,*,generation=2,
+                result="CREATED",authority="GRANTED",offered_intent=None,predecessor=None,
+                review=None):
+    """Independent offered-command preimage; version is the selected route,
+    not inferred from the offered receipt or intent."""
+    request={"schema":"syneqis-n10-initial-review/v1" if predecessor is None else "syneqis-n10-review-correction/v1",
+        "audience":audience,"intent_id":offered_intent or intent(audience,version),
+        "binding_id":binding_id(version),"receipt_pin":fixture[5],
+        "offered_receipt":sha(fixture[4].read_bytes()),"disposition":disposition,"reason":reason}
+    if predecessor is not None:
+        request.update(predecessor_id=predecessor["review_id"],
+            predecessor_pin=sha(canonical(predecessor)))
+    permission=("recipient.review." if predecessor is None else "recipient.correct.")+("full" if audience==FULL else "limited")
+    return {"request":request,"digest":digest(canonical(request)),"actor":actor,"permission":permission,
+        "generation":generation,"result":result,"authority":authority,"review":review}
+
+
+def check_reviews(sql,roots,corrections,expected_cases,observed,policies):
+    # Reconstruct the durable initial and correction records and the exact
+    # offered requests, including refused attempts and cross-version pins.
+    actual=sql.execute("""SELECT r.intent_id,r.audience,r.key_json,r.envelope_digest,r.receipt_digest,r.receipt_json,
+        r.binding_json,r.evidence_status,r.intake_state,r.review_json,r.review_digest,r.request_digest,r.authority_position,
         e.actor,e.permission,e.reason FROM recipient_initial_reviews r
         JOIN authority_evaluations e ON e.position=r.authority_position ORDER BY r.intent_id""").fetchall()
     wanted=[]
+    creation_positions={}
     for name,audience,version,fixture,review in roots:
         result=observed[name];position=result["authority_position"]
         require(result["review"]==review and result["original_authority_position"]==position,"initial review bytes")
-        wanted.append((intent(audience,version),audience,canonical(key(audience,version)),bytes.fromhex(fixture[5]),
+        manifest=json.loads((fixture[0]/"bundle/manifest.json").read_bytes())
+        members=[member for member in manifest["members"] if member["identity"]==key(audience,version)["subject"]]
+        require(len(members)==1,"review source envelope identity")
+        envelope_pin=digest((fixture[0]/"bundle"/members[0]["path"]).read_bytes())
+        wanted.append((intent(audience,version),audience,canonical(key(audience,version)),envelope_pin,bytes.fromhex(fixture[5]),
             fixture[4].read_bytes(),canonical(binding_for(version)),review["evidence_status"],
             "RECEIVED" if review["evidence_status"]=="VALID" else "PENDING",canonical(review),
-            digest(canonical(review)),position,review["reviewer_id"],"recipient.review."+("full" if audience==FULL else "limited"),"GRANTED"))
+            digest(canonical(review)),expected_cases[name]["digest"],position,review["reviewer_id"],
+            "recipient.review."+("full" if audience==FULL else "limited"),"GRANTED"))
+        creation_positions[review["review_id"]]=position
     require(actual==sorted(wanted),"versioned initial review rows differ")
     actual=sql.execute("""SELECT c.review_id,c.root_review_id,c.predecessor_id,c.predecessor_digest,
-        c.sequence,c.review_json,c.review_digest,c.authority_position,e.actor,e.permission,e.reason
+        c.sequence,c.review_json,c.review_digest,c.request_digest,c.authority_position,e.actor,e.permission,e.reason
         FROM recipient_review_corrections c JOIN authority_evaluations e ON e.position=c.authority_position
         ORDER BY c.review_id""").fetchall()
     wanted=[]
@@ -201,23 +227,90 @@ def check_reviews(sql,roots,corrections,expected_cases,observed):
         result=observed[name]
         require(result["review"]==corrected and result["original_authority_position"]==result["authority_position"],"correction bytes")
         wanted.append((corrected["review_id"],root["review_id"],root["review_id"],digest(canonical(root)),1,
-            canonical(corrected),digest(canonical(corrected)),result["authority_position"],
+            canonical(corrected),digest(canonical(corrected)),expected_cases[name]["digest"],result["authority_position"],
             corrected["reviewer_id"],"recipient.correct.full","GRANTED"))
+        creation_positions[corrected["review_id"]]=result["authority_position"]
     require(actual==sorted(wanted),"versioned correction lineage differs")
-    for table,names in (
-        ("recipient_review_attempts",[k for k in expected_cases if "correction" not in k]),
-        ("recipient_correction_attempts",[k for k in expected_cases if "correction" in k])):
-        rows=sql.execute("SELECT authority_position,result,review_id FROM "+table).fetchall()
-        wanted=[]
-        for name in names:
-            result=observed[name]
-            expected=expected_cases[name]
-            require(result["result"]==expected,"unexpected review result "+name)
-            value=result["review"]
-            if expected not in ("CREATED","EXISTING"):
-                require(value is None and result["original_authority_position"] is None,"review refusal returned record")
-            wanted.append((result["authority_position"],expected,None if value is None else value["review_id"]))
-        require(sorted(rows)==sorted(wanted),"review attempt inventory differs")
+    queries=(
+        ("recipient_review_attempts","",False),
+        ("recipient_correction_attempts","a.offered_predecessor,a.predecessor_pin,",True),
+    )
+    seen=set()
+    for table,extra,is_correction in queries:
+        rows=sql.execute(f"""SELECT a.authority_position,a.audience,a.offered_intent,{extra}
+            a.receipt_pin,a.request_digest,a.result,a.review_id,e.actor,e.permission,e.reason,e.generation,
+            e.policy_digest,e.source_system,e.tenant,e.workspace,e.session_id,s.actor,s.generation,
+            e.evaluated_at,s.issued_at,s.expires_at
+            FROM {table} a JOIN authority_evaluations e ON e.position=a.authority_position
+            LEFT JOIN authority_sessions s ON s.session_id=e.session_id""").fetchall()
+        by_pos={row[0]:row for row in rows}
+        cases={name:case for name,case in expected_cases.items()
+            if ("predecessor_id" in case["request"])==is_correction}
+        require(len(rows)==len(by_pos)==len(cases),"review attempt inventory differs")
+        for name,case in cases.items():
+            output=observed[name];pos=output["authority_position"]
+            require(pos not in seen and pos in by_pos,"missing or duplicate review authority "+name)
+            seen.add(pos)
+            req=case["request"];expected=case["review"]
+            require(output["result"]==case["result"] and output["authority_reason"]==case["authority"] and
+                output["actor"]==case["actor"] and output["permission"]==case["permission"] and
+                output["review"]==expected,"versioned review attempt result differs: "+name)
+            review_id=None if expected is None else expected["review_id"]
+            original=None if expected is None else creation_positions[review_id]
+            require(output["original_authority_position"]==original,"review retry/creation ancestry differs")
+            prefix=(pos,req["audience"],req["intent_id"])
+            if is_correction:
+                prefix+=(req["predecessor_id"],bytes.fromhex(req["predecessor_pin"]))
+            generation=case["generation"]
+            wanted=prefix+(bytes.fromhex(req["receipt_pin"]),case["digest"],case["result"],review_id,
+                case["actor"],case["permission"],case["authority"],generation,digest(canonical(policies[generation-1])),
+                SCOPE["source_system"],SCOPE["tenant"],SCOPE["workspace"])
+            row=by_pos[pos]
+            require(row[:len(wanted)]==wanted,"exact versioned attempt commitment differs: "+name)
+            session,session_actor,session_generation,evaluated,issued,expires=row[len(wanted):]
+            require(session is not None and session_actor==case["actor"] and session_generation==generation
+                and issued<=evaluated<expires,"versioned attempt session history differs: "+name)
+
+
+def check_review_observer_mutations(sql,roots,corrections,cases,observed,policies):
+    """Alter only a disposable in-memory backup. A valid-looking result
+    label cannot hide a changed commitment, actor, permission or scope."""
+    with closing(sqlite3.connect(":memory:")) as altered:
+        sql.backup(altered)
+        initial=observed["v2_full"]["authority_position"]
+        correction=observed["v2_correction"]["authority_position"]
+        refused=observed["v1_route_rejects_v2"]["authority_position"]
+        mutations=[
+            ("recipient_review_attempts","request_digest",b"\\x00"*32,refused,"authority_position"),
+            ("recipient_review_attempts","receipt_pin",b"\\x00"*32,initial,"authority_position"),
+            ("recipient_correction_attempts","predecessor_pin",b"\\x00"*32,correction,"authority_position"),
+            ("recipient_correction_attempts","offered_predecessor","other-review",correction,"authority_position"),
+            ("recipient_initial_reviews","request_digest",b"\\x00"*32,initial,"authority_position"),
+            ("recipient_review_corrections","request_digest",b"\\x00"*32,correction,"authority_position"),
+            ("authority_evaluations","actor","other-full-reviewer",initial,"position"),
+            ("authority_evaluations","permission","recipient.review.limited",initial,"position"),
+            ("authority_evaluations","generation",1,initial,"position"),
+            ("authority_evaluations","policy_digest",b"\\x00"*32,initial,"position"),
+            ("authority_evaluations","workspace","foreign-workspace",initial,"position"),
+        ]
+        for table,column,value,position,key_column in mutations:
+            altered.execute("SAVEPOINT adverse")
+            try:
+                # The actual persistent guard stays intact; this copy is
+                # intentionally damaged to challenge the independent observer.
+                altered.execute(f"DROP TRIGGER {table}_no_update")
+                changed=altered.execute(f"UPDATE {table} SET {column}=? WHERE {key_column}=?",(value,position))
+                require(changed.rowcount==1,"adverse review fixture did not mutate one row")
+                try:
+                    check_reviews(altered,roots,corrections,cases,observed,policies)
+                except ValueError:
+                    pass
+                else:
+                    raise RuntimeError("observer accepted changed "+table+"."+column)
+            finally:
+                altered.execute("ROLLBACK TO adverse")
+                altered.execute("RELEASE adverse")
+
 
 def check_supersessions(sql,expected,observed):
     attempts=sql.execute("""SELECT a.authority_position,a.audience,a.predecessor_intent,a.successor_intent,
@@ -317,12 +410,26 @@ def observe_versioned_recipient(cli,root,work):
     main_roots=[("v1_full",FULL,"1",full1,r1),("v1_limited",LIMITED,"1",lim1,lr1),
         ("v2_full",FULL,"2",full2,r2),("v2_limited",LIMITED,"2",lim2,lr2)]
     main_corrections=[("v1_correction",r1,c1),("v2_correction",r2,c2)]
-    review_cases={name:"CREATED" for name,*_ in main_roots+main_corrections}
-    review_cases.update(v1_route_rejects_v2="INTENT_SCOPE_MISMATCH",v2_route_rejects_v1_receipt="RECEIPT_BASIS_MISMATCH",
-        v2_cross_audience="PERMISSION_NOT_GRANTED",v2_limited_promotion="EVIDENCE_INSUFFICIENT",
-        v2_retry="EXISTING",cross_version_correction="PREDECESSOR_NOT_IN_LINEAGE")
-    require(reviews["v2_retry"]["review"]==r2 and reviews["v2_retry"]["original_authority_position"]==
-        reviews["v2_full"]["authority_position"],"v2 initial review retry differs")
+    review_cases={}
+    for name,audience,version,fixture,root in main_roots:
+        review_cases[name]=review_case(audience,version,fixture,root["disposition"],root["reason"],
+            root["reviewer_id"],generation=1 if version=="1" else 2,review=root)
+    review_cases.update({
+        "v1_route_rejects_v2":review_case(FULL,"1",full2,"SUPPORTED_SCOPED",r2["reason"],FULL_ACTOR,
+            offered_intent=intent(FULL,"2"),result="INTENT_SCOPE_MISMATCH"),
+        "v2_route_rejects_v1_receipt":review_case(FULL,"2",full1,"SUPPORTED_SCOPED",r2["reason"],FULL_ACTOR,
+            result="RECEIPT_BASIS_MISMATCH"),
+        "v2_cross_audience":review_case(LIMITED,"2",lim2,"GAP",lr2["reason"],FULL_ACTOR,
+            result="PERMISSION_NOT_GRANTED",authority="PERMISSION_NOT_GRANTED"),
+        "v2_limited_promotion":review_case(LIMITED,"2",lim2,"SUPPORTED_SCOPED",lr2["reason"],LIMITED_ACTOR,
+            result="EVIDENCE_INSUFFICIENT"),
+        "v2_retry":review_case(FULL,"2",full2,"SUPPORTED_SCOPED",r2["reason"],FULL_ACTOR,
+            result="EXISTING",review=r2),
+        "v1_correction":review_case(FULL,"1",full1,"GAP",c1["reason"],FULL_ACTOR,predecessor=r1,review=c1),
+        "v2_correction":review_case(FULL,"2",full2,"GAP",c2["reason"],FULL_ACTOR,predecessor=r2,review=c2),
+        "cross_version_correction":review_case(FULL,"2",full2,"GAP",c2["reason"],FULL_ACTOR,
+            predecessor=r1,result="PREDECESSOR_NOT_IN_LINEAGE"),
+    })
     h1,h2=head(FULL,"1",full1,c1),head(FULL,"2",full2,c2)
     root1=head(FULL,"1",full1,r1)
     no_review=head(FULL,"2",full2)
@@ -359,7 +466,9 @@ def observe_versioned_recipient(cli,root,work):
             require(sql.execute("PRAGMA foreign_key_check").fetchall()==[],"broken SYRV history")
             require(sql.execute("SELECT generation,payload,digest FROM authority_policies ORDER BY generation").fetchall()==
                 [(i+1,canonical(p),digest(canonical(p))) for i,p in enumerate(policies)],"policy pins differ")
-            check_reviews(sql,roots,corrections,review_cases,reviews)
+            check_reviews(sql,roots,corrections,review_cases,reviews,policies)
+            if db==inbox:
+                check_review_observer_mutations(sql,roots,corrections,review_cases,reviews,policies)
             check_supersessions(sql,expected,sup)
             require(sql.execute("SELECT count(*) FROM authority_evaluations").fetchone()==
                 (len(review_cases)+len(expected),),"orphan or missing evaluation")
@@ -367,7 +476,10 @@ def observe_versioned_recipient(cli,root,work):
     main_path=check_db(inbox,main_roots,main_corrections,review_cases,expected,[current,next_policy])
     main_names=set(expected);main_review_names=set(review_cases)
     pending_roots=[("pending_v1",FULL,"1",full1,r1),("pending_v2",FULL,"2",untrusted,ur2)]
-    pending_review_cases={"pending_v1":"CREATED","pending_v2":"CREATED"}
+    pending_review_cases={
+        "pending_v1":review_case(FULL,"1",full1,r1["disposition"],r1["reason"],FULL_ACTOR,generation=1,review=r1),
+        "pending_v2":review_case(FULL,"2",untrusted,ur2["disposition"],ur2["reason"],FULL_ACTOR,generation=1,review=ur2),
+    }
     pending_request=request(FULL,head(FULL,"1",full1,r1),head(FULL,"2",untrusted,ur2),SUPER_REASON)
     expected={"untrusted_successor":("SUCCESSOR_TRUST_UNVERIFIED","GRANTED",FULL_ACTOR,1,pending_request,
         (("RECEIVED","VALID"),("PENDING","UNVERIFIED")))}
@@ -401,3 +513,4 @@ def observe_versioned_recipient(cli,root,work):
     for db in (inbox,pending):
         require(snapshot_inbox(db)==before[db],"review or supersession changed P05 rows")
     print("N10 versioned recipient: four audience/version identities, independent acknowledgement and reviews, 14 review/correction attempts, 17 supersession attempts, two events, untrusted refusal and no reliance promotion passed.")
+    print("N10 versioned review commitments: all offered requests and authority/session bindings independently reconciled; 11 adverse mutations refused.")

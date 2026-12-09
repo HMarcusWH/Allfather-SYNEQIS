@@ -363,3 +363,13 @@ untrusted-origin refusal, cross-version substitutions, concurrency,
 restart, direct reuse of consumed authority and immutable history.
 Positive reliance, withdrawal, restoration, general later release
 versions, and partner-native qualification remain outside this slice.
+
+The versioned recipient observer now reconstructs each initial review and
+correction request, including the selected route version, exact offered
+intent, receipt and predecessor commitments, human disposition and reason.
+It independently reconciles every creation, retry and refusal with its
+durable request digest, authority position, actor, permission, scope,
+policy generation and policy digest, and original session interval.
+Eleven targeted mutations of a disposable SQLite backup must be refused
+by the same observer. The real append-only records remain untouched.
+Versioned receiving uses the privately captured publication copies.
