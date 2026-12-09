@@ -514,3 +514,5 @@ def observe_versioned_recipient(cli,root,work):
         require(snapshot_inbox(db)==before[db],"review or supersession changed P05 rows")
     print("N10 versioned recipient: four audience/version identities, independent acknowledgement and reviews, 14 review/correction attempts, 17 supersession attempts, two events, untrusted refusal and no reliance promotion passed.")
     print("N10 versioned review commitments: all offered requests and authority/session bindings independently reconciled; 11 adverse mutations refused.")
+    from check_n10_reliance import observe_reliance
+    observe_reliance(cli,fixtures,work/"reliance")
