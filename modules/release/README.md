@@ -316,3 +316,60 @@ v1 behavior and avoids retroactive schema reinterpretation. An ambiguous
 existing slot fails closed. A new native race test uses two real v1
 publications and different v2 descriptors; only one successor can reserve
 and publish, with exact retry.
+
+## N10: bounded recipient-side versioned intake and supersession
+
+The explicit `n10-intake-v2` and `n10-local-ack-v2` routes select a
+separate fixed version-2 receipt profile and native source reference.
+The existing schema-2 P05 inbox supports all four audience/version
+keys without a schema migration; the old v1 routes do not admit v2.
+A new receipt is independently admitted, not inherited from its
+predecessor. A v2 intake may arrive without a prior v1 intake; that is
+not supersession. Same-version receipt substitutions remain conflicts,
+and a separate local acknowledgement is required for each received
+version. A pending limited or untrusted receipt cannot be acknowledged.
+
+Native current review and correction commands take an explicit release
+version. Version 1 retains the original API, identity, evidence binding,
+request commitments and event times; version 2 uses
+`n10-t04-required-events:v2` and its own ordered synthetic review clock.
+No review or correction automatically changes source-version selection,
+evidence status, assessment or reliance. Existing review/correction
+permissions remain audience-scoped; the version is bound to the exact
+intent and receipt rather than inferred from the receipt.
+
+SYRV schema 3 is additive to the exact checked schema 2. Supersession
+is a separate native operation requiring current
+`recipient.supersede.full` or `recipient.supersede.limited` authority,
+the fixed same-audience v1 and v2 intents, both exact receipt pins, both
+current reviewed heads, and eligible successor origin trust under the
+bounded fixture. The event and authority/attempt records commit together.
+A reviewed incomplete limited successor may be explicitly selected,
+but it remains incomplete and pending. An untrusted successor is
+refused. The original source selection event is unique to the pair;
+exact currently authorized retry returns its original bytes and
+authority position, while altered requests conflict. No existing row
+is rewritten. Subsequent corrections are separate historical events;
+the supersession records the heads as they were at its authority
+position, not an automatically updated reliance judgment.
+
+The recipient event does not itself independently authenticate the
+owner's publication: that field remains NOT_ASSESSED. The v2 verifier
+and installed owner-side publication observer have their own bounded
+contracts. The new installed recipient observer reconstructs the
+versioned identity, actual receipt, acknowledgement, review and
+supersession records across the two audiences. It also checks
+untrusted-origin refusal, cross-version substitutions, concurrency,
+restart, direct reuse of consumed authority and immutable history.
+Positive reliance, withdrawal, restoration, general later release
+versions, and partner-native qualification remain outside this slice.
+
+The versioned recipient observer now reconstructs each initial review and
+correction request, including the selected route version, exact offered
+intent, receipt and predecessor commitments, human disposition and reason.
+It independently reconciles every creation, retry and refusal with its
+durable request digest, authority position, actor, permission, scope,
+policy generation and policy digest, and original session interval.
+Eleven targeted mutations of a disposable SQLite backup must be refused
+by the same observer. The real append-only records remain untouched.
+Versioned receiving uses the privately captured publication copies.

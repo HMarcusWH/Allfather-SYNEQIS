@@ -208,3 +208,5 @@ def observe_versioned_release(cli,out):
         execute(wrong,20)
     print("N10 versioned release: two immutable source cuts, two approved publications, four v2 typed receipts, predecessor controls and no recipient promotion passed.")
     print("N10 versioned release inventory: shared descriptor-relative capture, private checked verifier input, 18 adverse v2 controls and unique corrected slot passed.")
+    from check_n10_versioned_recipient import observe_versioned_recipient
+    observe_versioned_recipient(cli,checked,out/"versioned-recipient")

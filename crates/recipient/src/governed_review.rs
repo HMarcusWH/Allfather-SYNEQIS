@@ -1,7 +1,7 @@
 //! Read-only P05 basis and pure typed initial review for the fixed N10 T04
 //! receiving profile. No function in this module grants authority or writes a
 //! review. The N03 recipient-owned command authenticates and persists it.
-use crate::audience::{self,CLOCK,VERIFIER,SUBJECT,CHECKPOINT,OUTCOME_REF};
+use crate::audience::{self,VERIFIER,ReleaseVersion};
 use crate::error::fault;
 use crate::mapping::status_name;
 use crate::receipt_binding::{array,as_text,digest_from,field,hexadecimal,limits,read,
@@ -16,6 +16,17 @@ pub const BINDING_ID: &str = "n10-t04-required-events:v1";
 /// review event time, after the fixed synthetic verifier observation.
 pub const FIXTURE_REVIEW_TIME: &str = "2030-01-02T09:33:00.000Z";
 pub const MAX_CORRECTIONS: i64 = 64;
+pub const BINDING_ID_V2:&str="n10-t04-required-events:v2";
+pub fn binding_id(version:ReleaseVersion)->&'static str {
+    match version {ReleaseVersion::V1=>BINDING_ID,ReleaseVersion::V2=>BINDING_ID_V2}
+}
+fn review_time(version:ReleaseVersion)->&'static str {
+    match version {ReleaseVersion::V1=>FIXTURE_REVIEW_TIME,ReleaseVersion::V2=>"2030-01-02T09:35:00.000Z"}
+}
+fn correction_time(version:ReleaseVersion,sequence:i64)->String {
+    let minute=match version {ReleaseVersion::V1=>34,ReleaseVersion::V2=>36};
+    format!("2030-01-02T09:{minute}:00.{sequence:03}Z")
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Audience { Full, Limited }
@@ -59,11 +70,12 @@ fn digest(value: &Digest) -> Value {
     object([("algorithm",text("sha256")),("profile",text("syneqis-wire-v1")),
         ("hex",text(&hexadecimal(&value.sha256)))])
 }
-fn subject() -> Outcome<NativeRef> { NativeRef::try_from_wire(SUBJECT,&limits()) }
+fn subject(version:ReleaseVersion)->Outcome<NativeRef>{NativeRef::try_from_wire(version.subject_bytes(),&limits())}
 
 /// Compute the exact receiving identity without reading either audience.
-pub fn intent_id(audience: Audience) -> Outcome<String> {
-    audience::n10(audience.as_str())?.id(&subject()?)
+pub fn intent_id(audience:Audience)->Outcome<String>{intent_id_for(audience,ReleaseVersion::V1)}
+pub fn intent_id_for(audience:Audience,version:ReleaseVersion)->Outcome<String>{
+    audience::n10_for(audience.as_str(),version)?.id(&subject(version)?)
 }
 
 /// Confirm that the trusted host selected a real existing schema-2 inbox,
@@ -71,22 +83,22 @@ pub fn intent_id(audience: Audience) -> Outcome<String> {
 /// it cannot provide a review basis until an intent has been admitted.
 pub fn check_inbox(path: &Path) -> Outcome<()> {
     let namespace = audience::n10(Audience::Full.as_str())?;
-    crate::store::read_n10_intent(path,namespace,&subject()?)?;
+    crate::store::read_n10_intent(path,namespace,&subject(ReleaseVersion::V1)?)?;
     Ok(())
 }
 
-fn fixed_binding() -> Outcome<Binding> {
-    Id::try_from_text(BINDING_ID)?;
-    let mut requirements = Vec::new();
-    for (kind,bytes) in [("REQUEST",SUBJECT),("CHECKPOINT",CHECKPOINT),("OUTCOME",OUTCOME_REF)] {
+fn fixed_binding(version:ReleaseVersion)->Outcome<Binding>{
+    Id::try_from_text(binding_id(version))?;
+    let mut requirements=Vec::new();
+    for (kind,bytes) in ["REQUEST","CHECKPOINT","OUTCOME"].into_iter().zip(version.refs()) {
         let reference = WireV1::parse_strict(bytes,&limits())?;
         requirements.push(object([("kind",text(kind)),("role",text("required-event")),
             ("required_ref",reference),("mandatory",Value::Bool(true)),("condition_id",text("ALWAYS"))]));
     }
-    let binding = object([("schema_version",text("1.0")),("binding_id",text(BINDING_ID)),
+    let binding = object([("schema_version",text("1.0")),("binding_id",text(binding_id(version))),
         ("framework",text("SYNTHETIC_T04")),("framework_edition",text("1")),
         ("control_id",text("N10-T04")),("predicate_id",text("required-events")),
-        ("predicate_version",text("1")),("required_evidence",Value::Array(requirements)),
+        ("predicate_version",text(version.as_str())),("required_evidence",Value::Array(requirements)),
         ("applicability",text("APPLIES")),("review_owner",text("recipient-local"))]);
     Binding::try_from_wire(&wire_bytes(&binding)?,&limits())
 }
@@ -95,6 +107,7 @@ fn fixed_binding() -> Outcome<Binding> {
 /// bearer permission; the fields are private and the object has no write API.
 pub struct Basis {
     audience: Audience,
+    version:ReleaseVersion,
     intent: Intent,
     key: Vec<u8>,
     receipt: Receipt,
@@ -102,9 +115,13 @@ pub struct Basis {
     draft: PredicateDraft,
 }
 impl Basis {
-    pub fn load(path: &Path,audience: Audience,receipt: &Receipt) -> Outcome<Self> {
-        let namespace=audience::n10(audience.as_str())?;
-        let subject=subject()?;
+    pub fn load(path:&Path,audience:Audience,receipt:&Receipt)->Outcome<Self>{
+        Self::load_for(path,audience,ReleaseVersion::V1,receipt)
+    }
+    pub fn load_for(path:&Path,audience:Audience,version:ReleaseVersion,receipt:&Receipt)->Outcome<Self>{
+        let namespace=audience::n10_for(audience.as_str(),version)?;
+        let [subject_bytes,checkpoint,outcome]=version.refs();
+        let subject=subject(version)?;
         let intent=crate::store::read_n10_intent(path,namespace,&subject)?
             .ok_or_else(||fault(FaultCode::MissingPrerequisite))?;
         let (manifest_pin,expected_pin,policy_pin,full)=namespace.pins()?;
@@ -123,14 +140,14 @@ impl Basis {
             || hexadecimal(&intent.inputs.bundle.sha256)!=manifest_pin
             || hexadecimal(&intent.inputs.expected.sha256)!=expected_pin
             || hexadecimal(&intent.inputs.policy.sha256)!=policy_pin
-            || intent.inputs.verifier.as_str()!=VERIFIER || intent.inputs.at.as_str()!=CLOCK
+            || intent.inputs.verifier.as_str()!=VERIFIER || intent.inputs.at.as_str()!=version.clock()
             || as_text(field(&value,"verifier_release")?)?!=VERIFIER
-            || as_text(field(&value,"observation_time")?)?!=CLOCK
+            || as_text(field(&value,"observation_time")?)?!=version.clock()
             || std::mem::discriminant(&observed_state)!=std::mem::discriminant(&intent.state)
         { return Err(fault(FaultCode::Identity)); }
         let coverage=field(&value,"coverage")?;
-        let expected=BTreeSet::from([SUBJECT.to_vec(),CHECKPOINT.to_vec(),OUTCOME_REF.to_vec()]);
-        let present=if full { expected.clone() } else { BTreeSet::from([SUBJECT.to_vec()]) };
+        let expected=BTreeSet::from([subject_bytes.to_vec(),checkpoint.to_vec(),outcome.to_vec()]);
+        let present=if full { expected.clone() } else { BTreeSet::from([subject_bytes.to_vec()]) };
         let withheld=expected.difference(&present).cloned().collect::<BTreeSet<_>>();
         if ref_set(field(coverage,"expected")?)?!=expected
             || ref_set(field(coverage,"present")?)?!=present
@@ -145,15 +162,16 @@ impl Basis {
         if as_text(field(coverage_check,"status")?)?!=required
             || as_text(field(links_check,"status")?)?!=required
         { return Err(fault(FaultCode::Identity)); }
-        let binding=fixed_binding()?;
-        let at=Timestamp::try_from_text(FIXTURE_REVIEW_TIME)?;
+        let binding=fixed_binding(version)?;
+        let at=Timestamp::try_from_text(review_time(version))?;
         let draft=RecipientV1::evaluate_binding(&binding,&intent.key,receipt,&at)?;
         let key=namespace.key(&intent.key)?;
-        Ok(Self { audience,intent,key,
+        Ok(Self { audience,version,intent,key,
             receipt:Receipt::try_from_wire(receipt.canonical_wire_bytes(),&limits())?,
             binding,draft })
     }
     pub fn audience(&self)->Audience { self.audience }
+    pub fn version(&self)->ReleaseVersion {self.version}
     pub fn intent_id(&self)->&str { self.intent.id.as_str() }
     pub fn key_bytes(&self)->&[u8] { &self.key }
     pub fn envelope_digest(&self)->&Digest { &self.intent.envelope_digest }
@@ -173,11 +191,11 @@ impl Basis {
         if disposition==Disposition::SupportedScoped && !matches!(self.draft.status,Status::Valid) {
             return Err(fault(FaultCode::MissingPrerequisite));
         }
-        let id_preimage=object([("intent_id",text(self.intent_id())),("binding_id",text(BINDING_ID))]);
+        let id_preimage=object([("intent_id",text(self.intent_id())),("binding_id",text(binding_id(self.version)))]);
         let id=format!("review-{}",hexadecimal(&WireV1::digest_wire_value(&id_preimage,&limits())?.sha256));
         let body=object([("schema_version",text("1.0")),("review_id",text(&id)),
             ("native_assessment_id",Value::Null),("reviewer_id",text(reviewer)),
-            ("review_time",text(FIXTURE_REVIEW_TIME)),("binding_id",text(BINDING_ID)),
+            ("review_time",text(review_time(self.version))),("binding_id",text(binding_id(self.version))),
             ("receipt_digest",digest(&self.intent.receipt_digest)),
             ("applicability",text("APPLIES")),("evidence_status",text(self.evidence_status())),
             ("scenario_outcome",text("NOT_EVALUATED")),("formal_claim",text("OPEN")),
@@ -197,10 +215,10 @@ impl Basis {
         let prior_value=read(prior)?;
         let prior_id=as_text(field(&prior_value,"review_id")?)?;
         Id::try_from_text(prior_id)?;
-        let previous_time=if sequence==1 {FIXTURE_REVIEW_TIME.to_owned()}
-            else {format!("2030-01-02T09:34:00.{:03}Z",sequence-1)};
+        let previous_time=if sequence==1 {review_time(self.version).to_owned()}
+            else {correction_time(self.version,sequence-1)};
         if !same_digest(&digest_from(field(&prior_value,"receipt_digest")?)?,&self.intent.receipt_digest)
-            || as_text(field(&prior_value,"binding_id")?)?!=BINDING_ID
+            || as_text(field(&prior_value,"binding_id")?)?!=binding_id(self.version)
             || as_text(field(&prior_value,"evidence_status")?)?!=self.evidence_status()
             || as_text(field(&prior_value,"review_time")?)?!=previous_time
             || !matches!(field(&prior_value,"native_assessment_id")?,Value::Null)
@@ -210,13 +228,13 @@ impl Basis {
         let mut body=match read(&initial)? {Value::Object(value)=>value,_=>return Err(fault(FaultCode::Shape))};
         let prior_digest=WireV1::digest_checked_wire(prior);
         let id_preimage=object([("profile",text("syneqis-n10-review-correction/v1")),
-            ("intent_id",text(self.intent_id())),("binding_id",text(BINDING_ID)),
+            ("intent_id",text(self.intent_id())),("binding_id",text(binding_id(self.version))),
             ("predecessor",text(prior_id)),("predecessor_digest",digest(&prior_digest)),
             ("sequence",Value::Integer(sequence))]);
         let id=format!("review-{}",hexadecimal(&WireV1::digest_wire_value(&id_preimage,&limits())?.sha256));
         body.insert("review_id".to_owned(),text(&id));
         body.insert("predecessor".to_owned(),text(prior_id));
-        body.insert("review_time".to_owned(),text(&format!("2030-01-02T09:34:00.{sequence:03}Z")));
+        body.insert("review_time".to_owned(),text(&correction_time(self.version,sequence)));
         Review::try_from_wire(&wire_bytes(&Value::Object(body))?,&limits())
     }
 }

@@ -104,7 +104,7 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_num
 pub(crate) fn read_n10_intent(path: &Path, namespace: Namespace, subject: &NativeRef)
     -> Outcome<Option<Intent>>
 {
-    if !matches!(namespace,Namespace::N10(_)) { return Err(fault(FaultCode::Scope)); }
+    if !matches!(namespace,Namespace::N10(..)) { return Err(fault(FaultCode::Scope)); }
     let mut reference = SqliteSession::in_memory()?;
     reference.migrate(N10_INITIALIZER)?;
     let expected = reference.execute(SCHEMA,&[])?;
@@ -138,7 +138,7 @@ impl Store {
         // Never reinterpret or migrate an existing v1 database implicitly.
         let migration = match namespace {
             Namespace::Legacy => MIGRATION,
-            Namespace::N10(_) => N10_INITIALIZER,
+            Namespace::N10(..) => N10_INITIALIZER,
         };
         let version = namespace.schema_version();
         let mut expected = SqliteSession::in_memory()?;
@@ -186,7 +186,7 @@ impl RecipientStore for Store {
         receipt: &Receipt, prerequisites: &Prerequisites) -> Outcome<()>
     {
         self.prepared_intake = None;
-        if matches!(self.namespace, Namespace::N10(_)) {
+        if matches!(self.namespace, Namespace::N10(..)) {
             let admission = self.admission.as_ref().ok_or_else(missing)?;
             admission.validate(self.namespace, intent, package, receipt, prerequisites)?;
             self.prepared_intake = Some(intent_row(intent,self.namespace)?);
@@ -392,7 +392,7 @@ impl RecipientTx for Transaction {
 
     fn append_intent(&mut self, intent: &Intent) -> Outcome<SameKey<Intent>> {
         let desired = intent_row(intent, self.namespace)?;
-        if matches!(self.namespace, Namespace::N10(_))
+        if matches!(self.namespace, Namespace::N10(..))
             && self.prepared_intake.take().as_ref() != Some(&desired)
         {
             return Err(missing());

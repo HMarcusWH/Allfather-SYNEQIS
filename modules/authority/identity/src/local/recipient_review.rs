@@ -7,15 +7,18 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path,PathBuf};
 use syneqis_kernel::{OperatorId,ProductScope,RawDigest,SourceSystemId,TenantId,WorkspaceId};
-use syneqis_recipient::governed_review::{self,Basis,BINDING_ID};
+use syneqis_recipient::governed_review::{self,Basis};
+pub use syneqis_recipient::ReleaseVersion;
 pub use syneqis_recipient::governed_review::{Audience,Disposition};
 use syneqis_storage::{SqlValue,SqliteSession};
 use syneqis_wire::{Api43BE90E95A9E,ApiC3938B54D1E7,Digest,DigestProfile,Fault,FaultCode,
     FromCheckedWire,Id,Limits,Outcome,Receipt,Review,ValidatedText,Value,WireRead,WireV1};
 
 const APP_ID:i64=0x53595256; // SYRV: recipient-owned review authority, not producer SYNA.
-const VERSION:i64=2;
+const VERSION:i64=3;
 mod correction;
+mod supersession;
+pub use supersession::{SupersessionRequest,VersionHead,SupersessionFinding,FULL_SUPERSESSION_PERMISSION,LIMITED_SUPERSESSION_PERMISSION};
 pub use correction::{CorrectionRequest,FULL_CORRECTION_PERMISSION,LIMITED_CORRECTION_PERMISSION};
 pub const FULL_PERMISSION:&str="recipient.review.full";
 pub const LIMITED_PERMISSION:&str="recipient.review.limited";
@@ -71,6 +74,11 @@ fn v1_schema()->super::Schema {
     schema.push(("recipient_initial_review_authority".to_owned(),INSERT_GUARD.to_owned()));
     schema
 }
+fn v2_schema()->super::Schema {
+    let mut schema=v1_schema();
+    schema.extend(correction::schema());
+    schema
+}
 fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
     let version=number(db,"PRAGMA user_version")?;
     match (number(db,"PRAGMA application_id")?,version) {
@@ -81,9 +89,10 @@ fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
             db.execute("INSERT INTO recipient_review_config(singleton,inbox_path,inbox_device,inbox_inode) VALUES(1,?,?,?)",&inbox.row()?)?;
         },
         (APP_ID,1)=>verify_schema(db,v1_schema())?,
+        (APP_ID,2)=>verify_schema(db,v2_schema())?,
         (APP_ID,VERSION)=>{
-            let mut schema=v1_schema();
-            schema.extend(correction::schema());
+            let mut schema=v2_schema();
+            schema.extend(supersession::schema());
             verify_schema(db,schema)?;
         },
         _=>return Err(fault(FaultCode::Unsupported)),
@@ -93,9 +102,10 @@ fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
     if db.execute("PRAGMA integrity_check",&[])?!=vec![vec![t("ok")]]
         || !db.execute("PRAGMA foreign_key_check",&[])?.is_empty()
     {return Err(storage());}
-    if version<2 {
-        create_schema(db,correction::schema())?;
-        db.execute("PRAGMA user_version=2",&[])?;
+    if version<2 {create_schema(db,correction::schema())?;}
+    if version<3 {
+        create_schema(db,supersession::schema())?;
+        db.execute("PRAGMA user_version=3",&[])?;
     }
     Ok(())
 }
@@ -127,7 +137,7 @@ pub struct ReviewFinding {
     pub original_authority_position:Option<i64>,
 }
 
-fn request_digest(request:&ReviewRequest<'_>)->Outcome<RawDigest> {
+fn request_digest(request:&ReviewRequest<'_>,version:ReleaseVersion)->Outcome<RawDigest> {
     // All offered inputs are independently committed; the authenticated actor
     // is bound by the authority evaluation and the resulting review document.
     Id::try_from_text(request.intent_id)?;
@@ -143,7 +153,7 @@ fn request_digest(request:&ReviewRequest<'_>)->Outcome<RawDigest> {
         ("schema".to_owned(),Value::Text("syneqis-n10-initial-review/v1".to_owned())),
         ("audience".to_owned(),Value::Text(request.audience.as_str().to_owned())),
         ("intent_id".to_owned(),Value::Text(request.intent_id.to_owned())),
-        ("binding_id".to_owned(),Value::Text(BINDING_ID.to_owned())),
+        ("binding_id".to_owned(),Value::Text(governed_review::binding_id(version).to_owned())),
         ("receipt_pin".to_owned(),Value::Text(hex(&request.receipt_pin.sha256))),
         ("offered_receipt".to_owned(),Value::Text(hex(&actual.sha256))),
         ("disposition".to_owned(),Value::Text(request.disposition.as_str().to_owned())),
@@ -202,7 +212,7 @@ impl RecipientReviewAuthority {
         let (scope,value)=policy_value(bytes)?;
         if scope!=fixture_scope()? {return Err(fault(FaultCode::Scope));}
         let p=super::Projection::read(object(&value)?)?;
-        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION|FULL_CORRECTION_PERMISSION|LIMITED_CORRECTION_PERMISSION)) {
+        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION|FULL_CORRECTION_PERMISSION|LIMITED_CORRECTION_PERMISSION|FULL_SUPERSESSION_PERMISSION|LIMITED_SUPERSESSION_PERMISSION)) {
             return Err(fault(FaultCode::Unsupported));
         }
         self.authority.install_policy(expected_generation,bytes,pin)
@@ -219,9 +229,15 @@ impl RecipientReviewAuthority {
     /// P05 basis and review/attempt append share one authority writer lock.
     /// No arbitrary review object, actor label or cached grant is accepted.
     pub fn submit_initial_review(&mut self,secret:&SessionSecret,scope:&ProductScope,
-        request:&ReviewRequest<'_>)->Outcome<ReviewFinding>
+        request:&ReviewRequest<'_>)->Outcome<ReviewFinding>{
+        self.submit_initial_review_for(secret,scope,ReleaseVersion::V1,request)
+    }
+    /// Explicit profile selection. Initial review of another source
+    /// revision never copies acknowledgement, disposition or reliance.
+    pub fn submit_initial_review_for(&mut self,secret:&SessionSecret,scope:&ProductScope,
+        version:ReleaseVersion,request:&ReviewRequest<'_>)->Outcome<ReviewFinding>
     {
-        let pin=request_digest(request)?;
+        let pin=request_digest(request,version)?;
         let inbox=&self.inbox;
         self.authority.with_evaluation(secret,scope,permission(request.audience),|db,auth|{
             if !auth.may_request(){
@@ -230,7 +246,7 @@ impl RecipientReviewAuthority {
             }
             // No basis is read for an unauthorized caller. Scope and
             // recipient intent are exact, even if the actor holds both roles.
-            if *scope!=fixture_scope()? || request.intent_id!=governed_review::intent_id(request.audience)? {
+            if *scope!=fixture_scope()? || request.intent_id!=governed_review::intent_id_for(request.audience,version)? {
                 return finish(db,auth,request,&pin,"INTENT_SCOPE_MISMATCH",None);
             }
             let actual=WireV1::digest_checked_wire(request.receipt);
@@ -238,7 +254,7 @@ impl RecipientReviewAuthority {
                 return finish(db,auth,request,&pin,"RECEIPT_PIN_MISMATCH",None);
             }
             inbox.check()?;
-            let basis=match Basis::load(&inbox.path,request.audience,request.receipt) {
+            let basis=match Basis::load_for(&inbox.path,request.audience,version,request.receipt) {
                 Ok(value)=>value,
                 Err(Fault{code:FaultCode::MissingPrerequisite,..})=>
                     return finish(db,auth,request,&pin,"INTAKE_MISSING",None),
@@ -247,7 +263,7 @@ impl RecipientReviewAuthority {
                 Err(error)=>return Err(error),
             };
             inbox.check()?;
-            if basis.intent_id()!=request.intent_id || basis.audience()!=request.audience {
+            if basis.intent_id()!=request.intent_id || basis.audience()!=request.audience || basis.version()!=version {
                 return Err(fault(FaultCode::Identity));
             }
             let actor=auth.actor.as_deref().ok_or_else(storage)?;
@@ -673,7 +689,7 @@ mod tests {
         ok(a.authority.db.execute(guard,&[]));
         drop(a);
         let mut upgraded=ok(RecipientReviewAuthority::open(&f.inbox));
-        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),2);
+        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),3);
         for (table,rows) in saved {
             assert_eq!(ok(upgraded.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);
         }
@@ -681,5 +697,124 @@ mod tests {
         assert_eq!(again.result,"EXISTING");
         assert_eq!(again.review.expect("historical root").canonical_wire_bytes(),root.canonical_wire_bytes());
         assert_eq!(count(&mut upgraded,"recipient_review_corrections"),0);
+    }
+
+    #[test]
+    fn exact_syrv_v2_upgrade_preserves_correction_and_authority_history() {
+        let f=Fixture::new();
+        let inbox=ok(InboxIdentity::capture(&f.inbox));
+        let path=inbox.review_path();
+        let mut authority=LocalAuthority{db:ok(SqliteSession::open(&path)),poisoned:false};
+        ok(authority.db.execute("PRAGMA recursive_triggers=ON",&[]));
+        ok(authority.db.execute("PRAGMA journal_mode=WAL",&[]));
+        ok(authority.tx(|db|{
+            create_schema(db,v2_schema())?;
+            db.execute("PRAGMA application_id=0x53595256",&[])?;
+            db.execute("PRAGMA user_version=2",&[])?;
+            db.execute("INSERT INTO recipient_review_config(singleton,inbox_path,inbox_device,inbox_inode) VALUES(1,?,?,?)",&inbox.row()?)?;
+            Ok(())
+        }));
+        let mut a=RecipientReviewAuthority{authority,inbox};
+        ok(a.install_policy(None,f.policy.as_bytes(),&RawDigest::of(f.policy.as_bytes())));
+        let session=ok(a.issue_session(&reviewer(),300));
+        let scope=ok(fixture_scope());
+        let root=ok(a.submit_initial_review(&session.secret,&scope,&f.request())).review.expect("v2-store initial review");
+        let (id,pin)=review_identity(&root);
+        let session=enable_correction(&mut a,&f);
+        let request=correction_request(&f,&id,&pin);
+        let correction=ok(a.submit_correction(&session.secret,&scope,&request)).review.expect("v2-store correction");
+        let mut saved=Vec::new();
+        for table in ["authority_policies","authority_sessions","authority_revocations","authority_evaluations",
+            "recipient_review_config","recipient_initial_reviews","recipient_review_attempts",
+            "recipient_review_corrections","recipient_correction_attempts"] {
+            saved.push((table,ok(a.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[]))));
+        }
+        let guard=ok(one(ok(a.authority.db.execute("SELECT sql FROM sqlite_schema WHERE name='recipient_correction_authority'",&[]))));
+        let [SqlValue::Text(guard)]=guard.as_slice() else{panic!("old guard text")};
+        ok(a.authority.db.execute("DROP TRIGGER recipient_correction_authority",&[]));
+        assert!(a.authority.tx(|db|admit(db,&a.inbox)).is_err());
+        assert_eq!(ok(number(&mut a.authority.db,"PRAGMA user_version")),2);
+        assert_eq!(ok(number(&mut a.authority.db,"SELECT count(*) FROM sqlite_schema WHERE name='recipient_release_supersessions'")),0);
+        ok(a.authority.db.execute(guard,&[]));
+        drop(a);
+        let mut upgraded=ok(RecipientReviewAuthority::open(&f.inbox));
+        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),3);
+        for (table,rows) in saved {
+            assert_eq!(ok(upgraded.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);
+        }
+        let replay=ok(upgraded.submit_correction(&session.secret,&scope,&request));
+        assert_eq!(replay.result,"EXISTING");
+        assert_eq!(replay.review.expect("retained correction").canonical_wire_bytes(),correction.canonical_wire_bytes());
+        assert_eq!(count(&mut upgraded,"recipient_release_supersessions"),0);
+    }
+
+    // Private deterministic unit fixture. The installed test separately
+    // executes the producer, verifier and real admission to obtain these
+    // v2 inputs; this seam isolates the transaction's failure boundary.
+    const V2_RECEIPT:&[u8]=br#"{"bundle_digest":{"algorithm":"sha256","hex":"4dc7dad002001632675413a4cdf930948bc49dfa1bba98ddfc75c3b85f22fbb8","profile":"syneqis-wire-v1"},"checks":[{"basis":"RECOMPUTED_DISCLOSED","check_id":"DISCLOSED_INTEGRITY","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"TRUST","checked_refs":[],"gap":null,"status":"VALID"},{"basis":"INDEPENDENTLY_OBSERVED","check_id":"EXPECTED_COVERAGE","checked_refs":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"gap":null,"status":"VALID"},{"basis":"RECOMPUTED_DISCLOSED","check_id":"REQUIRED_LINKS","checked_refs":[{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"gap":null,"status":"VALID"}],"coverage":{"expected":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"missing":[],"present":[{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"CHECKPOINT","native_id":"CK-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"},{"kind":"OUTCOME","native_id":"OUT-1","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}],"unexpected":[],"unresolved":[],"withheld":[]},"expected_set_digest":{"algorithm":"sha256","hex":"124be078ba22b3117d25e559486b0d551b6366ba774e807bc8f37b9efa067e79","profile":"syneqis-wire-v1"},"limits":[{"affected_predicates":[],"code":"SYNTHETIC_N10_T04_ONLY","detail":"Fixed corrected T04 source revision only; no new execution, supersession, native preimage, partner receipt or assessment established.","reference":null}],"observation_time":"2030-01-02T09:31:30.000Z","policy_digest":{"algorithm":"sha256","hex":"9c9e8844af3c71af88fe8a3b3b9bad07f6befb23afbdf448a1b35c499bc301ec","profile":"syneqis-wire-v1"},"receipt_id":"vr-2e568eaa2cf68ad12b80e0a740eacdc320b979dfe2c1589e0ae531b1b8d2b500","schema_version":"1.0","trust_digest":{"algorithm":"sha256","hex":"de60f704ac1069ccd8e5b6b90526c5f8e6efa7a8e9fb44b906a8895ee903cc97","profile":"syneqis-wire-v1"},"verifier_release":"syneqis-d0-verifier-2.4"}"#;
+    const V2_INTENT:&str="intent-53ede8826f419fe30fe4c7605a225787ced2cd1bd3271c6a379cf30ed3a93855";
+    const V2_KEY:&[u8]=br#"{"audience":"review-full","profile":"syneqis-audience-intake/v1","release_lineage":"n10-t04-release","release_version":"2","subject":{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"2","workspace":"lab-b"}}"#;
+
+    #[test]
+    fn supersession_attempt_failure_rolls_back_event_and_authority_and_recovers() {
+        let f=Fixture::new();
+        let receipt=ok(Receipt::try_from_wire(V2_RECEIPT,&Limits::hard()));
+        let receipt_pin=WireV1::digest_checked_wire(&receipt);
+        assert_eq!(hex(&receipt_pin.sha256),"f8bd41ee8aa4a453c686bf661ed6b10424ae58291f0ccb722be3e8d022a2c7b0");
+        {
+            let mut db=ok(SqliteSession::open(&f.inbox));
+            ok(db.execute("INSERT INTO intake_intents(intent_id,key_json,envelope_digest,bundle_digest,expected_digest,policy_digest,trust_digest,verifier_release,observed_at,receipt_digest,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                &[t(V2_INTENT),b(V2_KEY),t(&"22".repeat(32)),t("4dc7dad002001632675413a4cdf930948bc49dfa1bba98ddfc75c3b85f22fbb8"),
+                  t("124be078ba22b3117d25e559486b0d551b6366ba774e807bc8f37b9efa067e79"),t("9c9e8844af3c71af88fe8a3b3b9bad07f6befb23afbdf448a1b35c499bc301ec"),
+                  t("de60f704ac1069ccd8e5b6b90526c5f8e6efa7a8e9fb44b906a8895ee903cc97"),
+                  t("syneqis-d0-verifier-2.4"),t("2030-01-02T09:31:30.000Z"),t(&hex(&receipt_pin.sha256)),t("RECEIVED")]));
+        }
+        let mut a=f.open();
+        let scope=ok(fixture_scope());
+        let policy=ok(WireV1::parse_strict(correction_policy(&f).as_bytes(),&Limits::hard()));
+        let Value::Object(mut policy)=policy else{panic!("policy object");};
+        let Some(Value::Array(permissions))=policy.get_mut("role_permissions") else{panic!("permission array");};
+        permissions.push(Value::Object([
+            ("role_id".to_owned(),Value::Text("reviewer".to_owned())),
+            ("permission_key".to_owned(),Value::Text(FULL_SUPERSESSION_PERMISSION.to_owned())),
+        ].into_iter().collect()));
+        let policy=ok(WireV1::canonical_wire(&Value::Object(policy),&Limits::hard()));
+        ok(a.install_policy(Some(1),&policy,&RawDigest::of(&policy)));
+        let session=ok(a.issue_session(&reviewer(),300));
+        let root=ok(a.submit_initial_review(&session.secret,&scope,&f.request())).review.expect("v1 root");
+        let (root_id,root_pin)=review_identity(&root);
+        let v2_request=ReviewRequest{audience:Audience::Full,intent_id:V2_INTENT,receipt:&receipt,
+            receipt_pin:&receipt_pin,disposition:Disposition::SupportedScoped,reason:"Review corrected fixture."};
+        let v2=ok(a.submit_initial_review_for(&session.secret,&scope,ReleaseVersion::V2,&v2_request)).review.expect("v2 root");
+        let (v2_id,v2_pin)=review_identity(&v2);
+        let request=SupersessionRequest{audience:Audience::Full,
+            predecessor:VersionHead{intent_id:INTENT,receipt:&f.receipt,receipt_pin:&f.pin,review_id:&root_id,review_pin:&root_pin},
+            successor:VersionHead{intent_id:V2_INTENT,receipt:&receipt,receipt_pin:&receipt_pin,review_id:&v2_id,review_pin:&v2_pin},
+            reason:"Choose the corrected source version."};
+        ok(a.authority.db.execute("CREATE TEMP TRIGGER fail_supersession_attempt BEFORE INSERT ON recipient_supersession_attempts WHEN NEW.result='CREATED' BEGIN SELECT RAISE(ABORT,'injected supersession attempt failure'); END",&[]));
+        assert!(matches!(a.submit_supersession(&session.secret,&scope,&request),Err(Fault{code:FaultCode::Storage,..})));
+        assert_eq!(count(&mut a,"recipient_initial_reviews"),2);
+        assert_eq!(count(&mut a,"recipient_release_supersessions"),0);
+        assert_eq!(count(&mut a,"recipient_supersession_attempts"),0);
+        assert_eq!(count(&mut a,"authority_evaluations"),2);
+        ok(a.authority.db.execute("DROP TRIGGER temp.fail_supersession_attempt",&[]));
+        let first=ok(a.submit_supersession(&session.secret,&scope,&request));
+        assert_eq!(first.result,"CREATED");
+        let position=first.original_authority_position;
+        let event=first.event.expect("supersession");
+        let correction=CorrectionRequest{audience:Audience::Full,intent_id:V2_INTENT,receipt:&receipt,
+            receipt_pin:&receipt_pin,predecessor_id:&v2_id,predecessor_pin:&v2_pin,
+            disposition:Disposition::Gap,reason:"Later human correction."};
+        assert_eq!(ok(a.submit_correction_for(&session.secret,&scope,ReleaseVersion::V2,&correction)).result,"CREATED");
+        drop(a);
+        let mut a=ok(RecipientReviewAuthority::open(&f.inbox));
+        let retry=ok(a.submit_supersession(&session.secret,&scope,&request));
+        assert_eq!(retry.result,"EXISTING");
+        assert_eq!(retry.event.expect("original event"),event);
+        assert_eq!(retry.original_authority_position,position);
+        assert_eq!(count(&mut a,"recipient_release_supersessions"),1);
+        assert_eq!(count(&mut a,"recipient_supersession_attempts"),2);
+        assert_eq!(count(&mut a,"recipient_review_corrections"),1);
+        assert_eq!(count(&mut a,"authority_evaluations"),5);
     }
 }

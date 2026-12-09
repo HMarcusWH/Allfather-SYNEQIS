@@ -137,22 +137,11 @@ impl Api4D94DFD25FAA for CliV1 {
     }
 }
 
-const N10_CLOCK: &str = "2030-01-02T09:31:00.000Z";
+use syneqis_recipient::ReleaseVersion;
 const N10_VERIFIER: &str = "syneqis-d0-verifier-2.4";
-const N10_SUBJECT: &[u8] = br#"{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#;
-
-fn n10_pins(audience: &str) -> Outcome<(&'static str, &'static str, &'static str, usize)> {
-    match audience {
-        "review-full" => Ok((
-            "e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6",
-            "b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028",
-            "956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1", 3)),
-        "review-limited" => Ok((
-            "c1e1c5aa31163b826e286e1fa74621eed73d89ec8136f97bb54935bca86e83ec",
-            "614c2f94bcd1bc420ece674f7a00f626ab33e4808a7f1be17123f40b750c870e",
-            "2665ba0032f02e7f4c4cbe3a97bd186f431c87018fe57690412f3fe68108ff50", 1)),
-        _ => Err(fault(FaultCode::Scope)),
-    }
+fn n10_pins(audience:&str,version:ReleaseVersion)->Outcome<(&'static str,&'static str,&'static str,usize)>{
+    let (manifest,expected,policy,full)=version.pins(audience)?;
+    Ok((manifest,expected,policy,if full{3}else{1}))
 }
 
 fn n10_array(value: &Value) -> Outcome<&[Value]> {
@@ -171,11 +160,13 @@ fn n10_digest_field(value: &Value, expected: &Digest) -> Outcome<bool> {
 /// A receipt must be supplied by the verifier operator with a separately
 /// retained canonical digest. This command never mints a receipt or trust.
 /// The store keeps the original subject and its audience/release namespace.
-pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
+pub(super) fn n10_intake(args:&[String])->Outcome<CliReply>{n10_intake_for(args,ReleaseVersion::V1)}
+pub(super) fn n10_intake_v2(args:&[String])->Outcome<CliReply>{n10_intake_for(args,ReleaseVersion::V2)}
+fn n10_intake_for(args: &[String],version:ReleaseVersion) -> Outcome<CliReply> {
     let flags = flag_values(args, &["--audience", "--bundle", "--receipt",
         "--receipt-sha256", "--expected", "--policy", "--trust", "--trust-sha256", "--db"])?;
     let audience = flags["--audience"];
-    let (manifest_pin, expected_pin, policy_pin, present_count) = n10_pins(audience)?;
+    let (manifest_pin, expected_pin, policy_pin, present_count) = n10_pins(audience,version)?;
     let bundle = Path::new(flags["--bundle"]);
     let receipt_path = Path::new(flags["--receipt"]);
     let expected_path = Path::new(flags["--expected"]);
@@ -190,7 +181,7 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
 
     let policy = WireV1::parse_strict(&read_input(policy_path, limits().object_bytes)?, &limits())?;
     let policy_digest = WireV1::digest_wire_value(&policy, &limits())?;
-    if hex(&policy_digest.sha256) != policy_pin || text(get(&policy,"freeze_clock")?)? != N10_CLOCK {
+    if hex(&policy_digest.sha256) != policy_pin || text(get(&policy,"freeze_clock")?)? != version.clock() {
         return Err(fault(FaultCode::Identity));
     }
     let expected: ExpectedSet = read_wire(expected_path)?;
@@ -223,7 +214,7 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
     }
     let prerequisites = Prerequisites { expected: expected_digest, policy: policy_digest,
         trust: trust_digest, verifier_release: WireV1::parse_id(N10_VERIFIER)?,
-        observed_at: WireV1::parse_timestamp(N10_CLOCK)? };
+        observed_at: WireV1::parse_timestamp(version.clock())? };
     RecipientV1::bind_receipt(&package, &receipt, &prerequisites)?;
 
     // Do not accept an altered denominator or a limited projection that
@@ -257,7 +248,7 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
             || text(get(&t,"method")?)? != "OFFLINE_INDEPENDENT_HANDOFF"
             || text(get(&t,"producer_id")?)? != "fixture-source"
             || text(get(&t,"producer_release")?)? != "n10-fixture"
-            || text(get(&t,"valid_until")?)? <= N10_CLOCK
+            || text(get(&t,"valid_until")?)? <= version.clock()
             || !n10_digest_field(get(&t,"package_digest")?, &manifest_digest)?
             || !n10_digest_field(get(&t,"expected_set_digest")?, &prerequisites.expected)?
             || !n10_digest_field(get(&t,"policy_digest")?, &prerequisites.policy)?
@@ -265,13 +256,13 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
             return Err(fault(FaultCode::Identity));
         }
     }
-    let subject = NativeRef::try_from_wire(N10_SUBJECT, &limits())?;
+    let subject = NativeRef::try_from_wire(version.subject_bytes(), &limits())?;
     // Check the typed subject against the independently pinned expected set
     // before allowing the original P05 intake operation to write.
-    if WireV1::canonical_wire(get(case,"request_ref")?, &limits())?.as_slice() != N10_SUBJECT {
+    if WireV1::canonical_wire(get(case,"request_ref")?, &limits())?.as_slice() != version.subject_bytes() {
         return Err(fault(FaultCode::Identity));
     }
-    let mut store = RecipientV1::open_n10_intake(db, audience, &receipt_digest,
+    let mut store = RecipientV1::open_n10_intake_for(db, audience,version, &receipt_digest,
         trust.as_ref(), prerequisites.trust.as_ref())?;
     let intent_id = store.intake_identity(&subject,&package)?;
     let (result, intake_state, exit) = match RecipientV1::intake(store.as_mut(), &subject, &package, &receipt, &prerequisites)? {
@@ -282,8 +273,8 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
     let mut response = success(Value::Object(BTreeMap::from([
         ("audience".to_owned(),Value::Text(audience.to_owned())),
         ("release_lineage".to_owned(),Value::Text("n10-t04-release".to_owned())),
-        ("release_version".to_owned(),Value::Text("1".to_owned())),
-        ("subject".to_owned(),WireV1::parse_strict(N10_SUBJECT,&limits())?),
+        ("release_version".to_owned(),Value::Text(version.as_str().to_owned())),
+        ("subject".to_owned(),WireV1::parse_strict(version.subject_bytes(),&limits())?),
         ("intent_id".to_owned(),Value::Text(intent_id.as_str().to_owned())),
         ("bundle_digest".to_owned(),digest_value(&manifest_digest)),
         ("receipt_digest".to_owned(),digest_value(&receipt_digest)),
@@ -296,10 +287,12 @@ pub(super) fn n10_intake(args: &[String]) -> Outcome<CliReply> {
 
 /// Explicit synthetic local acknowledgement, never a native partner ack.
 /// The existing P05 handoff gate requires RECEIVED, not just intact bytes.
-pub(super) fn n10_local_ack(args: &[String]) -> Outcome<CliReply> {
+pub(super) fn n10_local_ack(args:&[String])->Outcome<CliReply>{n10_local_ack_for(args,ReleaseVersion::V1)}
+pub(super) fn n10_local_ack_v2(args:&[String])->Outcome<CliReply>{n10_local_ack_for(args,ReleaseVersion::V2)}
+fn n10_local_ack_for(args: &[String],version:ReleaseVersion) -> Outcome<CliReply> {
     let flags = flag_values(args, &["--audience","--db","--ack","--ack-sha256"])?;
     let audience = flags["--audience"];
-    n10_pins(audience)?;
+    n10_pins(audience,version)?;
     let db = Path::new(flags["--db"]);
     let ack_path = Path::new(flags["--ack"]);
     let sidecars = database_sidecars(db);
@@ -312,8 +305,8 @@ pub(super) fn n10_local_ack(args: &[String]) -> Outcome<CliReply> {
     if hex(&digest.sha256) != flags["--ack-sha256"] {
         return Err(fault(FaultCode::Identity));
     }
-    let subject = NativeRef::try_from_wire(N10_SUBJECT,&limits())?;
-    let mut store = RecipientV1::open_n10_audience(db,audience)?;
+    let subject = NativeRef::try_from_wire(version.subject_bytes(),&limits())?;
+    let mut store = RecipientV1::open_n10_audience_for(db,audience,version)?;
     let intent = {
         let mut tx = store.begin()?;
         let intent = tx.find_intent(&subject)?.ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;

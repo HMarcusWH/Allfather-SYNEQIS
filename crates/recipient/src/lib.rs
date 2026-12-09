@@ -9,6 +9,7 @@ mod corrections;
 mod error;
 mod handoff;
 pub mod governed_review;
+pub use audience::ReleaseVersion;
 mod inbox;
 mod mapping;
 mod receipt_binding;
