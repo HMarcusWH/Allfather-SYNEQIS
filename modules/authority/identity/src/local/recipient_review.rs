@@ -15,9 +15,11 @@ use syneqis_wire::{Api43BE90E95A9E,ApiC3938B54D1E7,Digest,DigestProfile,Fault,Fa
     FromCheckedWire,Id,Limits,Outcome,Receipt,Review,ValidatedText,Value,WireRead,WireV1};
 
 const APP_ID:i64=0x53595256; // SYRV: recipient-owned review authority, not producer SYNA.
-const VERSION:i64=3;
+const VERSION:i64=4;
 mod correction;
 mod supersession;
+mod reliance;
+pub use reliance::{RelianceCommand,RelianceRequest,RelianceFinding,RelianceInspection,ACTIVATE_PERMISSION,WITHDRAW_PERMISSION,INSPECT_PERMISSION};
 pub use supersession::{SupersessionRequest,VersionHead,SupersessionFinding,FULL_SUPERSESSION_PERMISSION,LIMITED_SUPERSESSION_PERMISSION};
 pub use correction::{CorrectionRequest,FULL_CORRECTION_PERMISSION,LIMITED_CORRECTION_PERMISSION};
 pub const FULL_PERMISSION:&str="recipient.review.full";
@@ -79,6 +81,11 @@ fn v2_schema()->super::Schema {
     schema.extend(correction::schema());
     schema
 }
+fn v3_schema()->super::Schema {
+    let mut schema=v2_schema();
+    schema.extend(supersession::schema());
+    schema
+}
 fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
     let version=number(db,"PRAGMA user_version")?;
     match (number(db,"PRAGMA application_id")?,version) {
@@ -90,9 +97,10 @@ fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
         },
         (APP_ID,1)=>verify_schema(db,v1_schema())?,
         (APP_ID,2)=>verify_schema(db,v2_schema())?,
+        (APP_ID,3)=>verify_schema(db,v3_schema())?,
         (APP_ID,VERSION)=>{
-            let mut schema=v2_schema();
-            schema.extend(supersession::schema());
+            let mut schema=v3_schema();
+            schema.extend(reliance::schema());
             verify_schema(db,schema)?;
         },
         _=>return Err(fault(FaultCode::Unsupported)),
@@ -103,9 +111,10 @@ fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
         || !db.execute("PRAGMA foreign_key_check",&[])?.is_empty()
     {return Err(storage());}
     if version<2 {create_schema(db,correction::schema())?;}
-    if version<3 {
-        create_schema(db,supersession::schema())?;
-        db.execute("PRAGMA user_version=3",&[])?;
+    if version<3 {create_schema(db,supersession::schema())?;}
+    if version<4 {
+        create_schema(db,reliance::schema())?;
+        db.execute("PRAGMA user_version=4",&[])?;
     }
     Ok(())
 }
@@ -212,7 +221,7 @@ impl RecipientReviewAuthority {
         let (scope,value)=policy_value(bytes)?;
         if scope!=fixture_scope()? {return Err(fault(FaultCode::Scope));}
         let p=super::Projection::read(object(&value)?)?;
-        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION|FULL_CORRECTION_PERMISSION|LIMITED_CORRECTION_PERMISSION|FULL_SUPERSESSION_PERMISSION|LIMITED_SUPERSESSION_PERMISSION)) {
+        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION|FULL_CORRECTION_PERMISSION|LIMITED_CORRECTION_PERMISSION|FULL_SUPERSESSION_PERMISSION|LIMITED_SUPERSESSION_PERMISSION|ACTIVATE_PERMISSION|WITHDRAW_PERMISSION|INSPECT_PERMISSION)) {
             return Err(fault(FaultCode::Unsupported));
         }
         self.authority.install_policy(expected_generation,bytes,pin)
@@ -689,7 +698,7 @@ mod tests {
         ok(a.authority.db.execute(guard,&[]));
         drop(a);
         let mut upgraded=ok(RecipientReviewAuthority::open(&f.inbox));
-        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),3);
+        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),4);
         for (table,rows) in saved {
             assert_eq!(ok(upgraded.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);
         }
@@ -738,7 +747,7 @@ mod tests {
         ok(a.authority.db.execute(guard,&[]));
         drop(a);
         let mut upgraded=ok(RecipientReviewAuthority::open(&f.inbox));
-        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),3);
+        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),4);
         for (table,rows) in saved {
             assert_eq!(ok(upgraded.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);
         }

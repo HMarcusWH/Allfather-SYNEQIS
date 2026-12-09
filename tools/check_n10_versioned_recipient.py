@@ -461,7 +461,7 @@ def observe_versioned_recipient(cli,root,work):
     def check_db(db,roots,corrections,review_cases,expected,policies):
         path=Path(str(db)+".n10-review.sqlite3")
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as sql:
-            require(sql.execute("PRAGMA user_version").fetchone()==(3,),"SYRV schema")
+            require(sql.execute("PRAGMA user_version").fetchone()==(4,),"SYRV schema")
             require(sql.execute("PRAGMA integrity_check").fetchone()==("ok",),"SYRV integrity")
             require(sql.execute("PRAGMA foreign_key_check").fetchall()==[],"broken SYRV history")
             require(sql.execute("SELECT generation,payload,digest FROM authority_policies ORDER BY generation").fetchall()==
