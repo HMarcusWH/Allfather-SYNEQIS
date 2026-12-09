@@ -281,16 +281,16 @@ def check_review_observer_mutations(sql,roots,corrections,cases,observed,policie
         correction=observed["v2_correction"]["authority_position"]
         refused=observed["v1_route_rejects_v2"]["authority_position"]
         mutations=[
-            ("recipient_review_attempts","request_digest",b"\\x00"*32,refused,"authority_position"),
-            ("recipient_review_attempts","receipt_pin",b"\\x00"*32,initial,"authority_position"),
-            ("recipient_correction_attempts","predecessor_pin",b"\\x00"*32,correction,"authority_position"),
+            ("recipient_review_attempts","request_digest",bytes(32),refused,"authority_position"),
+            ("recipient_review_attempts","receipt_pin",bytes(32),initial,"authority_position"),
+            ("recipient_correction_attempts","predecessor_pin",bytes(32),correction,"authority_position"),
             ("recipient_correction_attempts","offered_predecessor","other-review",correction,"authority_position"),
-            ("recipient_initial_reviews","request_digest",b"\\x00"*32,initial,"authority_position"),
-            ("recipient_review_corrections","request_digest",b"\\x00"*32,correction,"authority_position"),
+            ("recipient_initial_reviews","request_digest",bytes(32),initial,"authority_position"),
+            ("recipient_review_corrections","request_digest",bytes(32),correction,"authority_position"),
             ("authority_evaluations","actor","other-full-reviewer",initial,"position"),
             ("authority_evaluations","permission","recipient.review.limited",initial,"position"),
             ("authority_evaluations","generation",1,initial,"position"),
-            ("authority_evaluations","policy_digest",b"\\x00"*32,initial,"position"),
+            ("authority_evaluations","policy_digest",bytes(32),initial,"position"),
             ("authority_evaluations","workspace","foreign-workspace",initial,"position"),
         ]
         for table,column,value,position,key_column in mutations:
