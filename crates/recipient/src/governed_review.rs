@@ -11,6 +11,8 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::path::Path;
 use syneqis_wire::*;
 
+pub mod reliance;
+
 pub const BINDING_ID: &str = "n10-t04-required-events:v1";
 /// Separate from the real N03 evaluation clock. This is the frozen synthetic
 /// review event time, after the fixed synthetic verifier observation.

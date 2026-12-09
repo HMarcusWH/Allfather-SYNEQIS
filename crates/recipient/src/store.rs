@@ -122,6 +122,35 @@ pub(crate) fn read_n10_intent(path: &Path, namespace: Namespace, subject: &Nativ
     result.and_then(|intent| { rollback?; Ok(intent) })
 }
 
+/// Read the exact independently recorded local acknowledgement together
+/// with its immutable intent in one schema-checked read transaction.
+/// This does not initialize, migrate or write to the recipient inbox.
+pub(crate) fn read_n10_ack(path:&Path,namespace:Namespace,intent:&Intent)->Outcome<Option<Ack>>{
+    if !matches!(namespace,Namespace::N10(..)){return Err(fault(FaultCode::Scope));}
+    let mut reference=SqliteSession::in_memory()?;
+    reference.migrate(N10_INITIALIZER)?;
+    let expected=reference.execute(SCHEMA,&[])?;
+    let mut session=SqliteSession::open_read_only(path)?;
+    empty(session.execute("BEGIN",&[])?)?;
+    let result=(||{
+        if classify_in_transaction(&mut session,&expected,2)?!=SchemaState::Compatible{return Err(storage());}
+        let key=namespace.key(&intent.key)?;
+        let stored=single(session.execute(FIND_INTENT,&[blob(&key)])?)?
+            .ok_or_else(missing)?;
+        let stored=stored_intent(&stored,namespace)?;
+        if !crate::inbox::same_intent(&stored,intent){return Err(identity());}
+        let rows=session.execute(FIND_ACK,&[text(intent.id.as_str())])?;
+        let Some(row)=single(rows)? else{return Ok(None);};
+        let [SqlValue::Text(id),SqlValue::Blob(bytes)]=row.as_slice() else{return Err(storage());};
+        let ack=checked::<Ack>(bytes)?;
+        if !matches!(stored.state,IntakeState::Received)||
+            ack_id(&ack,&stored,namespace).map_err(|_|storage())?!=*id{return Err(storage());}
+        Ok(Some(ack))
+    })();
+    let rollback=session.execute("ROLLBACK",&[]).and_then(empty);
+    result.and_then(|ack|{rollback?;Ok(ack)})
+}
+
 struct Store {
     path: PathBuf,
     namespace: Namespace,
