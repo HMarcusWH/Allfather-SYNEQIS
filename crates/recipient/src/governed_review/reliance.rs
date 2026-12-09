@@ -149,6 +149,9 @@ pub enum Event{
     Supersession{prior_head:[u8;32],next_head:[u8;32],event_pin:[u8;32]},
     Activation{basis:PreparedBasis,selection_pin:Option<[u8;32]>},
     Withdrawal{activation_position:u64,basis_pin:[u8;32]},
+    /// A separately authorized prohibition of positive reliance on the exact
+    /// reviewed basis before its first activation. This is not an activation.
+    ProtectiveWithdrawal{basis:PreparedBasis},
 }
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum State{Unknown,CurrentScoped,Stale,Withdrawn}
@@ -184,17 +187,23 @@ fn nonzero(pin:&[u8;32])->bool{pin.iter().any(|byte|*byte!=0)}
 /// cut; queries before that cut are refused. Expiry is derived from the
 /// separately bound fixture clock, not the real system clock.
 pub fn derive(audience:Audience,version:ReleaseVersion,facts:&[Fact],as_of:u64,at:&Timestamp)->Outcome<Observation>{
-    if facts.len()>MAX_FACTS{return Err(fault(FaultCode::Limit));}
     if at.as_str()<FIXTURE_RELIANCE_AT{return Err(bad());}
-    if facts.first().is_some_and(|fact|fact.position==0)||
-        facts.windows(2).any(|pair|pair[0].position>=pair[1].position){return Err(bad());}
+    // Historical inspection validates the requested authority-position cut;
+    // later facts cannot change its order, size or semantic validity.
+    // The durable reader queries only rows at or before the cut.
+    let prefix:Vec<_>=facts.iter().filter(|fact|fact.position<=as_of).take(MAX_FACTS+1).collect();
+    if prefix.len()>MAX_FACTS{return Err(fault(FaultCode::Limit));}
+    if prefix.first().is_some_and(|fact|fact.position==0)||
+        prefix.windows(2).any(|pair|pair[0].position>=pair[1].position){return Err(bad());}
     let mut heads:[Option<[u8;32]>;2]=[None,None];
     let mut seen_heads:[BTreeSet<[u8;32]>;2]=[BTreeSet::new(),BTreeSet::new()];
     let mut selection:Option<[u8;32]>=None;
     let mut activations:BTreeMap<u64,Activation<'_>>=BTreeMap::new();
     let mut seen_bases=BTreeSet::new();
     let mut latest:[Option<u64>;2]=[None,None];
-    for fact in facts.iter().take_while(|fact|fact.position<=as_of){
+    let mut protected:[Option<(u64,[u8;32])>;2]=[None,None];
+    let mut protected_reviews:[BTreeSet<[u8;32]>;2]=[BTreeSet::new(),BTreeSet::new()];
+    for fact in prefix{
         match &fact.event{
             Event::ReviewHead{version,review_pin}=>{
                 let slot=index(*version);
@@ -219,7 +228,7 @@ pub fn derive(audience:Audience,version:ReleaseVersion,facts:&[Fact],as_of:u64,a
                     basis.intent_id!=intent_id_for(audience,basis.version)?||
                     heads[slot]!=Some(basis.review_pin)||*selection_pin!=selection||
                     (slot==0)!=selection.is_none()||basis.expires_at.as_str()<=FIXTURE_RELIANCE_AT||
-                    !nonzero(&basis.pin)||!seen_bases.insert(basis.pin){
+                    !nonzero(&basis.pin)||protected_reviews[slot].contains(&basis.review_pin)||!seen_bases.insert(basis.pin){
                     return Err(bad());
                 }
                 // A new activation must not silently replace a current
@@ -236,10 +245,25 @@ pub fn derive(audience:Audience,version:ReleaseVersion,facts:&[Fact],as_of:u64,a
                 let activation=activations.get_mut(activation_position).ok_or_else(bad)?;
                 if activation.withdrawn||activation.basis.pin!=*basis_pin{return Err(bad());}
                 activation.withdrawn=true;
+            },
+            Event::ProtectiveWithdrawal{basis}=>{
+                let slot=index(basis.version);
+                if audience!=Audience::Full||basis.audience!=audience||
+                    basis.intent_id!=intent_id_for(audience,basis.version)?||heads[slot]!=Some(basis.review_pin)||
+                    basis.expires_at.as_str()<=FIXTURE_RELIANCE_AT||!nonzero(&basis.pin)||
+                    activations.values().any(|a|a.basis.version==basis.version&&a.basis.review_pin==basis.review_pin)||
+                    !protected_reviews[slot].insert(basis.review_pin)||!seen_bases.insert(basis.pin){return Err(bad());}
+                protected[slot]=Some((fact.position,basis.pin));
             }
         }
     }
-    let Some(position)=latest[index(version)] else{
+    let slot=index(version);
+    if let Some((position,pin))=protected[slot]{
+        if latest[slot].is_none_or(|activation|activation<position){
+            return Ok(Observation{state:State::Withdrawn,activation_position:None,basis_pin:Some(pin)});
+        }
+    }
+    let Some(position)=latest[slot] else{
         return Ok(Observation{state:State::Unknown,activation_position:None,basis_pin:None});
     };
     let activation=activations.get(&position).ok_or_else(bad)?;
@@ -351,6 +375,34 @@ mod tests{
         assert!(derive(Audience::Full,V1,&invalid,1,&at(FIXTURE_RELIANCE_AT)).is_err());
         let history=[head(1,V1,1),active(2,basis(V1,1,11),None),withdraw(3,2,99)];
         assert_eq!(state(V1,&history,2),State::CurrentScoped);
+        assert!(derive(Audience::Full,V1,&history,3,&at(FIXTURE_RELIANCE_AT)).is_err());
+    }
+
+    #[test]
+    fn future_order_and_count_do_not_change_a_valid_cut(){
+        let mut history=vec![head(1,V1,1),active(2,basis(V1,1,11),None)];
+        for _ in 0..MAX_FACTS+1 {history.push(head(4,V1,2));}
+        assert_eq!(state(V1,&history,2),State::CurrentScoped);
+        assert!(derive(Audience::Full,V1,&history,4,&at(FIXTURE_RELIANCE_AT)).is_err());
+    }
+    #[test]
+    fn protective_withdrawal_has_no_activation_and_blocks_exact_review(){
+        let protected=||Fact{position:2,event:Event::ProtectiveWithdrawal{basis:basis(V1,1,11)}};
+        let history=[head(1,V1,1),protected()];
+        assert_eq!(state(V1,&history,1),State::Unknown);
+        let observed=ok(derive(Audience::Full,V1,&history,2,&at(FIXTURE_RELIANCE_AT)));
+        assert_eq!(observed.state,State::Withdrawn);
+        assert_eq!(observed.activation_position,None);
+        assert_eq!(observed.basis_pin,Some([11;32]));
+        let refused=[head(1,V1,1),protected(),active(3,basis(V1,1,12),None)];
+        assert!(derive(Audience::Full,V1,&refused,3,&at(FIXTURE_RELIANCE_AT)).is_err());
+        let next=[head(1,V1,1),protected(),head(3,V1,2),active(4,basis(V1,2,12),None)];
+        assert_eq!(state(V1,&next,4),State::CurrentScoped);
+    }
+    #[test]
+    fn activated_basis_requires_targeted_withdrawal_not_protection(){
+        let history=[head(1,V1,1),active(2,basis(V1,1,11),None),
+            Fact{position:3,event:Event::ProtectiveWithdrawal{basis:basis(V1,1,11)}}];
         assert!(derive(Audience::Full,V1,&history,3,&at(FIXTURE_RELIANCE_AT)).is_err());
     }
 
