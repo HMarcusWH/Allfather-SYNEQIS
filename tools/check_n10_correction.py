@@ -49,6 +49,8 @@ def check(inbox,before,expected,created,observed,new_policy):
     path=db_path(inbox)
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as db:
         require(db.execute("PRAGMA user_version").fetchone()==(4,),"correction schema")
+        require(db.execute("SELECT count(*) FROM recipient_reliance_events").fetchone()==(0,),"implicit reliance event")
+        require(db.execute("SELECT count(*) FROM recipient_reliance_attempts").fetchone()==(0,),"implicit reliance attempt")
         require(db.execute("SELECT count(*) FROM recipient_release_supersessions").fetchone()==(0,),"correction created supersession")
         require(db.execute("SELECT count(*) FROM recipient_supersession_attempts").fetchone()==(0,),"correction created supersession attempt")
         require(db.execute("PRAGMA integrity_check").fetchone()==("ok",),"correction integrity")

@@ -462,6 +462,8 @@ def observe_versioned_recipient(cli,root,work):
         path=Path(str(db)+".n10-review.sqlite3")
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as sql:
             require(sql.execute("PRAGMA user_version").fetchone()==(4,),"SYRV schema")
+            require(sql.execute("SELECT count(*) FROM recipient_reliance_events").fetchone()==(0,),"implicit reliance event")
+            require(sql.execute("SELECT count(*) FROM recipient_reliance_attempts").fetchone()==(0,),"implicit reliance attempt")
             require(sql.execute("PRAGMA integrity_check").fetchone()==("ok",),"SYRV integrity")
             require(sql.execute("PRAGMA foreign_key_check").fetchall()==[],"broken SYRV history")
             require(sql.execute("SELECT generation,payload,digest FROM authority_policies ORDER BY generation").fetchall()==
