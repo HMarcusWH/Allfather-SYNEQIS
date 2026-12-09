@@ -153,6 +153,34 @@ fn previous_publication(db:&mut SqliteSession,scope:&ProductScope,prior:&Release
     Ok(matches!(old.confirm_local(destination),Ok(true)))
 }
 
+/// The current fixed T04 contract has exactly one corrected source slot:
+/// (source system, tenant, workspace, n10-t04-release, version 2).
+/// All admitted v2 plans cite the same independently pinned corrected cut;
+/// v1 plans can never cite it. The immutable evidence attachment and
+/// reservation evaluation therefore encode the logical slot in schema 7
+/// without changing historical tables or using action/predecessor digests
+/// as identity. The caller has already checked the complete exact plan.
+/// Run this check under the same BEGIN IMMEDIATE as reservation insertion.
+fn successor_slot_available(db:&mut SqliteSession,scope:&ProductScope,request:&RawDigest)->Outcome<bool>{
+    let source_pin=RawDigest::from_hex(syneqis_release::CORRECTED_CUT_PIN)?;
+    let rows=db.execute("SELECT r.request_digest FROM release_reservations r
+        JOIN decision_evidence e ON e.reference=r.source_reference
+        JOIN authority_evaluations a ON a.position=r.position
+        WHERE a.source_system=? AND a.tenant=? AND a.workspace=? AND e.payload_digest=?
+        ORDER BY r.position LIMIT 2",
+        &[t(scope.source_system.as_str()),t(scope.tenant.as_str()),
+          t(scope.workspace.as_ref().ok_or_else(storage)?.as_str()),pin(&source_pin)])?;
+    match rows.as_slice(){
+        []=>Ok(true),
+        [row]=>match row.as_slice(){
+            [SqlValue::Blob(stored)] if stored.len()==32=>Ok(stored.as_slice()==request.as_bytes()),
+            _=>Err(storage()),
+        },
+        // Never reinterpret an ambiguous already-damaged slot.
+        _=>Err(storage()),
+    }
+}
+
 impl LocalAuthority {
     pub fn release(&mut self,secret:&SessionSecret,scope:&ProductScope,cmd:Command,input:&Input<'_>)->Outcome<Finding> {
         self.with_evaluation(secret,scope,PERMISSION,|db,auth| {
@@ -203,10 +231,9 @@ impl LocalAuthority {
             if plan.action_bytes()!=input.action.bytes {
                 return result(db,pos,cmd,input,"RELEASE_PLAN_MISMATCH",None);
             }
-            // The bounded corrected plan is deterministic for its predecessor.
-            // A different request cannot reserve another successor for it.
-            if prior.is_some() && !db.execute("SELECT 1 FROM release_reservations WHERE action_digest=? AND request_digest!=? LIMIT 1",
-                &[pin(input.action.digest),pin(input.request)])?.is_empty(){
+            // Different valid v1 publications can yield different v2
+            // descriptors. They still compete for the same logical slot.
+            if prior.is_some() && !successor_slot_available(db,scope,input.request)?{
                 return result(db,pos,cmd,input,"SUCCESSOR_ALREADY_RESERVED",None);
             }
             let dest=destination(input)?;
