@@ -290,6 +290,33 @@ supersession, reliance transitions, restoration and partner qualification
 remain open. Neither a source correction nor publication is authorization
 to execute or an assertion of recipient acceptance.
 
+### Integration and independent observation repair
+
+The installed distribution replay runs for every product workspace check,
+including changes only to transitively imported observers. New feature refs
+should first point to their first actual implementation commit, rather than
+temporarily pointing at a predecessor's already-tested commit and generating
+duplicate cancelled checks. Do not remove historical failed/cancelled
+evidence or weaken required checks.
+
+The versioned observer shares the descriptor-relative capture implementation
+of the installed v1 release checker. It supplies independently reconstructed
+inventories, compares exact captured bytes, refuses links, special files
+and surplus names, and stages private checked copies for further verifier
+and recipient observation. Both corrected audiences exercise the original
+eight adverse cases plus an extra unmanifested FIFO.
+
+For this fixed T04 scope and lineage, the independently pinned corrected
+source cut identifies logical release version 2. Existing schema-7 immutable
+evidence and reservation authority records encode the slot. The native
+writer transaction checks that slot independently of the action digest,
+and rejects a second reservation even when its v1 predecessor was genuinely
+approved and published under a different request. This retains historical
+v1 behavior and avoids retroactive schema reinterpretation. An ambiguous
+existing slot fails closed. A new native race test uses two real v1
+publications and different v2 descriptors; only one successor can reserve
+and publish, with exact retry.
+
 ## N10: bounded recipient-side versioned intake and supersession
 
 The explicit `n10-intake-v2` and `n10-local-ack-v2` routes select a
