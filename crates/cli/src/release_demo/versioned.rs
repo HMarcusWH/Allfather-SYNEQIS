@@ -119,6 +119,8 @@ pub(super) fn run(args:&[String])->Outcome<CliReply>{
             ("database",text(DATABASE)),("v1",first),("v2",second),
             ("source_cut_v1",pin(&RawDigest::of(&original))),
             ("source_cut_v2",pin(&RawDigest::of(&corrected))),
+            ("terminal_history",object([("sequence",Value::Integer(duplicate_approval.consume.sequence.ok_or_else(missing)?)),
+                ("tip",pin(&duplicate_approval.consume.entry_digest.ok_or_else(missing)?))])),
             ("controls",object([("old_approval",wrong_version),("wrong_predecessor",wrong_predecessor),
                 ("missing_predecessor",missing_predecessor),("duplicate_successor",duplicate)])),
             ("recipient_supersession",text("NOT_IMPLEMENTED")),

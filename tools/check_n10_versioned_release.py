@@ -100,6 +100,20 @@ def observe_versioned_release(cli,out):
             WHERE a.source_system=? AND a.tenant=? AND a.workspace=? AND e.payload_digest=?""",
             (SCOPE["source_system"],SCOPE["tenant"],SCOPE["workspace"],bytes.fromhex(CORRECTED_PIN))).fetchall()
         require(slot==[(bytes.fromhex(report["v2"]["request_sha256"]),)],"logical corrected release slot differs")
+    # Each publication has a historical checkpoint. The independent effect
+    # checker requires the complete closed ledger, including the later
+    # competing approval that was refused publication.
+    terminal=report["terminal_history"]
+    with closing(sqlite3.connect(observer.as_uri()+"?mode=ro",uri=True)) as db:
+        tip=db.execute("SELECT seq,digest FROM record_ledger ORDER BY seq DESC LIMIT 1").fetchone()
+        require(tip==(terminal["sequence"],bytes.fromhex(terminal["tip"])),"terminal ledger checkpoint differs")
+        for version in (report["v1"],report["v2"]):
+            history=version["history"]
+            require(history["sequence"]<terminal["sequence"],"publication checkpoint must precede terminal history")
+            row=db.execute("SELECT digest,request_digest,event FROM record_ledger WHERE seq=?",(history["sequence"],)).fetchone()
+            require(row==(bytes.fromhex(history["tip"]),bytes.fromhex(version["request_sha256"]),"LOCAL_RECORD_WRITTEN"),
+                "historical publication checkpoint differs")
+        require(report["v1"]["history"]["sequence"]<report["v2"]["history"]["sequence"],"publication checkpoints not ordered")
     observer_pin=sha(observer.read_bytes())
     checker=runpy.run_path(str(cli.with_name("syneqis-release-check")))
     capture_inventory=checker["capture_inventory"]
@@ -155,7 +169,7 @@ def observe_versioned_release(cli,out):
         effect_report=execute([cli.with_name("syneqis-effect-check"),"--snapshot",observer,
             "--snapshot-sha256",observer_pin,"--source-system",SCOPE["source_system"],"--tenant",SCOPE["tenant"],
             "--workspace",SCOPE["workspace"],"--request-sha256",version["request_sha256"],
-            "--sequence",str(version["history"]["sequence"]),"--tip-sha256",version["history"]["tip"]],0)
+            "--sequence",str(terminal["sequence"]),"--tip-sha256",terminal["tip"]],0)
         require(effect_report["effect_count"]==1 and effect_report["effect_sha256"]==sha(plan_bytes)
                 and effect_report["evidence_sha256"]==[sha(raw)],"independent effect replay differs")
         if i==1:
