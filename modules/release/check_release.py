@@ -119,19 +119,34 @@ def verify_frozen_bindings(entries):
 
 
 def capture_audience(root, audience):
-    """Capture only the exact independently expected tree, including directories.
+    # Preserve the frozen v1 entry point. Versioned callers must provide
+    # their own independently reconstructed exact inventory.
+    return capture_inventory(root, FROZEN_INVENTORIES[audience])
+
+
+def capture_inventory(root, inventory):
+    """Capture an exact independently expected tree, including directories.
 
     Root is an owner-selected path on a trusted local parent. Child traversal
     is descriptor-relative; reject links and all unexpected names. This is
     an observation of captured bytes, not a promise of future immutability.
+    The inventory is independent fixture data, never a submitted manifest.
     """
-    inventory = FROZEN_INVENTORIES[audience]
+    need(type(inventory) is dict and 0 < len(inventory) <= 64,
+         "invalid independent audience inventory")
     tree = {}
-    for path in inventory:
+    for path, digest in inventory.items():
+        need(type(path) is str and type(digest) is str and HEX.fullmatch(digest),
+             "invalid independent member commitment")
         branch = tree
         parts = path.split("/")
+        need(len(path) <= 240 and len(parts) <= 24 and
+             all(part not in ("", ".", "..") and len(part) <= 64 for part in parts),
+             "invalid independent member path")
         for part in parts[:-1]:
             branch = branch.setdefault(part, {})
+            need(type(branch) is dict, "conflicting independent directory")
+        need(parts[-1] not in branch, "conflicting independent member")
         branch[parts[-1]] = None
 
     captured = {}

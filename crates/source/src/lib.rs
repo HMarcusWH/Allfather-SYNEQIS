@@ -16,7 +16,7 @@ mod scope;
 mod simulator_store;
 mod snapshot;
 
-pub use simulator_store::FixtureStore;
+pub use simulator_store::{FixtureStore,T04_ORIGINAL_CUT_PIN,T04_CORRECTED_CUT_PIN};
 
 pub struct ProducerV1;
 

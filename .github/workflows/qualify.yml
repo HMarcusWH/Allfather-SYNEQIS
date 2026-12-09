@@ -6,8 +6,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-d0-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Preserve exact-revision runs across successive commits; avoid cancelling
+  # a predecessor just because a newer revision has been submitted.
+  group: public-d0-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   public-control:
     runs-on: ubuntu-24.04
@@ -95,15 +97,10 @@ jobs:
           fi
           python3 -B tools/replay_public_baseline.py > "$RUNNER_TEMP/public-baseline.json"
           python3 -B tools/replay_public_baseline.py --check-source "$RUNNER_TEMP/public-baseline.json"
+      # A product candidate must exercise its installed observers even
+      # when only a transitively imported Python observer has changed.
       - name: Reproduce and exercise the complete product distribution
-        env:
-          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ "$GITHUB_REF" != refs/heads/develop ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null &&
-            git diff --quiet "$PREVIOUS" HEAD -- Cargo.toml Cargo.lock crates modules math research build/product-workspace-v1.json tools/replay_public_baseline.py tools/stage_product.py tools/check_installed_research.py docs/installed-development-build.md .github/workflows/qualify.yml
-          then
-            exit 0
-          fi
           revision=$(git rev-parse HEAD)
           receipt="$RUNNER_TEMP/product-build-receipt.json"
           python3 -B tools/replay_public_baseline.py --product "$revision" > "$receipt"

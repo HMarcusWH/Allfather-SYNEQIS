@@ -341,6 +341,38 @@ pub(super) fn command(argv: &[String]) -> Outcome<CliReply> {
     ].into_iter().collect()))
 }
 
+/// Fixed historical source-data correction, never a fixture execution.
+pub(super) fn correct_t04(argv:&[String])->Outcome<CliReply>{
+    let args=flag_values(argv,&["--db","--predecessor","--predecessor-sha256","--snapshot"])?;
+    let db=Path::new(args["--db"]);
+    let prior=Path::new(args["--predecessor"]);
+    let out=Path::new(args["--snapshot"]);
+    check_output(out)?;
+    let database_files=database_sidecars(db);
+    distinct_paths(&[db,prior,out,&database_files[0],&database_files[1],&database_files[2]])?;
+    if !fs::symlink_metadata(db).map_err(|_|fault(FaultCode::MissingPrerequisite))?.file_type().is_file(){
+        return Err(fault(FaultCode::InvalidPath));
+    }
+    let raw=super::read_input(prior,65536)?;
+    let predecessor=syneqis_wire::Snapshot::try_from_wire(&raw,&limits())?;
+    let pin=WireV1::digest_checked_wire(&predecessor);
+    if raw!=predecessor.canonical_wire_bytes() || super::hex(&pin.sha256)!=args["--predecessor-sha256"]
+        || args["--predecessor-sha256"]!=syneqis_source::T04_ORIGINAL_CUT_PIN
+    {return Err(fault(FaultCode::Identity));}
+    let mut store=FixtureStore::open(Box::new(SourceSession::open(db)?),
+        Box::new(Trace{directory:db.parent().unwrap_or_else(||Path::new(".")).to_path_buf()}),"n10-fixture")?;
+    let corrected=store.correct_t04_configuration(&predecessor,&pin)?;
+    drop(store);
+    snapshot_file(out,corrected.canonical_wire_bytes())?;
+    success(Value::Object([
+        ("schema".to_owned(),Value::Text("syneqis-t04-source-correction/v1".to_owned())),
+        ("predecessor".to_owned(),digest_value(&pin)),
+        ("snapshot_digest".to_owned(),digest_value(&WireV1::digest_checked_wire(&corrected))),
+        ("source_version".to_owned(),Value::Text("2".to_owned())),
+        ("execution".to_owned(),Value::Text("NO_NEW_EXECUTION".to_owned())),
+    ].into_iter().collect()))
+}
+
 impl Api4B5C3ADE17C6 for CliV1 {
     fn run_fixture(argv: &[String]) -> Outcome<CliReply> { reply(command(argv)) }
 }
@@ -380,6 +412,48 @@ mod store_admission_tests {
     }
 
     mod restart;
+
+    #[test]
+    fn corrected_source_rolls_back_after_second_insert_failure() {
+        use std::cell::Cell;
+        struct FailSecond {inner:SourceSession,inserts:Cell<u32>}
+        impl SqlSession for FailSecond {
+            fn migrate(&self,script:&str)->Outcome<()>{self.inner.migrate(script)}
+            fn statement(&self,sql:&str,params:&[SqlValue])->Outcome<Vec<Vec<SqlValue>>>{
+                if sql=="INSERT INTO fixture_rows VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    && params.get(6)==Some(&SqlValue::Text("2".into())){
+                    self.inserts.set(self.inserts.get()+1);
+                    if self.inserts.get()==2{return Err(fault(FaultCode::Storage));}
+                }
+                self.inner.statement(sql,params)
+            }
+        }
+        let file=Database::new("source-correction-rollback");
+        let trace=file.0.join("trace");fs::create_dir(&trace).unwrap();
+        let db=file.path();let prior=file.0.join("original.json");
+        let arg=|p:&Path|p.to_str().unwrap().to_owned();
+        command(&["--case".into(),"T04-foreign-workspace".into(),"--db".into(),arg(&db),
+            "--snapshot".into(),arg(&prior),"--trace".into(),arg(&trace),"--release".into(),"n10-fixture".into()])
+            .ok().expect("original fixture");
+        let raw=fs::read(&prior).unwrap();
+        let snapshot=syneqis_wire::Snapshot::try_from_wire(&raw,&limits()).ok().expect("original snapshot");
+        let pin=WireV1::digest_checked_wire(&snapshot);
+        let mut store=FixtureStore::open(Box::new(FailSecond{inner:SourceSession::open(&db).ok().expect("source DB"),
+            inserts:Cell::new(0)}),Box::new(Trace{directory:trace}),"n10-fixture").ok().expect("fixture store");
+        assert!(matches!(store.correct_t04_configuration(&snapshot,&pin),Err(syneqis_wire::Fault{code:FaultCode::Storage,..})));
+        drop(store);
+        let mut session=file.connection();
+        assert_eq!(session.execute("SELECT count(*) FROM fixture_rows",&[]).ok().unwrap(),
+            vec![vec![SqlValue::Integer(3)]]);
+        assert_eq!(session.execute("SELECT count(*) FROM fixture_rows WHERE version='2'",&[]).ok().unwrap(),
+            vec![vec![SqlValue::Integer(0)]]);
+        drop(session);
+        correct_t04(&["--db".into(),arg(&db),"--predecessor".into(),arg(&prior),
+            "--predecessor-sha256".into(),syneqis_source::T04_ORIGINAL_CUT_PIN.into(),
+            "--snapshot".into(),arg(&file.0.join("corrected.json"))]).ok().expect("recovery");
+        assert_eq!(file.connection().execute("SELECT count(*) FROM fixture_rows",&[]).ok().unwrap(),
+            vec![vec![SqlValue::Integer(6)]]);
+    }
 
     #[test]
     fn foreign_unversioned_database_is_untouched() {

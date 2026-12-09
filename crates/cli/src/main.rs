@@ -193,6 +193,7 @@ impl ApiA35A356E7C04 for CliV1 {
         let result = match argv.split_first().map(|(verb, args)| (verb.as_str(), args)) {
             Some(("intake-demo", args)) => intake_demo::run(args),
             Some(("release-demo", args)) => release_demo::run(args),
+            Some(("release-version-demo", args)) => release_demo::run_versioned(args),
             Some(("approval-demo", args)) => approval_demo::run(args),
             Some(("adjudication-demo", args)) => adjudication_demo::run(args),
             Some(("mission-demo", args)) => mission_demo::run(args),
@@ -201,6 +202,7 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("record-import", args)) => records::import(args),
             Some(("record-inspect", args)) => records::inspect(args),
             Some(("fixture", args)) => Self::run_fixture(args),
+            Some(("fixture-correct-t04", args)) => fixture::correct_t04(args),
             Some(("export", args)) => Self::run_export(args),
             Some(("review", args)) => Self::run_review(args),
             Some(("n10-intake", args)) => review::n10_intake(args),

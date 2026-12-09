@@ -7,7 +7,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path,PathBuf};
 use syneqis_decision_records::{recheck_consumed,Action};
-use syneqis_kernel::{NativeRef,OperatorId,ProductScope,RawDigest,WireRead};
+use syneqis_kernel::{NativeRef,OperatorId,ProductScope,RawDigest,WireRead,FromCheckedWire};
+use syneqis_release::ReleasePredecessor;
 use syneqis_proposals::inspect::{self,ReadOutcome};
 use syneqis_storage::{SqlValue,SqliteSession};
 use syneqis_wire::{ApiC3938B54D1E7,Fault,FaultCode,Limits,Outcome,Value,WireV1};
@@ -81,7 +82,7 @@ fn cited(original:&BTreeMap<String,Value>,source:&NativeRef,source_pin:&RawDiges
     Ok(key==source.canonical_wire_bytes() &&
         matches!(item.get("payload_sha256"),Some(Value::Text(s)) if s==&hex(source_pin)))
 }
-fn receipt(scope:&ProductScope,actor:&OperatorId,input:&Input<'_>,reserved:i64,effect:i64,position:i64)->Outcome<Vec<u8>> {
+fn receipt(scope:&ProductScope,actor:&OperatorId,request:&RawDigest,action:&RawDigest,reserved:i64,effect:i64,position:i64)->Outcome<Vec<u8>> {
     let text=|s:&str|Value::Text(s.to_owned());
     WireV1::canonical_wire(&Value::Object(BTreeMap::from([
         ("schema".into(),text("syneqis-local-publication-receipt/v1")),
@@ -89,13 +90,97 @@ fn receipt(scope:&ProductScope,actor:&OperatorId,input:&Input<'_>,reserved:i64,e
         ("tenant".into(),text(scope.tenant.as_str())),
         ("workspace".into(),text(scope.workspace.as_ref().ok_or_else(storage)?.as_str())),
         ("actor".into(),text(actor.as_str())),
-        ("request_sha256".into(),text(&hex(input.request))),
-        ("action_sha256".into(),text(&hex(input.action.digest))),
+        ("request_sha256".into(),text(&hex(request))),
+        ("action_sha256".into(),text(&hex(action))),
         ("effect_position".into(),Value::Integer(effect)),
         ("reservation_position".into(),Value::Integer(reserved)),
         ("publication_position".into(),Value::Integer(position)),
     ])),&Limits::hard())
 }
+/// Read a v2 predecessor commitment only from the exact approved action.
+/// It is not authority: the actual previous publication is checked below.
+fn predecessor(value:&BTreeMap<String,Value>)->Outcome<ReleasePredecessor>{
+    let Some(Value::Object(prior))=value.get("predecessor") else{return Err(fault(FaultCode::Shape));};
+    let read=|name:&str|match prior.get(name){
+        Some(Value::Text(s))=>RawDigest::from_hex(s),_=>Err(fault(FaultCode::Shape))
+    };
+    Ok(ReleasePredecessor{request:read("request_sha256")?,action:read("action_sha256")?,
+        publication:read("publication_sha256")?})
+}
+
+/// Historical predecessor only. Require its original approved effect,
+/// durable publication receipt, exact v1 source and the actual intact
+/// private audience group. Current permission for v2 is checked by the
+/// enclosing transaction; old expiry is not a new execution grant.
+fn previous_publication(db:&mut SqliteSession,scope:&ProductScope,prior:&ReleasePredecessor)->Outcome<bool>{
+    let rows=db.execute("SELECT r.action_digest,r.source_reference,r.owner,r.destination,r.position,r.effect_position,
+        p.position,p.envelope,p.digest,q.action,q.action_digest,e.payload,e.payload_digest,q.actor,q.position,d.position,d.actor
+        FROM release_reservations r JOIN release_publications p USING(request_digest)
+        JOIN record_requests q USING(request_digest) JOIN record_effects e USING(request_digest)
+        JOIN record_decisions d USING(request_digest)
+        JOIN record_ledger l ON l.request_digest=r.request_digest AND l.position=e.position
+        WHERE r.request_digest=? AND d.decision='APPROVED' AND l.event='LOCAL_RECORD_WRITTEN' AND r.effect_position=e.position",
+        &[pin(&prior.request)])?;
+    if rows.is_empty(){return Ok(false);}
+    let [row]=rows.as_slice() else{return Err(storage());};
+    let [SqlValue::Blob(action_pin),SqlValue::Blob(source),SqlValue::Text(owner),
+        SqlValue::Text(destination),SqlValue::Integer(reserved),SqlValue::Integer(effect),
+        SqlValue::Integer(published),SqlValue::Blob(envelope),SqlValue::Blob(publication_pin),
+        SqlValue::Blob(action),SqlValue::Blob(request_action),SqlValue::Blob(payload),
+        SqlValue::Blob(effect_digest),SqlValue::Text(requester),SqlValue::Integer(request_position),
+        SqlValue::Integer(decision_position),SqlValue::Text(signer)]=row.as_slice()
+        else{return Err(storage());};
+    if action_pin.as_slice()!=prior.action.as_bytes() || publication_pin.as_slice()!=prior.publication.as_bytes()
+        || request_action!=action_pin || effect_digest!=action_pin || payload!=action
+        || RawDigest::of(action)!=prior.action || RawDigest::of(envelope)!=prior.publication
+        || owner!=requester || signer==owner
+        || !(request_position<decision_position&&decision_position<effect&&effect<reserved&&reserved<published)
+    {return Ok(false);}
+    let actor=OperatorId::parse(owner)?;
+    if receipt(scope,&actor,&prior.request,&prior.action,*reserved,*effect,*published)?.as_slice()!=envelope.as_slice(){
+        return Ok(false);
+    }
+    let source=NativeRef::try_from_wire(source,&Limits::hard())?;
+    let old_pin=RawDigest::from_hex(syneqis_release::CUT_PIN)?;
+    let cut=match inspect::evidence(db,scope,&source,&old_pin)? {
+        ReadOutcome::Found{payload,..}=>payload,
+        ReadOutcome::Refused(_)=>return Ok(false),
+    };
+    let old=syneqis_release::prepare_fixture(scope,&cut)?;
+    if old.action_bytes()!=action.as_slice(){return Ok(false);}
+    let destination=Path::new(destination);
+    if destination.file_name().and_then(|name|name.to_str())!=Some("release"){return Ok(false);}
+    Ok(matches!(old.confirm_local(destination),Ok(true)))
+}
+
+/// The current fixed T04 contract has exactly one corrected source slot:
+/// (source system, tenant, workspace, n10-t04-release, version 2).
+/// All admitted v2 plans cite the same independently pinned corrected cut;
+/// v1 plans can never cite it. The immutable evidence attachment and
+/// reservation evaluation therefore encode the logical slot in schema 7
+/// without changing historical tables or using action/predecessor digests
+/// as identity. The caller has already checked the complete exact plan.
+/// Run this check under the same BEGIN IMMEDIATE as reservation insertion.
+fn successor_slot_available(db:&mut SqliteSession,scope:&ProductScope,request:&RawDigest)->Outcome<bool>{
+    let source_pin=RawDigest::from_hex(syneqis_release::CORRECTED_CUT_PIN)?;
+    let rows=db.execute("SELECT r.request_digest FROM release_reservations r
+        JOIN decision_evidence e ON e.reference=r.source_reference
+        JOIN authority_evaluations a ON a.position=r.position
+        WHERE a.source_system=? AND a.tenant=? AND a.workspace=? AND e.payload_digest=?
+        ORDER BY r.position LIMIT 2",
+        &[t(scope.source_system.as_str()),t(scope.tenant.as_str()),
+          t(scope.workspace.as_ref().ok_or_else(storage)?.as_str()),pin(&source_pin)])?;
+    match rows.as_slice(){
+        []=>Ok(true),
+        [row]=>match row.as_slice(){
+            [SqlValue::Blob(stored)] if stored.len()==32=>Ok(stored.as_slice()==request.as_bytes()),
+            _=>Err(storage()),
+        },
+        // Never reinterpret an ambiguous already-damaged slot.
+        _=>Err(storage()),
+    }
+}
+
 impl LocalAuthority {
     pub fn release(&mut self,secret:&SessionSecret,scope:&ProductScope,cmd:Command,input:&Input<'_>)->Outcome<Finding> {
         self.with_evaluation(secret,scope,PERMISSION,|db,auth| {
@@ -115,7 +200,19 @@ impl LocalAuthority {
             if let Some(reason)=current_producer(db,&auth,&origin.proposal)? {
                 return result(db,pos,cmd,input,reason,None);
             }
-            let source_pin=RawDigest::from_hex(syneqis_release::CUT_PIN)?;
+            // A separately approved v2 plan may name only the exact fixed
+            // source correction and an actually published v1 predecessor.
+            // Non-v2 actions retain the historical v1 behavior.
+            let prior=match WireV1::parse_strict(input.action.bytes,&Limits::hard()){
+                Ok(Value::Object(value)) if matches!(value.get("schema"),Some(Value::Text(schema)) if schema=="syneqis-local-release-plan/v2")=>{
+                    match predecessor(&value){
+                        Ok(prior)=>Some(prior),
+                        Err(_)=>return result(db,pos,cmd,input,"PREDECESSOR_BINDING",None),
+                    }
+                },
+                _=>None,
+            };
+            let source_pin=RawDigest::from_hex(if prior.is_some(){syneqis_release::CORRECTED_CUT_PIN}else{syneqis_release::CUT_PIN})?;
             if !cited(&origin.proposal,input.source,&source_pin)? {
                 return result(db,pos,cmd,input,"SOURCE_NOT_APPROVED",None);
             }
@@ -123,9 +220,21 @@ impl LocalAuthority {
                 ReadOutcome::Found{payload,..}=>payload,
                 ReadOutcome::Refused(reason)=>return result(db,pos,cmd,input,&reason,None),
             };
-            let plan=syneqis_release::prepare_fixture(scope,&payload)?;
+            let plan=if let Some(prior)=prior.as_ref(){
+                if prior.request==*input.request || !previous_publication(db,scope,prior)? {
+                    return result(db,pos,cmd,input,"PREDECESSOR_PUBLICATION_MISMATCH",None);
+                }
+                syneqis_release::prepare_corrected_fixture(scope,&payload,prior)?
+            }else{
+                syneqis_release::prepare_fixture(scope,&payload)?
+            };
             if plan.action_bytes()!=input.action.bytes {
                 return result(db,pos,cmd,input,"RELEASE_PLAN_MISMATCH",None);
+            }
+            // Different valid v1 publications can yield different v2
+            // descriptors. They still compete for the same logical slot.
+            if prior.is_some() && !successor_slot_available(db,scope,input.request)?{
+                return result(db,pos,cmd,input,"SUCCESSOR_ALREADY_RESERVED",None);
             }
             let dest=destination(input)?;
             let name=dest.to_str().ok_or_else(storage)?;
@@ -165,7 +274,7 @@ impl LocalAuthority {
                     [SqlValue::Integer(p),SqlValue::Blob(env),SqlValue::Blob(digest)]=>{
                         let actual=RawDigest::of(env);
                         if digest.as_slice()!=actual.as_bytes() ||
-                            receipt(scope,&actor,input,reserved,origin.effect_position,*p)?!=*env {
+                            receipt(scope,&actor,input.request,input.action.digest,reserved,origin.effect_position,*p)?!=*env {
                             return Err(storage());
                         }
                         Some(actual)
@@ -191,7 +300,7 @@ impl LocalAuthority {
                     return result(db,pos,cmd,input,"PUBLICATION_UNRESOLVED",None);
                 }
             }
-            let envelope=receipt(scope,&actor,input,reserved,origin.effect_position,pos)?;
+            let envelope=receipt(scope,&actor,input.request,input.action.digest,reserved,origin.effect_position,pos)?;
             let hash=RawDigest::of(&envelope);
             db.execute("INSERT INTO release_publications(request_digest,position,envelope,digest) VALUES(?,?,?,?)",
                 &[pin(input.request),n(pos),b(&envelope),pin(&hash)])?;

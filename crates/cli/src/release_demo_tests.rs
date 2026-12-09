@@ -159,3 +159,130 @@ fn withheld_evidence_blocks_a_reserved_release() {
     assert!(!f.destination.exists());
     assert_eq!(f.count("release_publications"),0);
 }
+
+#[test]
+fn corrected_source_cut_preserves_original_rows_and_replays() {
+    let dir=Directory::new();
+    let scope=ok(scope());
+    let (original,_)=ok(fixture_plan(&dir.0,&scope));
+    let path=dir.0.join("source.sqlite3");
+    let rows=|sql:&str|{
+        let mut db=ok(SqliteSession::open_read_only(&path));
+        ok(db.execute(sql,&[]))
+    };
+    let before=rows("SELECT * FROM fixture_rows ORDER BY position");
+    let grants=rows("SELECT * FROM fixture_grants ORDER BY grant_id");
+    let first=ok(versioned::correct(&dir.0,&dir.0.join("corrected.json")));
+    assert_eq!(RawDigest::of(&first),ok(RawDigest::from_hex(syneqis_release::CORRECTED_CUT_PIN)));
+    let all=rows("SELECT * FROM fixture_rows ORDER BY position");
+    assert_eq!(all.len(),6);
+    assert_eq!(&all[..3],before.as_slice());
+    assert_eq!(rows("SELECT * FROM fixture_grants ORDER BY grant_id"),grants);
+    assert_eq!(rows("SELECT count(*) FROM fixture_rows WHERE dispatch IS NOT NULL OR units!=0"),vec![vec![SqlValue::Integer(0)]]);
+    assert_eq!(ok(versioned::correct(&dir.0,&dir.0.join("retry.json"))),first);
+    assert_eq!(rows("SELECT * FROM fixture_rows ORDER BY position"),all);
+    let arg=|p:&std::path::Path|p.to_str().unwrap().to_owned();
+    let replay=dir.0.join("original-retry.json");
+    ok(super::super::fixture::command(&[
+        "--case".into(),"T04-foreign-workspace".into(),"--db".into(),arg(&path),
+        "--snapshot".into(),arg(&replay),"--trace".into(),arg(&dir.0.join("source-trace")),
+        "--release".into(),"n10-fixture".into(),
+    ]));
+    assert_eq!(fs::read(replay).unwrap(),original);
+    assert!(matches!(syneqis_release::prepare_fixture(&scope,&first),Err(Fault{code:FaultCode::Conflict,..})));
+}
+
+#[test]
+fn corrected_source_requires_the_exact_predecessor() {
+    let dir=Directory::new();
+    let scope=ok(scope());
+    let (original,_)=ok(fixture_plan(&dir.0,&scope));
+    let path=dir.0.join("source.sqlite3");
+    let before={
+        let mut db=ok(SqliteSession::open_read_only(&path));
+        ok(db.execute("SELECT * FROM fixture_rows ORDER BY position",&[]))
+    };
+    let arg=|p:&std::path::Path|p.to_str().unwrap().to_owned();
+    let target=dir.0.join("wrong-pin.json");
+    let command=[
+        "--db".into(),arg(&path),"--predecessor".into(),arg(&dir.0.join("source-cut.json")),
+        "--predecessor-sha256".into(),"0".repeat(64),"--snapshot".into(),arg(&target),
+    ];
+    assert!(matches!(super::super::fixture::correct_t04(&command),Err(Fault{code:FaultCode::Identity,..})));
+    assert!(!target.exists());
+    let mut db=ok(SqliteSession::open_read_only(&path));
+    assert_eq!(ok(db.execute("SELECT * FROM fixture_rows ORDER BY position",&[])),before);
+    assert_eq!(fs::read(dir.0.join("source-cut.json")).unwrap(),original);
+}
+
+#[test]
+fn different_valid_predecessor_publications_compete_for_one_corrected_slot(){
+    use syneqis_identity::local::admission::EvidenceInput;
+    use syneqis_release::ReleasePredecessor;
+    let mut f=Fixture::new();
+    assert_eq!(f.call(Release::Reserve).reason,"RELEASE_RESERVED");
+    let first=ok(f.call(Release::Publish).receipt.ok_or_else(missing));
+    let prior1=ReleasePredecessor{request:f.approved.request,action:f.approved.action,publication:first};
+
+    // Make a second genuinely approved and published original action in
+    // the same historical scope. Do not forge a predecessor row or pin.
+    let out=f.destination.parent().unwrap().to_path_buf();
+    let another=out.join("another-original");
+    fs::create_dir(&another).unwrap();
+    let original2=ok(approve_case(&mut f.authority,&f.users,&f.human,&f.mission,
+        "release-test-other-original",f.plan.action_bytes(),false,&f.path));
+    let target2=another.join("release");
+    let input=original2.release_input(f.plan.action_bytes(),&f.mission.reference,&target2);
+    let producer=&f.users.producer.secret;
+    assert_eq!(ok(f.authority.release(producer,&f.mission.scope,Release::Reserve,&input)).reason,"RELEASE_RESERVED");
+    let second=ok(ok(f.authority.release(producer,&f.mission.scope,Release::Publish,&input)).receipt.ok_or_else(missing));
+    let prior2=ReleasePredecessor{request:original2.request,action:original2.action,publication:second};
+    assert_ne!(prior1.request,prior2.request);
+    assert_ne!(prior1.publication,prior2.publication);
+    assert_eq!(f.count("release_publications"),2);
+
+    let corrected=ok(versioned::correct(&out,&out.join("corrected-slot.json")));
+    f.mission.reference=ok(f.mission.scope.record_ref("EVIDENCE","source-cut","02",&super::super::limits()));
+    f.mission.evidence_pin=RawDigest::of(&corrected);
+    let evidence=EvidenceInput{mission:&f.mission.id,reference:&f.mission.reference,payload:&corrected,digest:&f.mission.evidence_pin};
+    assert!(ok(f.authority.attach_evidence(producer,&f.mission.scope,&evidence)).digest.is_some());
+    let p1=ok(syneqis_release::prepare_corrected_fixture(&f.mission.scope,&corrected,&prior1));
+    let p2=ok(syneqis_release::prepare_corrected_fixture(&f.mission.scope,&corrected,&prior2));
+    assert_ne!(p1.action_bytes(),p2.action_bytes());
+    let a1=ok(approve_case(&mut f.authority,&f.users,&f.human,&f.mission,
+        "release-test-corrected-first",p1.action_bytes(),false,&f.path));
+    let a2=ok(approve_case(&mut f.authority,&f.users,&f.human,&f.mission,
+        "release-test-corrected-other",p2.action_bytes(),false,&f.path));
+    let dir1=out.join("successor-one");
+    let dir2=out.join("successor-two");
+    fs::create_dir(&dir1).unwrap();fs::create_dir(&dir2).unwrap();
+    let dest1=dir1.join("release");let dest2=dir2.join("release");
+    let i1=a1.release_input(p1.action_bytes(),&f.mission.reference,&dest1);
+    let i2=a2.release_input(p2.action_bytes(),&f.mission.reference,&dest2);
+    let barrier=std::sync::Barrier::new(2);
+    let path=&f.path;let scope=&f.mission.scope;
+    let run=|input:&ReleaseInput<'_>|{
+        let mut authority=ok(LocalAuthority::open(path));
+        barrier.wait();
+        ok(authority.release(producer,scope,Release::Reserve,input)).reason
+    };
+    let (a,b)=std::thread::scope(|s|{
+        let a=s.spawn(||run(&i1));let b=s.spawn(||run(&i2));
+        (a.join().unwrap(),b.join().unwrap())
+    });
+    let mut reasons=[a.as_str(),b.as_str()];reasons.sort();
+    assert_eq!(reasons,["RELEASE_RESERVED","SUCCESSOR_ALREADY_RESERVED"]);
+    assert_eq!(f.count("release_reservations"),3);
+    assert_eq!(f.count("release_publications"),2);
+    let (winner,loser,winning_path,losing_path)=if a=="RELEASE_RESERVED" {(&i1,&i2,&dest1,&dest2)}else{(&i2,&i1,&dest2,&dest1)};
+    assert_eq!(ok(f.authority.release(producer,scope,Release::Publish,loser)).reason,"SUCCESSOR_ALREADY_RESERVED");
+    let published=ok(f.authority.release(producer,scope,Release::Publish,winner));
+    assert_eq!(published.reason,"RELEASE_PUBLISHED");
+    let retry=ok(f.authority.release(producer,scope,Release::Publish,winner));
+    assert_eq!(retry.reason,"ALREADY_PUBLISHED");
+    assert_eq!(retry.receipt,published.receipt);
+    assert!(winning_path.is_dir());assert!(!losing_path.exists());
+    assert_eq!(f.count("release_publications"),3);
+    assert!(ok(f.plan.confirm_local(&f.destination)));
+    assert!(ok(f.plan.confirm_local(&target2)));
+}

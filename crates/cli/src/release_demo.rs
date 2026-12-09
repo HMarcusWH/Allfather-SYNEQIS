@@ -222,6 +222,9 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     work
 }
 
+mod versioned;
+pub(super) fn run_versioned(args:&[String])->Outcome<CliReply>{versioned::run(args)}
+
 #[cfg(test)]
 #[path = "release_demo_tests.rs"]
 mod tests;
