@@ -352,6 +352,15 @@ def check(install, tmp):
     workbench_test = Path(__file__).resolve().parents[1] / "apps/workbench/test_workbench.py"
     subprocess.run([sys.executable, "-B", workbench_test], check=True, timeout=180,
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
+    install_manifest = hashlib.sha256((install / "install-manifest.json").read_bytes()).hexdigest()
+    bounded = json.loads(run(binaries / "syneqis-bounded-read-replay", "--install", install,
+                             "--manifest-sha256", install_manifest, "--out", tmp / "bounded-read"))
+    observed = bounded["scenarios"]
+    require(observed["permitted"]["reads"] == 1
+            and observed["revoked"]["reads"] == observed["out-of-scope"]["reads"] == 0
+            and observed["interrupted"]["completion"] == "UNKNOWN"
+            and observed["interrupted"]["retry"] == "REFUSED",
+            "bounded read did not preserve refusal and uncertain completion")
 
 
 if __name__ == "__main__":

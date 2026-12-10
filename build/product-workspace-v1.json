@@ -170,6 +170,7 @@
   ],
   "source_assets": {
     "bin/syneqis-effect-check": "modules/assurance/replay/check_effect.py",
+    "bin/syneqis-bounded-read-replay": "product/operations/bounded_read/replay.py",
     "bin/syneqis-ffbbp-check": "math/ffbbp/finite_observation.py",
     "bin/syneqis-local-exchange": "product/exchange/recurring/exchange.py",
     "bin/syneqis-permansson": "math/permansson/residence.py",
@@ -178,6 +179,7 @@
     "bin/syneqis-workbench": "apps/workbench/workbench.py",
     "share/syneqis/assurance/README.md": "modules/assurance/replay/README.md",
     "share/syneqis/adaptation/README.md": "modules/adaptation/README.md",
+    "share/syneqis/bounded-read/README.md": "product/operations/bounded_read/README.md",
     "share/syneqis/evidence-governance/README.md": "product/evidence_governance/README.md",
     "share/syneqis/encabulator/affine/goal.json": "math/encabulator/examples/affine/goal.json",
     "share/syneqis/encabulator/affine/policy.json": "math/encabulator/examples/affine/policy.json",
