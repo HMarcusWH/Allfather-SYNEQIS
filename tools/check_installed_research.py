@@ -352,6 +352,8 @@ def check(install, tmp):
     workbench_test = Path(__file__).resolve().parents[1] / "apps/workbench/test_workbench.py"
     subprocess.run([sys.executable, "-B", workbench_test], check=True, timeout=180,
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
+    subprocess.run([sys.executable, "-B", workbench_test.with_name("test_governance.py")], check=True, timeout=180,
+                   env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     install_manifest = hashlib.sha256((install / "install-manifest.json").read_bytes()).hexdigest()
     bounded = json.loads(run(binaries / "syneqis-bounded-read-replay", "--install", install,
                              "--manifest-sha256", install_manifest, "--out", tmp / "bounded-read"))
@@ -362,7 +364,39 @@ def check(install, tmp):
             and observed["interrupted"]["retry"] == "REFUSED",
             "bounded read did not preserve refusal and uncertain completion")
     from check_fit_qualification import observe_qualification
+    from check_forecast import observe_forecast
+    from check_outreach import observe_outreach
     observe_qualification(cli, tmp / "prospect-qualification")
+    observe_outreach(install, tmp / "outreach")
+    observe_forecast(cli, binaries / "syneqis-forecast-score", tmp / "forecast")
+    guides = install / "share/syneqis"
+    for guide, binary in [("racr", "syneqis-racr"), ("transition-path", "syneqis-tpt"),
+                          ("comparative", "syneqis-comparative-score")]:
+        subprocess.run([sys.executable, "-B", guides / guide / "replay.py", binaries / binary],
+                       check=True, timeout=60)
+    cases = guides / "analysis/artificial-life/examples"
+    model, trace = cases / "model.json", cases / "observation.json"
+    model_pin, trace_pin = (hashlib.sha256(path.read_bytes()).hexdigest() for path in (model, trace))
+    exact = run(binaries / "syneqis-software-queue", model, model_pin, trace, trace_pin)
+    require(exact == run(binaries / "syneqis-software-queue", model, model_pin, trace, trace_pin),
+            "Installed software queue replay changed.")
+    strategy = guides / "analysis/strategic-core/examples"
+    plan, measurements = strategy / "plan.json", strategy / "measurements.json"
+    plan_pin, measurements_pin = (hashlib.sha256(path.read_bytes()).hexdigest() for path in (plan, measurements))
+    comparison = run(binaries / "syneqis-strategy-compare", plan, plan_pin, measurements, measurements_pin)
+    require(json.loads(comparison)["status"] == "COMPARED", "Installed local strategy comparison failed.")
+    run(binaries / "syneqis-feedback", "--out", tmp / "feedback")
+    source = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-B", source / "analysis/entity-operating-model/test_eom.py"],
+                   check=True, timeout=120, env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
+    subprocess.run([sys.executable, "-B", source / "modules/intelligence/distribution/test_distribution.py"],
+                   check=True, timeout=180, env={**os.environ, "SYNEQIS_INSTALL": str(install)})
+    schema = install / "schemas/v1/research-result.schema.json"
+    if schema.is_file():
+        for check in ["analysis/epistemic-compiler/test_claims.py", "analysis/mcm-hmwh/test_diagnostic.py",
+                      "research/opica/test_comparison.py"]:
+            subprocess.run([sys.executable, "-B", source / check, "--install", install, "--schema", schema],
+                           check=True, timeout=120)
 
 
 if __name__ == "__main__":

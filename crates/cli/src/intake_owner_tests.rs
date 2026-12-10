@@ -159,6 +159,42 @@ fn concurrent_due_ticks_commit_one_capture_and_return_one_digest() {
 }
 
 #[test]
+fn native_capture_bytes_are_bound_to_the_authorized_current_occurrence() {
+    let mut f = fixture();
+    assert_eq!(f.register().reason, "SCHEDULE_REGISTERED");
+    let owner = &f.users.producer.secret;
+    let scope = &f.mission.scope;
+    let tick = || Command::Tick { request: &f.plan.request };
+    let foreign = ProductScope {
+        workspace: Some(ok(WorkspaceId::parse("another-lab"))),
+        ..scope.clone()
+    };
+    let (refused, bytes) = ok(f.db.monitor_with_capture(owner, &foreign, tick()));
+    assert_eq!(refused.reason, "SCOPE_MISMATCH");
+    assert!(bytes.is_none());
+    assert_no_capture(&f);
+
+    let (capture, bytes) = ok(f.db.monitor_with_capture(owner, scope, tick()));
+    let bytes = bytes.unwrap();
+    assert_eq!(capture.reason, "CAPTURED");
+    assert_eq!(capture.capture_sha256, Some(bytes.capture_sha256));
+    assert_eq!(RawDigest::of(&bytes.receipt), bytes.capture_sha256);
+    assert_eq!(RawDigest::of(&bytes.payload), f.mission.evidence_pin);
+
+    let mut reopened = ok(LocalAuthority::open(&f.path));
+    let (retry, archive) = ok(reopened.monitor_with_capture(owner, scope, tick()));
+    let archive = archive.unwrap();
+    assert_eq!(retry.reason, "ALREADY_CAPTURED");
+    assert_eq!(archive.receipt, bytes.receipt);
+    assert_eq!(archive.payload, bytes.payload);
+
+    ok(reopened.revoke_session(&f.users.producer.session_id));
+    let (refused, archive) = ok(reopened.monitor_with_capture(owner, scope, tick()));
+    assert_ne!(refused.reason, "ALREADY_CAPTURED");
+    assert!(archive.is_none());
+}
+
+#[test]
 fn recurring_ticks_are_scoped_by_occurrence_and_replay_through_restart() {
     let mut f = fixture();
     let human = issue(&mut f.db, "human");

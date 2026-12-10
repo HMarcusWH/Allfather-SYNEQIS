@@ -55,6 +55,71 @@ pub struct Finding {
     pub reason: String,
     pub capture_sha256: Option<RawDigest>,
 }
+
+/// Exact bytes selected by a successful, currently authorized capture operation.
+pub struct CaptureBytes {
+    pub receipt: Vec<u8>,
+    pub payload: Vec<u8>,
+    pub capture_sha256: RawDigest,
+}
+
+/// Read back a receipt already checked by `apply` in the same writer transaction.
+pub fn checked_capture(
+    db: &mut SqliteSession,
+    scope: &ProductScope,
+    owner: &OperatorId,
+    command: &Command<'_>,
+    finding: &Finding,
+) -> Outcome<Option<CaptureBytes>> {
+    let Some(capture_sha256) = finding.capture_sha256 else {
+        return Ok(None);
+    };
+    let (sql, occurrence) = match command {
+        Command::Tick { .. } => (
+            "SELECT c.envelope,c.payload,c.payload_digest
+             FROM monitor_captures c JOIN monitor_schedules s USING(request_digest)
+             WHERE s.request_digest=?1 AND s.owner=?2 AND s.source_system=?3
+             AND s.tenant=?4 AND s.workspace=?5 AND c.digest=?6",
+            None,
+        ),
+        Command::TickOccurrence { occurrence, .. } => (
+            "SELECT c.envelope,c.payload,c.payload_digest
+             FROM monitor_occurrences c JOIN monitor_schedules s USING(request_digest)
+             WHERE s.request_digest=?1 AND s.owner=?2 AND s.source_system=?3
+             AND s.tenant=?4 AND s.workspace=?5 AND c.digest=?6 AND c.occurrence=?7",
+            Some(*occurrence),
+        ),
+        Command::Register { .. } => return Err(storage()),
+    };
+    let mut params = vec![
+        pin(command.request()),
+        t(owner.as_str()),
+        t(scope.source_system.as_str()),
+        t(scope.tenant.as_str()),
+        t(workspace(scope)?),
+        pin(&capture_sha256),
+    ];
+    if let Some(occurrence) = occurrence {
+        params.push(n(i64::from(occurrence)));
+    }
+    let rows = db.execute(sql, &params)?;
+    let [SqlValue::Blob(receipt), SqlValue::Blob(payload), SqlValue::Blob(source_digest)] =
+        only(&rows)?
+    else {
+        return Err(storage());
+    };
+    if (receipt.len() > 16384 || payload.len() > syneqis_proposals::MAX_EVIDENCE_BYTES)
+        || RawDigest::of(receipt) != capture_sha256
+        || RawDigest::of(payload).as_bytes() != source_digest.as_slice()
+    {
+        return Err(storage());
+    }
+    Ok(Some(CaptureBytes {
+        receipt: receipt.clone(),
+        payload: payload.clone(),
+        capture_sha256,
+    }))
+}
 struct Host {
     now: String,
     generation: i64,

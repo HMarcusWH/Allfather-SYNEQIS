@@ -38,9 +38,9 @@ fn recorded(result: Outcome<ObservationResult>) -> ObservationReceipt {
 fn correction_reopens_the_exact_two_source_briefing_without_duplicate_signal() {
     let dir = TestDir::new();
     let demo = dir.0.join("demo");
-    let body = ok(fixture(&demo));
+    let body = ok(fixture(&demo, "competition-lab"));
     let signal = RawDigest::of(&body);
-    let scope = ok(scope());
+    let scope = ok(scope("competition-lab"));
     let mut store = ok(CompetitionStore::open(&demo.join("competition.sqlite3"), scope));
     let report = ok(store.briefing(&signal)).unwrap();
     assert_eq!(report.content(), body);
@@ -73,7 +73,7 @@ fn correction_reopens_the_exact_two_source_briefing_without_duplicate_signal() {
 fn refuses_substitution_cross_scope_and_wrong_lineage_without_new_signal() {
     let dir = TestDir::new();
     let db = dir.0.join("competition.sqlite3");
-    let scope = ok(scope());
+    let scope = ok(scope("competition-lab"));
     let mut store = ok(CompetitionStore::open(&db, scope.clone()));
     let before = ok(capture(&scope, "01", 10, "Standard plan", None));
     let initial = recorded(store.observe(before.input(), None));
@@ -121,7 +121,7 @@ fn refuses_substitution_cross_scope_and_wrong_lineage_without_new_signal() {
 fn repeated_recurring_source_and_new_unchanged_revision_do_not_emit_signals() {
     let dir = TestDir::new();
     let db = dir.0.join("competition.sqlite3");
-    let scope = ok(scope());
+    let scope = ok(scope("competition-lab"));
     let mut store = ok(CompetitionStore::open(&db, scope.clone()));
     let one = ok(capture(&scope, "01", 10, "Standard plan", None));
     let initial = recorded(store.observe(one.input(), None));
@@ -156,7 +156,7 @@ fn repeated_recurring_source_and_new_unchanged_revision_do_not_emit_signals() {
 fn concurrent_successors_share_one_transactional_stream_head() {
     let dir = TestDir::new();
     let db = dir.0.join("competition.sqlite3");
-    let scope = ok(scope());
+    let scope = ok(scope("competition-lab"));
     let mut left = ok(CompetitionStore::open(&db, scope.clone()));
     let mut right = ok(CompetitionStore::open(&db, scope.clone()));
     let baseline = ok(capture(&scope, "01", 10, "Standard plan", None));

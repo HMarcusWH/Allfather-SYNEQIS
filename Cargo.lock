@@ -37,9 +37,12 @@ dependencies = [
 name = "syneqis-cli"
 version = "0.1.0"
 dependencies = [
+ "syneqis-configuration",
  "syneqis-export",
+ "syneqis-history",
  "syneqis-identity",
  "syneqis-kernel",
+ "syneqis-outreach",
  "syneqis-qualification",
  "syneqis-recipient",
  "syneqis-release",
@@ -55,6 +58,15 @@ dependencies = [
  "syneqis-kernel",
  "syneqis-proposals",
  "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-configuration"
+version = "0.1.0"
+dependencies = [
+ "syneqis-identity",
+ "syneqis-kernel",
  "syneqis-wire",
 ]
 
@@ -138,6 +150,16 @@ dependencies = [
  "syneqis-execution",
  "syneqis-kernel",
  "syneqis-proposals",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-outreach"
+version = "0.1.0"
+dependencies = [
+ "syneqis-history",
+ "syneqis-kernel",
  "syneqis-storage",
  "syneqis-wire",
 ]

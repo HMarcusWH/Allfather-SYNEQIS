@@ -2,16 +2,15 @@
 """Check a staged SYNEQIS installation and optionally replay offline recovery."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 import tempfile
 from zipfile import BadZipFile
 
+from install_audit import RECEIPT_NAME, check_tree, sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -21,17 +20,12 @@ import stage_wire_schemas as wire
 from stage_product import INVENTORY, NOTICES
 
 
-RECEIPT_NAME = "product-build-receipt.json"
 REPLAY_SOURCES = ("test_public_record_trace.py", "test_native_record_store.py")
 RECOVERY_CASES = (
     "test_public_record_trace.PublicRecordTrace.test_refused_request_survives_export_and_inspection",
     "test_public_record_trace.PublicRecordTrace.test_disclosure_profile_compares_independent_inputs_offline",
     "test_native_record_store.NativeRecordProcessTest.test_retry_conflict_and_read_only_backup",
 )
-
-
-def sha256(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def expected_manifest(revision, receipt_path, wire_archive):
@@ -71,49 +65,6 @@ def expected_manifest(revision, receipt_path, wire_archive):
         for path, digest in hashes.items()
     }
     return manifest
-
-
-def file_inventory(root):
-    replay.require(stat.S_ISDIR(root.lstat().st_mode), "Install root is not a real directory")
-    directories = set()
-    files = set()
-    pending = [root]
-    while pending:
-        for path in pending.pop().iterdir():
-            mode = path.lstat().st_mode
-            name = path.relative_to(root).as_posix()
-            if stat.S_ISDIR(mode):
-                directories.add(name)
-                pending.append(path)
-            else:
-                replay.require(stat.S_ISREG(mode), f"Nonregular install member: {name}")
-                files.add(name)
-    return files, directories
-
-
-def check_tree(install, manifest):
-    manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    expected = {**manifest["files"], INVENTORY: {"sha256": sha256(manifest_bytes), "mode": "0644"}}
-    actual, directories = file_inventory(install)
-    if RECEIPT_NAME in actual:
-        expected[RECEIPT_NAME] = {"sha256": manifest["receipt_sha256"], "mode": "0644"}
-    missing, extra = expected.keys() - actual, actual - expected.keys()
-    replay.require(not missing and not extra,
-                   f"Install inventory differs (missing: {sorted(missing)}, extra: {sorted(extra)})")
-    expected_directories = {parent.as_posix() for name in expected for parent in Path(name).parents
-                            if parent != Path(".")}
-    replay.require(directories == expected_directories, "Unexpected install directory")
-    for name, pin in sorted(expected.items()):
-        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-        with os.fdopen(os.open(install / name, flags), "rb") as stream:
-            details = os.fstat(stream.fileno())
-            replay.require(stat.S_ISREG(details.st_mode) and details.st_nlink == 1,
-                           f"Aliased or nonregular install file: {name}")
-            replay.require(stat.S_IMODE(details.st_mode) == int(pin["mode"], 8),
-                           f"Install file mode differs: {name}")
-            replay.require(hashlib.file_digest(stream, "sha256").hexdigest() == pin["sha256"],
-                           f"Install file SHA-256 differs: {name}")
-    return len(expected)
 
 
 def run_recovery(install, revision):

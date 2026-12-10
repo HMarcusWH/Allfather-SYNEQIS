@@ -1,0 +1,39 @@
+{
+  "evaluation": "public-comparison-regression-v1",
+  "labels": [
+    {
+      "case": "development-reference",
+      "outcome": "SUPPORTED"
+    },
+    {
+      "case": "held-missing",
+      "outcome": "MISSING"
+    },
+    {
+      "case": "held-complete",
+      "outcome": "SUPPORTED"
+    },
+    {
+      "case": "held-abstention",
+      "outcome": "ABSTAIN"
+    },
+    {
+      "case": "held-unknown",
+      "outcome": "UNKNOWN"
+    },
+    {
+      "case": "held-withheld",
+      "outcome": "WITHHELD"
+    },
+    {
+      "case": "held-invalid",
+      "outcome": "INVALID"
+    },
+    {
+      "case": "held-unresolved",
+      "outcome": "UNKNOWN"
+    }
+  ],
+  "protocol_sha256": "1095889e2471a7d0eb6ee508fb9397592a50471fcdfa9a287015c26dc9a5aa7f",
+  "schema": "syneqis-comparative-expected/v1"
+}

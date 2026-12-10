@@ -5,9 +5,9 @@ use syneqis_identity::local::adaptation::{Candidate, Content, Finding, Pins, Sel
 use syneqis_identity::local::adjudication::{PinnedProposal, Recommendation};
 use syneqis_identity::local::admission::EvidenceInput;
 use syneqis_identity::local::approval::{Action, Command};
-use syneqis_identity::local::{IssuedSession, LocalAuthority};
+use syneqis_identity::local::{IssuedSession, LocalAuthority, SessionSecret};
 use syneqis_kernel::{OperatorId, ProductScope, RawDigest, SourceSystemId, TenantId, WorkspaceId};
-use syneqis_wire::{CliReply, FaultCode, Outcome};
+use syneqis_wire::{ApiC3938B54D1E7, CliReply, FaultCode, Outcome, Value, WireV1};
 
 use super::adjudication_demo::{input, object, prepare_named, review, text, DemoInput, Mission, Operators};
 use super::approval_demo::{POLICY, POLICY_PIN};
@@ -41,6 +41,48 @@ fn missing() -> syneqis_wire::Fault {
 fn require(finding: Finding, expected: &str) -> Outcome<RawDigest> {
     if finding.reason != expected { return Err(missing()); }
     finding.digest.ok_or_else(missing)
+}
+
+fn raw_pin(pin: RawDigest) -> Value {
+    text(&hex(pin.as_bytes()))
+}
+
+fn nullable_pin(pin: Option<RawDigest>) -> Value {
+    pin.map(raw_pin).unwrap_or(Value::Null)
+}
+
+fn owner_command(operation: &str, scope: &ProductScope, details: Value) -> Outcome<syneqis_configuration::Request> {
+    let workspace = scope.workspace.as_ref().ok_or_else(missing)?;
+    let bytes = WireV1::canonical_wire(&object([
+        ("schema", text("syneqis-configuration-command/v1")),
+        ("operation", text(operation)),
+        ("scope", object([
+            ("source_system", text(scope.source_system.as_str())),
+            ("tenant", text(scope.tenant.as_str())),
+            ("workspace", text(workspace.as_str())),
+        ])),
+        ("details", details),
+    ]), &limits())?;
+    syneqis_configuration::Request::parse(&bytes, RawDigest::of(&bytes))
+}
+
+fn resolve(
+    authority: &mut LocalAuthority,
+    secret: &SessionSecret,
+    scope: &ProductScope,
+    selection: Option<RawDigest>,
+    pins: Pins,
+) -> Outcome<syneqis_configuration::Reply> {
+    owner_command("resolve", scope, object([
+        ("slot", text(SLOT)),
+        ("selection_sha256", nullable_pin(selection)),
+        ("pins", object([
+            ("configuration", raw_pin(pins.configuration)),
+            ("prompt", raw_pin(pins.prompt)),
+            ("provider", raw_pin(pins.provider)),
+            ("schema", raw_pin(pins.schema)),
+        ])),
+    ]))?.execute(authority, secret)
 }
 
 impl Demo {
@@ -100,9 +142,14 @@ impl Demo {
             \"passed\":{passed},\"blocking_regressions\":{regressions}}}",
         ).into_bytes();
         let assessment = RawDigest::of(&report);
-        require(self.authority.assess_adaptation(
-            &self.evaluator.secret, &self.mission.scope, SLOT, &report, assessment,
-        )?, if pass { "ASSESSMENT_PASSED" } else { "ASSESSMENT_FAILED" })?;
+        let report_text = std::str::from_utf8(&report).map_err(|_| fault(FaultCode::Encoding))?;
+        let command = owner_command("assess", &self.mission.scope, object([
+            ("slot", text(SLOT)),
+            ("report", text(report_text)),
+            ("report_sha256", raw_pin(assessment)),
+        ]))?;
+        require(command.execute(&mut self.authority, &self.evaluator.secret)?.finding,
+                if pass { "ASSESSMENT_PASSED" } else { "ASSESSMENT_FAILED" })?;
         Ok(Evaluated { candidate, byte_pins, assessment, report })
     }
 
@@ -130,7 +177,18 @@ impl Demo {
             slot: SLOT, candidate: version.candidate, assessment: version.assessment,
             expected_current, restore,
         };
+        let plan_details = || object([
+            ("slot", text(SLOT)),
+            ("candidate_sha256", raw_pin(plan.candidate)),
+            ("assessment_sha256", raw_pin(plan.assessment)),
+            ("expected_current_sha256", nullable_pin(plan.expected_current)),
+            ("restore_sha256", nullable_pin(plan.restore)),
+        ]);
+        let preview = owner_command("preview", scope, plan_details())?.preview()?;
+        let Value::Object(preview) = preview else { return Err(missing()); };
+        let Some(Value::Text(preview_bytes)) = preview.get("action") else { return Err(missing()); };
         let bytes = plan.action_bytes(scope)?;
+        if preview_bytes.as_bytes() != bytes { return Err(missing()); }
         let reviewed = review(
             &mut self.authority, &self.users, &self.mission,
             (name, &bytes, "Review the exact assessed local configuration selection."),
@@ -154,10 +212,21 @@ impl Demo {
             action, request: &request,
         })?;
         if consumed.reason != "LOCAL_RECORD_WRITTEN" { return Err(missing()); }
-        let finding = self.authority.apply_adaptation(actor, scope, &plan, action, &request)?;
+        let operation = if restore.is_some() { "rollback" } else { "activate" };
+        let command = owner_command(operation, scope, object([
+            ("plan", plan_details()),
+            ("approval", object([
+                ("proposal", text(reviewed.id.as_str())),
+                ("proposal_sha256", raw_pin(reviewed.proposal_pin)),
+                ("verdict_sha256", raw_pin(reviewed.verdict_pin)),
+                ("action_sha256", raw_pin(action_pin)),
+                ("request_sha256", raw_pin(request)),
+            ])),
+        ]))?;
+        let finding = command.execute(&mut self.authority, actor)?.finding;
         if finding.reason != expected_result { return Err(missing()); }
         if finding.digest.is_some() {
-            let retry = self.authority.apply_adaptation(actor, scope, &plan, action, &request)?;
+            let retry = command.execute(&mut self.authority, actor)?.finding;
             if retry.reason != "ALREADY_APPLIED" || retry.digest != finding.digest {
                 return Err(missing());
             }
@@ -184,7 +253,7 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
         br#"{"backend":"fixture","model":"small-local"}"#, false)?;
     let scope = &first.mission.scope;
     let observer = &first.evaluator.secret;
-    let before = first.authority.resolve_adaptation(observer, scope, SLOT, None, v1.byte_pins)?;
+    let before = resolve(&mut first.authority, observer, scope, None, v1.byte_pins)?;
     if before.finding.reason != "SELECTION_NOT_FOUND" { return Err(missing()); }
     let first_event = require(first.apply("activate-v1", &v1, None, None, "ACTIVATED")?, "ACTIVATED")?;
     let second_event = require(first.apply("activate-v2", &v2, Some(first_event), None, "ACTIVATED")?, "ACTIVATED")?;
@@ -197,9 +266,9 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     let mut reopened = LocalAuthority::open(&first.path)?;
     let scope = &first.mission.scope;
     let observer = &first.evaluator.secret;
-    let active = reopened.resolve_adaptation(observer, scope, SLOT, None, v1.byte_pins)?
+    let active = resolve(&mut reopened, observer, scope, None, v1.byte_pins)?
         .selected.ok_or_else(missing)?;
-    let past = reopened.resolve_adaptation(observer, scope, SLOT, Some(second_event), v2.byte_pins)?
+    let past = resolve(&mut reopened, observer, scope, Some(second_event), v2.byte_pins)?
         .selected.ok_or_else(missing)?;
     if active.selection.digest != rollback || active.selection.restores != Some(first_event)
         || active.selection.predecessor != Some(second_event) || past.version != "02"
@@ -207,12 +276,12 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
         return Err(missing());
     }
     let bad_pins = Pins { provider: v2.byte_pins.provider, ..v1.byte_pins };
-    let mismatch = reopened.resolve_adaptation(observer, scope, SLOT, None, bad_pins)?;
+    let mismatch = resolve(&mut reopened, observer, scope, None, bad_pins)?;
     if mismatch.finding.reason != "CONTENT_PIN_MISMATCH" || mismatch.selected.is_some() {
         return Err(missing());
     }
     let bad_pins = Pins { prompt: v2.byte_pins.prompt, ..v1.byte_pins };
-    let mismatched_prompt = reopened.resolve_adaptation(observer, scope, SLOT, None, bad_pins)?;
+    let mismatched_prompt = resolve(&mut reopened, observer, scope, None, bad_pins)?;
     if mismatched_prompt.finding.reason != "CONTENT_PIN_MISMATCH" || mismatched_prompt.selected.is_some() {
         return Err(missing());
     }
@@ -221,10 +290,10 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     let own = second.stage("01", "manufacturing", b"Prepare a local manufacturing note.",
         br#"{"backend":"fixture","model":"small-local"}"#, true)?;
     require(second.apply("activate-v1", &own, None, None, "ACTIVATED")?, "ACTIVATED")?;
-    let own_resolved = second.authority.resolve_adaptation(
-        &second.evaluator.secret, &second.mission.scope, SLOT, None, own.byte_pins,
+    let own_resolved = resolve(
+        &mut second.authority, &second.evaluator.secret, &second.mission.scope, None, own.byte_pins,
     )?.selected.ok_or_else(missing)?;
-    let foreign = reopened.resolve_adaptation(observer, &second.mission.scope, SLOT, None, own.byte_pins)?;
+    let foreign = resolve(&mut reopened, observer, &second.mission.scope, None, own.byte_pins)?;
     if foreign.finding.reason != "SCOPE_MISMATCH" || foreign.selected.is_some()
         || active.modality == own_resolved.modality || active.prompt == own_resolved.prompt
     {

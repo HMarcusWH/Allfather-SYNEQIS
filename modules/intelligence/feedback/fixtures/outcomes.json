@@ -1,0 +1,47 @@
+{
+  "schema": "syneqis-feedback-local-fixture/v1",
+  "window": {
+    "start": "2030-01-01T00:00:00.000Z",
+    "end": "2030-01-02T00:00:00.000Z"
+  },
+  "events": [
+    {
+      "request": "written",
+      "id": "outcome-01",
+      "predecessor": null,
+      "outcome": "MET",
+      "observed_at": "2030-01-01T12:00:00.000Z",
+      "received_at": "2030-01-01T13:00:00.000Z"
+    },
+    {
+      "request": "denied",
+      "id": "outcome-02",
+      "predecessor": null,
+      "outcome": "UNOBSERVED",
+      "observed_at": "2030-01-01T12:00:00.000Z",
+      "received_at": "2030-01-01T13:30:00.000Z"
+    },
+    {
+      "request": "written",
+      "id": "outcome-03",
+      "predecessor": "outcome-01",
+      "outcome": "NOT_MET",
+      "observed_at": "2030-01-01T12:00:00.000Z",
+      "received_at": "2030-01-02T01:00:00.000Z"
+    },
+    {
+      "request": "written",
+      "id": "outcome-04",
+      "predecessor": "outcome-03",
+      "outcome": "DISPUTED",
+      "observed_at": "2030-01-01T12:00:00.000Z",
+      "received_at": "2030-01-02T02:00:00.000Z"
+    }
+  ],
+  "expected": [
+    {"MET": 1, "NOT_MET": 0, "DISPUTED": 0, "UNOBSERVED": 0},
+    {"MET": 1, "NOT_MET": 0, "DISPUTED": 0, "UNOBSERVED": 1},
+    {"MET": 0, "NOT_MET": 1, "DISPUTED": 0, "UNOBSERVED": 1},
+    {"MET": 0, "NOT_MET": 0, "DISPUTED": 1, "UNOBSERVED": 1}
+  ]
+}

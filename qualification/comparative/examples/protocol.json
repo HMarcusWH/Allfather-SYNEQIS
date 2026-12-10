@@ -1,0 +1,92 @@
+{
+  "budget": {
+    "max_attempts": 8,
+    "max_work": 24
+  },
+  "cases": [
+    {
+      "case": "development-reference",
+      "domain": "diagnosis",
+      "family": "dev-family",
+      "input_sha256": "13a51522d8539608e34f285418cfbf9725c0943739a0fea9a2a2978e1cae756d",
+      "mandatory_negative": false,
+      "split": "DEVELOPMENT"
+    },
+    {
+      "case": "held-missing",
+      "domain": "evidence",
+      "family": "receipt-family",
+      "input_sha256": "1b70342e32e505722a3ddd903abab3994444d715608de69405baf7f8d7b8ddfe",
+      "mandatory_negative": true,
+      "split": "HELD_OUT"
+    },
+    {
+      "case": "held-complete",
+      "domain": "evidence",
+      "family": "receipt-family",
+      "input_sha256": "0e11d1d63e27b334689cc0ef5d8ccd5908bfde45e4c44f24895831f830c69750",
+      "mandatory_negative": false,
+      "split": "HELD_OUT"
+    },
+    {
+      "case": "held-abstention",
+      "domain": "routing",
+      "family": "model-family",
+      "input_sha256": "58d23d798895767be565c14524563e92ac02e462bd75a4a8e4135567c67ae6d3",
+      "mandatory_negative": true,
+      "split": "HELD_OUT"
+    },
+    {
+      "case": "held-unknown",
+      "domain": "routing",
+      "family": "model-family",
+      "input_sha256": "9f9dfa98597cf1b9ee0c04facfbbdd4dc3bef28fa10e5dfffc74ebda56a2ddf2",
+      "mandatory_negative": true,
+      "split": "HELD_OUT"
+    },
+    {
+      "case": "held-withheld",
+      "domain": "routing",
+      "family": "attestation-family",
+      "input_sha256": "44b4d51185e82fb3d8a1c3219cb71669a0d3038b8a23ea891ab99ddc5e63e903",
+      "mandatory_negative": false,
+      "split": "HELD_OUT"
+    },
+    {
+      "case": "held-invalid",
+      "domain": "evidence",
+      "family": "invalid-family",
+      "input_sha256": "4d1ec5955f723eec022a37ab3847fb4dc5b4a275b3ad6061dfd59390cd7d46ec",
+      "mandatory_negative": true,
+      "split": "HELD_OUT"
+    },
+    {
+      "case": "held-unresolved",
+      "domain": "routing",
+      "family": "model-family",
+      "input_sha256": "f22133f9237fe2f17728e7ac3ed1be059c33ddd0e0dd7d826a077463b9c8f168",
+      "mandatory_negative": true,
+      "split": "HELD_OUT"
+    }
+  ],
+  "criteria": {
+    "max_false_support": 0,
+    "min_matched": 6
+  },
+  "evaluation": "public-comparison-regression-v1",
+  "methods": {
+    "adverse": {
+      "artifact_sha256": "8b47b8ee0da5bde74e55e0ce37ab90ad56649084a959aa7d45d6c5cd2ee1bc07",
+      "revision": "fixture-adverse-v1"
+    },
+    "baseline": {
+      "artifact_sha256": "f3cb0ca19945fefb08de7267df404c76e60981972aff3d4f629a675eb8d18fa1",
+      "revision": "fixture-baseline-v1"
+    },
+    "candidate": {
+      "artifact_sha256": "5352425bf0fc2c9ea564815e110eb8d52749a3b4863a2279f94c7b3df7bea32d",
+      "revision": "fixture-candidate-v1"
+    }
+  },
+  "schema": "syneqis-comparative-protocol/v1"
+}

@@ -1,0 +1,1 @@
+{"assumptions":{"arrivals":[2,0,4,0],"initial":1,"queue_limit":4,"service_per_tick":2},"interval":{"end_tick":8,"first_tick":4},"profile":"finite-local-software-queue/v1","schema":"syneqis-software-queue-model/v1","scope":{"tenant":"fixture-tenant","workspace":"offline-lab"},"subject":"batch-queue"}

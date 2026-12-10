@@ -6,10 +6,26 @@ import sqlite3
 import tempfile
 import unittest
 
-from record_upgrade import backup, closed_database_digest
+from record_upgrade import backup, closed_database_digest, fresh_output
 
 
 class StandaloneBackupTest(unittest.TestCase):
+    def test_publication_is_atomic_and_refuses_a_competing_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / "output"
+            with fresh_output(output, ()) as stage:
+                (stage / "proof").write_bytes(b"checked")
+                self.assertFalse(output.exists())
+            self.assertEqual((output / "proof").read_bytes(), b"checked")
+
+            collision = root / "collision"
+            with self.assertRaises(FileExistsError):
+                with fresh_output(collision, ()) as stage:
+                    (stage / "proof").write_bytes(b"checked")
+                    collision.mkdir()
+            self.assertEqual(list(collision.iterdir()), [])
+
     def test_backup_copies_committed_wal_and_needs_no_sidecar(self):
         with tempfile.TemporaryDirectory() as temporary, closing(sqlite3.connect(Path(temporary) / "prior.sqlite")) as reader:
             root = Path(temporary)

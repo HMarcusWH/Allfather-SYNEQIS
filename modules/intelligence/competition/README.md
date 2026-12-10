@@ -8,8 +8,9 @@ The briefing input commits to both capture and native payload hashes and provide
 
 ```sh
 syneqis-competition --out NEW_DIRECTORY
+syneqis-competition --out NEW_DIRECTORY --native
 ```
 
-The command runs a synthetic baseline, a correction and a reopened retry. It emits the canonical briefing input and keeps the original observation rows and one signal in `competition.sqlite3`. The fixture supplies the capture preimages directly. Automated capture receipt extraction, richer feature detection, watchlists, battlecards and audience release integration remain open.
+The first command runs a fixed typed fixture. With `--native`, the installed CLI issues two exact native N09 approvals, captures the original and corrected inputs, and reopens the corrected occurrence. N09 returns its exact checked receipt and source bytes under current authority. N12 retains those bytes, links their two native references and capture hashes, and emits one evidence-bound briefing input. The output directory preserves the owner capture store and `competition.sqlite3`. Richer feature detection, watchlists, battlecards and audience release integration remain open.
 
 Source behavior was traced to the BI P01 `change-detection.ts`, `company-signals.ts` and `acceptance-sf-p01.test.ts` files at `78d5a069`, and the Loopia P01 `Capture.php`, `ObservationHistory.php` and `ChangeDetection.php` files at `f0a622f5`. This implementation uses the existing native digest, scope and proposal contracts.

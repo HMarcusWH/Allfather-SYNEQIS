@@ -21,7 +21,7 @@ Use a reviewer-controlled installation tree and receipt. The JSON observation na
 Audit the two staged installs using `check_install.py`, and retain the SHA-256 of each checked install manifest. Use an existing native-record database with the intended checkpoint digest recorded separately. Both releases need the installed `record-checkpoint` and `record-restore` commands. Run the cutover check while writes to the prior record store are paused.
 
 ```sh
-python3 -B ops/product/record_upgrade.py upgrade \
+syneqis-native-record-upgrade upgrade \
   --prior-install "$PRIOR_INSTALL" \
   --prior-manifest-sha256 "$PRIOR_MANIFEST_SHA256" \
   --candidate-install "$CANDIDATE_INSTALL" \
@@ -34,7 +34,7 @@ python3 -B ops/product/record_upgrade.py upgrade \
 The command rechecks both install trees against their manifest pins. It captures a consistent SQLite backup of the prior store, tests candidate restoration and retry, and publishes `records.sqlite`, `prior-records.sqlite` and `upgrade-receipt.json` together in a fresh directory. Compare the observed row count and checkpoint digest with the retained record. Keep the printed `receipt_sha256` for rollback.
 
 ```sh
-python3 -B ops/product/record_upgrade.py rollback \
+syneqis-native-record-upgrade rollback \
   --prior-install "$PRIOR_INSTALL" \
   --prior-manifest-sha256 "$PRIOR_MANIFEST_SHA256" \
   --prepared "$PREPARED_DIRECTORY" \

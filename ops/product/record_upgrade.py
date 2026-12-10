@@ -11,9 +11,14 @@ import re
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 
-import check_install as audit
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "share/syneqis/ops" if HERE.name == "bin" else HERE.parents[1] / "tools"))
+import install_audit as audit
+from atomic_publish import publish_directory
 
 
 BACKUP = "prior-records.sqlite"
@@ -22,7 +27,7 @@ UPGRADE_RECEIPT = "upgrade-receipt.json"
 ROLLBACK_RECEIPT = "rollback-receipt.json"
 UPGRADE_SCHEMA = "syneqis-native-record-upgrade/v1"
 ROLLBACK_SCHEMA = "syneqis-native-record-rollback/v1"
-require = audit.replay.require
+require = audit.require
 
 
 def sha256_file(path):
@@ -107,7 +112,7 @@ def fresh_output(output, protected):
         stage = Path(temp) / "publish"
         stage.mkdir(mode=0o700)
         yield stage
-        audit.wire.publish_directory(stage, output)
+        publish_directory(stage, output)
 
 
 def write_receipt(path, receipt):

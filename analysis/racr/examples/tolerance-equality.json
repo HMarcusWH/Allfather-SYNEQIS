@@ -1,0 +1,16 @@
+{
+  "schema": "syneqis-racr-affine-request/v1",
+  "model": {
+    "full_matrix": [["1", "1"], ["0", "1"]],
+    "full_offset": ["0", "0"],
+    "reduced_scale": "1",
+    "reduced_offset": "0"
+  },
+  "initial": {"state": ["1", "1"], "cost": 2},
+  "checks": [],
+  "safe_interval": ["-10", "10"],
+  "thresholds": {"projection": "1", "relock": "1/2", "stability": "1/4", "consecutive": 2},
+  "budget": 2,
+  "branch_cost": 1,
+  "rupture_observed": false
+}

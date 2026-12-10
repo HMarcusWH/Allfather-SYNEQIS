@@ -6,6 +6,9 @@ rust-version = "1.85.1"
 publish = false
 
 [dependencies]
+syneqis-configuration = { path = "../../modules/governance/configuration" }
+syneqis-history = { path = "../../modules/history" }
+syneqis-outreach = { path = "../../modules/intelligence/outreach" }
 syneqis-qualification = { path = "../../modules/intelligence/qualification" }
 syneqis-release = { path = "../../modules/release" }
 syneqis-identity = { path = "../../modules/authority/identity" }

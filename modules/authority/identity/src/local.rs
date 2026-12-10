@@ -56,6 +56,7 @@ const SUPPORTED: &[&str] = &[
     "recipient.correct.full", "recipient.correct.limited",
     "recipient.supersede.full", "recipient.supersede.limited",
     "adaptation.stage", "adaptation.assess", "adaptation.apply", "adaptation.read",
+    "outreach.prepare_local",
     "recipient.reliance.activate.full", "recipient.reliance.withdraw.full", "recipient.reliance.inspect.full",
 ];
 const EXCLUDED: &[&str] = &[

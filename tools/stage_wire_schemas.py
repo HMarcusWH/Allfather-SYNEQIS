@@ -2,8 +2,6 @@
 """Install the packet 03 JSON Schema files from the locked local build input."""
 
 import argparse
-import ctypes
-import errno
 import hashlib
 import io
 import json
@@ -14,6 +12,7 @@ import sys
 import tempfile
 from zipfile import BadZipFile, ZipFile
 
+from atomic_publish import publish_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE_PREFIX = "baseline-v2.1/refinement/schemas/v1/"
@@ -99,18 +98,6 @@ def verify_references(files):
                 raise ValueError(f"Reference does not identify a schema in {name}: {ref}")
             count += 1
     return count
-
-
-def publish_directory(stage, destination):
-    # Linux renameat2 with RENAME_NOREPLACE protects even a competing empty directory.
-    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
-    if rename is None:
-        raise OSError(errno.ENOSYS, "Atomic schema installation requires Linux renameat2")
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    if rename(-100, os.fsencode(stage), -100, os.fsencode(destination), 1) != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), destination)
 
 
 def install(source, destination, expected_hash, names):
