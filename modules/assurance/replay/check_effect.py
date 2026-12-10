@@ -415,13 +415,19 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None):
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
         need(db.execute("PRAGMA application_id").fetchone()[0] == 0x53594E41
-             and db.execute("PRAGMA user_version").fetchone()[0] in (5, 6, 7), "unsupported snapshot schema")
+             and version in (5, 6, 7, 8, 9), "unsupported snapshot schema")
         actual = {r["name"] for r in db.execute("PRAGMA main.table_list")
                   if r["type"] == "table" and r["strict"] == 1}
         need(TABLES <= actual, "unsupported snapshot tables")
-        if db.execute("PRAGMA user_version").fetchone()[0] == 7:
+        if version >= 7:
             need({"release_reservations","release_publications","release_attempts"} <= actual, "unsupported release schema")
+        if version >= 8:
+            need({"monitor_occurrences", "monitor_occurrence_attempts"} <= actual, "unsupported recurrence schema")
+        if version >= 9:
+            need({"adaptation_candidates", "adaptation_assessments", "adaptation_selections",
+                  "adaptation_attempts"} <= actual, "unsupported adaptation schema")
         for table in TABLES:
             need(not any(c["hidden"] for c in db.execute(f"PRAGMA main.table_xinfo({table})")),
                  "unsupported table columns")

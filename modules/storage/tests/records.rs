@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use syneqis_kernel::{FromCheckedWire, MissionId, NativeRef};
+use syneqis_kernel::{FromCheckedWire, MissionId, NativeRef, RawDigest};
 use syneqis_storage::records::{ImportCounts, ImportRecord, RecordStore};
 use syneqis_storage::SqliteSession;
 use syneqis_wire::{Fault, FaultCode, Limits, Outcome};
@@ -340,4 +340,232 @@ fn oversized_limits_and_oversized_batches_are_refused_before_insertion() {
         })
     ));
     assert!(accepted(store.next_after(0)).is_none());
+}
+
+#[test]
+fn checkpoint_restores_the_original_bytes_and_resumes_an_exact_prefix() {
+    let area = Scratch::new();
+    let source_path = area.db();
+    let restore_path = area.0.join("restored.db");
+    let rows = [
+        ImportRecord {
+            reference: OLD,
+            payload: b"\x00\xffopaque\r\n",
+        },
+        ImportRecord {
+            reference: LATER,
+            payload: b"tombstone",
+        },
+    ];
+    let mut source = accepted(RecordStore::open(&source_path));
+    accepted(source.import(&rows, &limits()));
+    let original_db = fs::read(&source_path).unwrap();
+    let mut source_reader = accepted(RecordStore::open_existing(&source_path));
+    let checkpoint = accepted(source_reader.checkpoint(&limits()));
+    assert_eq!(fs::read(&source_path).unwrap(), original_db);
+    assert_eq!(checkpoint.len(), 2);
+    // Independent SHA-256 calculation over the reference and opaque payload bytes.
+    let expected = accepted(RawDigest::from_hex(
+        "459a639ce3927847ffdb75f84b14306a0be0893eb0aeb96622cf2ad416bdedd6",
+    ));
+    assert_eq!(checkpoint.digest(), expected);
+
+    accepted(source.import(
+        &[ImportRecord {
+            reference: THIRD,
+            payload: b"later source revision",
+        }],
+        &limits(),
+    ));
+    let later_checkpoint = accepted(source_reader.checkpoint(&limits()));
+    assert_ne!(later_checkpoint.digest(), expected);
+
+    let mut destination = accepted(RecordStore::open(&restore_path));
+    accepted(destination.import(&rows[..1], &limits()));
+    assert_eq!(
+        accepted(destination.restore_checkpoint(&checkpoint, &expected)),
+        ImportCounts {
+            inserted: 1,
+            existing: 1,
+        }
+    );
+    drop(destination);
+
+    let mut destination = accepted(RecordStore::open(&restore_path));
+    assert_eq!(accepted(destination.checkpoint(&limits())).digest(), expected);
+    let first = accepted(destination.next_after(0)).unwrap();
+    let second = accepted(destination.next_after(first.position)).unwrap();
+    assert_eq!(
+        (first.position, first.reference.as_slice(), first.payload.as_slice()),
+        (1, OLD, rows[0].payload)
+    );
+    assert_eq!(
+        (second.position, second.reference.as_slice(), second.payload.as_slice()),
+        (2, LATER, rows[1].payload)
+    );
+    assert!(accepted(destination.next_after(2)).is_none());
+    assert_eq!(
+        accepted(destination.restore_checkpoint(&checkpoint, &expected)),
+        ImportCounts {
+            inserted: 0,
+            existing: 2,
+        }
+    );
+    assert_eq!(
+        accepted(destination.restore_checkpoint(&later_checkpoint, &later_checkpoint.digest())),
+        ImportCounts {
+            inserted: 1,
+            existing: 2,
+        }
+    );
+    assert_eq!(
+        accepted(destination.checkpoint(&limits())).digest(),
+        later_checkpoint.digest()
+    );
+    assert!(matches!(
+        destination.restore_checkpoint(&checkpoint, &expected),
+        Err(Fault {
+            code: FaultCode::Conflict,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn checkpoint_restore_refuses_unrelated_pins_and_divergent_order() {
+    let area = Scratch::new();
+    let mut source = accepted(RecordStore::open(&area.db()));
+    let rows = [
+        ImportRecord {
+            reference: OLD,
+            payload: b"early",
+        },
+        ImportRecord {
+            reference: LATER,
+            payload: b"late",
+        },
+    ];
+    accepted(source.import(&rows, &limits()));
+    let checkpoint = accepted(source.checkpoint(&limits()));
+    let restore_path = area.0.join("restored.db");
+    let mut destination = accepted(RecordStore::open(&restore_path));
+    assert!(matches!(
+        destination.restore_checkpoint(&checkpoint, &RawDigest::of(b"other cut")),
+        Err(Fault {
+            code: FaultCode::Conflict,
+            ..
+        })
+    ));
+    assert!(accepted(destination.checkpoint(&limits())).is_empty());
+
+    accepted(destination.import(&rows[1..], &limits()));
+    let observed = accepted(destination.checkpoint(&limits())).digest();
+    assert!(matches!(
+        destination.restore_checkpoint(&checkpoint, &checkpoint.digest()),
+        Err(Fault {
+            code: FaultCode::Conflict,
+            ..
+        })
+    ));
+    assert_eq!(
+        accepted(destination.checkpoint(&limits())).digest(),
+        observed
+    );
+    let first = accepted(destination.next_after(0)).unwrap();
+    assert_eq!(first.reference, LATER);
+    assert!(accepted(destination.next_after(first.position)).is_none());
+}
+
+#[test]
+fn concurrent_restore_has_one_import_and_one_exact_reconciliation() {
+    let area = Scratch::new();
+    let mut source = accepted(RecordStore::open(&area.db()));
+    accepted(source.import(
+        &[
+            ImportRecord {
+                reference: OLD,
+                payload: b"early",
+            },
+            ImportRecord {
+                reference: LATER,
+                payload: b"late",
+            },
+        ],
+        &limits(),
+    ));
+    let checkpoint = Arc::new(accepted(source.checkpoint(&limits())));
+    let path = area.0.join("restored.db");
+    let barrier = Arc::new(Barrier::new(2));
+    let writers: Vec<_> = (0..2)
+        .map(|_| {
+            let checkpoint = Arc::clone(&checkpoint);
+            let barrier = Arc::clone(&barrier);
+            let path = path.clone();
+            thread::spawn(move || {
+                let mut destination = accepted(RecordStore::open(&path));
+                barrier.wait();
+                accepted(destination.restore_checkpoint(&checkpoint, &checkpoint.digest()))
+            })
+        })
+        .collect();
+    let mut counts: Vec<_> = writers.into_iter().map(|job| job.join().unwrap()).collect();
+    counts.sort_by_key(|count| count.inserted);
+    assert_eq!(
+        counts[0],
+        ImportCounts {
+            inserted: 0,
+            existing: 2,
+        }
+    );
+    assert_eq!(
+        counts[1],
+        ImportCounts {
+            inserted: 2,
+            existing: 0,
+        }
+    );
+    let mut readback = accepted(RecordStore::open_existing(&path));
+    assert_eq!(
+        accepted(readback.checkpoint(&limits())).digest(),
+        checkpoint.digest()
+    );
+}
+
+#[test]
+fn checkpoint_respects_the_configured_history_boundary() {
+    let area = Scratch::new();
+    let mut source = accepted(RecordStore::open(&area.db()));
+    accepted(source.import(
+        &[
+            ImportRecord {
+                reference: OLD,
+                payload: b"early",
+            },
+            ImportRecord {
+                reference: LATER,
+                payload: b"late",
+            },
+        ],
+        &limits(),
+    ));
+    let mut small = limits();
+    small.members = 1;
+    assert!(matches!(
+        source.checkpoint(&small),
+        Err(Fault {
+            code: FaultCode::Limit,
+            ..
+        })
+    ));
+    let mut small = limits();
+    small.object_bytes = OLD.len().max(LATER.len()) as u64;
+    small.bundle_bytes = small.object_bytes + 1;
+    assert!(matches!(
+        source.checkpoint(&small),
+        Err(Fault {
+            code: FaultCode::Limit,
+            ..
+        })
+    ));
+    assert_eq!(accepted(source.checkpoint(&limits())).len(), 2);
 }

@@ -17,6 +17,29 @@ bin/syneqis-cli record-inspect --db "$work/records.sqlite" --identity "$work/ref
 
 The first import reports one insertion. The retry reports one existing revision. Inspection returns its original position and the SHA-256 of both byte sequences. The storage library also supports atomic batches.
 
+## Checkpoint and restore a native record history
+
+The checkpoint pins the complete ordered record history, including original reference and payload bytes. Retain its digest independently alongside the checkpointed database.
+
+```sh
+bin/syneqis-cli record-checkpoint --db "$work/records.sqlite"
+bin/syneqis-cli record-restore --db "$work/restored.sqlite" \
+  --source "$work/records.sqlite" --checkpoint-sha256 "$checkpoint_pin"
+```
+
+Set `checkpoint_pin` to the retained checkpoint digest. Restore accepts an empty destination or an exact prefix of that history. It verifies the source read-only and appends the remaining revisions in one transaction. Repeating the restore reuses the saved rows. A different prefix, an altered pin or aliased database files cause refusal.
+
+## Run the recurring intake and tenant configuration examples
+
+```sh
+bin/syneqis-cli intake-demo --recurring --out "$work/recurrence"
+bin/syneqis-cli adaptation-demo --out "$work/adaptation"
+```
+
+The recurring example reports an expired window, a captured window and a later window that is still pending. Reopening the store and replaying the captured window returns the original receipt. The tenant example activates two approved configuration versions, rolls back to the first, and reads the second from immutable history after reopening the store. A stale selection, changed prompt or provider pin, or foreign tenant scope is refused.
+
+The staged `share/syneqis` guides describe the local evidence governance and exchange commands and the browser workbench. Use the same native receipt and history pins for the CLI and workbench.
+
 ## Exercise a versioned agent contract
 
 Run the installed CLI with a fresh output directory under your control.

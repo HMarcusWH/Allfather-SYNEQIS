@@ -1,5 +1,6 @@
 //! Owner-custodied local current permission service; no executable grants.
 pub mod admission;
+pub mod adaptation;
 pub mod arbiter_policy;
 pub mod adjudication;
 pub mod approval;
@@ -54,6 +55,7 @@ const SUPPORTED: &[&str] = &[
     "recipient.review.full", "recipient.review.limited",
     "recipient.correct.full", "recipient.correct.limited",
     "recipient.supersede.full", "recipient.supersede.limited",
+    "adaptation.stage", "adaptation.assess", "adaptation.apply", "adaptation.read",
 ];
 const EXCLUDED: &[&str] = &[
     "crm.send", "campaign.modify", "external_message.approve_or_send",
@@ -175,6 +177,24 @@ fn v6_schema() -> Schema {
     schema
 }
 
+fn v7_schema() -> Schema {
+    let mut schema = v6_schema();
+    schema.extend(release::schema());
+    schema
+}
+
+fn v8_schema() -> Schema {
+    let mut schema = v7_schema();
+    schema.extend(monitoring::recurring_schema());
+    schema
+}
+
+fn v9_schema() -> Schema {
+    let mut schema = v8_schema();
+    schema.extend(adaptation::schema());
+    schema
+}
+
 fn admit(db: &mut SqliteSession) -> Outcome<()> {
     let version = number(db, "PRAGMA user_version")?;
     match (number(db, "PRAGMA application_id")?, version) {
@@ -192,11 +212,9 @@ fn admit(db: &mut SqliteSession) -> Outcome<()> {
         (APP_ID, 4) => verify_schema(db, v4_schema())?,
         (APP_ID, 5) => verify_schema(db, v5_schema())?,
         (APP_ID, 6) => verify_schema(db, v6_schema())?,
-        (APP_ID, 7) => {
-            let mut schema = v6_schema();
-            schema.extend(release::schema());
-            return verify_schema(db, schema);
-        }
+        (APP_ID, 7) => verify_schema(db, v7_schema())?,
+        (APP_ID, 8) => verify_schema(db, v8_schema())?,
+        (APP_ID, 9) => return verify_schema(db, v9_schema()),
         _ => return Err(fault(FaultCode::Unsupported)),
     }
     if version < 3 {
@@ -211,9 +229,15 @@ fn admit(db: &mut SqliteSession) -> Outcome<()> {
     if version < 6 {
         create_schema(db, monitoring::schema())?;
     }
-    create_schema(db, release::schema())?;
-    db.execute("PRAGMA user_version=7", &[])?;
-    Ok(())
+    if version < 7 {
+        create_schema(db, release::schema())?;
+    }
+    if version < 8 {
+        create_schema(db, monitoring::recurring_schema())?;
+    }
+    create_schema(db, adaptation::schema())?;
+    db.execute("PRAGMA user_version=9", &[])?;
+    verify_schema(db, v9_schema())
 }
 
 fn policy_value(bytes: &[u8]) -> Outcome<(ProductScope, Value)> {
@@ -634,7 +658,7 @@ mod tests {
         let before = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         ok(authority.tx(admit));
         ok(authority.tx(admit));
-        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),7);
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")),9);
         let after = ok(authority.evaluate(&session.secret, &scope, "evidence.read"));
         assert!(before.may_request() && after.may_request());
         assert_eq!((after.position, after.generation, after.policy_digest),(before.position+1,before.generation,pin));
@@ -695,7 +719,7 @@ mod tests {
 
         ok(authority.tx(admit));
         ok(authority.tx(admit));
-        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 7);
+        assert_eq!(ok(number(&mut authority.db, "PRAGMA user_version")), 9);
         assert_eq!(
             existing,
             ok(authority.db.execute(

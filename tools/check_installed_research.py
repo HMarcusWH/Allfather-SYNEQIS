@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 
 from replay_n10_projection import expected_inventory
@@ -330,7 +331,27 @@ def check(install, tmp):
     review_receipt(cli, perm_receipt, tmp / "permansson-review")
     observe_release(cli,tmp / "release-review")
     from check_n10_versioned_release import observe_versioned_release
-    observe_versioned_release(cli,tmp / "versioned-release-review")
+    from check_recurring_exchange import observe_recurring_exchange
+    versioned = tmp / "versioned-release-review"
+    observe_versioned_release(cli, versioned)
+    observe_recurring_exchange(cli, versioned / "checked-releases", tmp / "recurring-exchange")
+    recurrence = json.loads(run(cli, "intake-demo", "--recurring", "--out", tmp / "recurrence"))
+    second = recurrence["second_occurrence"]
+    repeated = recurrence["second_occurrence_after_restart"]
+    require(recurrence["first_occurrence"]["reason"] == "OCCURRENCE_EXPIRED"
+            and recurrence["third_occurrence"]["reason"] == "NOT_DUE"
+            and second["reason"] == "CAPTURED" and repeated["reason"] == "ALREADY_CAPTURED"
+            and second["capture_sha256"] == repeated["capture_sha256"],
+            "recurring capture did not retain the exact receipt across restart")
+    adaptation = json.loads(run(cli, "adaptation-demo", "--out", tmp / "adaptation"))
+    require(adaptation["tenant_a_active"] == "01" and adaptation["tenant_a_history"] == "02"
+            and adaptation["stale_selection"] == "STALE_SELECTION"
+            and adaptation["provider_pin_substitution"] == "CONTENT_PIN_MISMATCH"
+            and adaptation["cross_tenant_read"] == "SCOPE_MISMATCH",
+            "installed adaptation did not retain versioned tenant boundaries")
+    workbench_test = Path(__file__).resolve().parents[1] / "apps/workbench/test_workbench.py"
+    subprocess.run([sys.executable, "-B", workbench_test], check=True, timeout=180,
+                   env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
 
 
 if __name__ == "__main__":

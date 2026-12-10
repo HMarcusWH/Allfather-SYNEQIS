@@ -288,8 +288,18 @@ def publication(args,action,source_bytes):
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
         need(db.execute("PRAGMA application_id").fetchone()[0]==0x53594e41 and
-             db.execute("PRAGMA user_version").fetchone()[0]==7,"unsupported publication schema")
+             version in (7, 8, 9),"unsupported publication schema")
+        actual = {row["name"] for row in db.execute("PRAGMA main.table_list")
+                  if row["type"] == "table" and row["strict"] == 1}
+        need({"release_reservations", "release_publications", "release_attempts"} <= actual,
+             "unsupported publication tables")
+        if version >= 8:
+            need({"monitor_occurrences", "monitor_occurrence_attempts"} <= actual, "unsupported recurrence schema")
+        if version >= 9:
+            need({"adaptation_candidates", "adaptation_assessments", "adaptation_selections",
+                  "adaptation_attempts"} <= actual, "unsupported adaptation schema")
         request=bytes.fromhex(args.request_sha256)
         row=one(db,"""SELECT r.action_digest,r.source_reference,r.owner,r.position AS reserved,
             r.effect_position,p.position AS published,p.envelope,p.digest,q.proposal_id,q.actor

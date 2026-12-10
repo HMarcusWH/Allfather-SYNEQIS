@@ -44,7 +44,7 @@ fn upgrade_v4_preserves_audited_history_and_rejects_an_altered_predecessor() {
     ok(store.db.execute(original, &[]));
     ok(store.tx(admit));
     ok(store.tx(admit));
-    assert_eq!(ok(number(&mut store.db, "PRAGMA user_version")), 7);
+    assert_eq!(ok(number(&mut store.db, "PRAGMA user_version")), 9);
     assert_eq!(
         ok(store.db.execute("SELECT * FROM authority_evaluations", &[])),
         rows
