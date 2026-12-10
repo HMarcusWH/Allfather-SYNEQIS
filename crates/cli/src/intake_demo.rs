@@ -1,10 +1,15 @@
 //! Exercise scoped one-shot and recurring intake through the native product.
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use syneqis_identity::local::adjudication::{PinnedProposal, Recommendation};
 use syneqis_identity::local::admission::{EvidenceInput, EvidenceRestriction, RestrictionInput};
 use syneqis_identity::local::approval::{Action, Command as Approval};
-use syneqis_identity::local::monitoring::{descriptor, recurring_descriptor, Command, Finding, Recurrence};
+use syneqis_identity::local::monitoring::{
+    descriptor, recurring_descriptor, CaptureBytes, Command, Finding, Recurrence,
+};
 use syneqis_identity::local::{IssuedSession, LocalAuthority};
 use syneqis_kernel::{OperatorId, ProductScope, RawDigest, WireRead, WorkspaceId};
 use syneqis_storage::{SqlValue, SqliteSession};
@@ -14,7 +19,7 @@ use super::adjudication_demo::{
     input, object, prepare, review, text, DemoInput, Mission, Operators,
 };
 use super::demo_authority::{open_new_at, DATABASE};
-use super::{fault, hex, limits, success};
+use super::{fault, hex, limits, read_input, success};
 
 const POLICY_PIN: &str = "be61ff3f49980ef0235bcd51a0add65cf4046be330e01363ad7e4c1226f00d7f";
 const REVISION_02: &[u8] =
@@ -313,20 +318,37 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
         return success(object([
             ("command",text("intake-demo")),
             ("usage",text("syneqis-cli intake-demo [--recurring] --out NEW_DIRECTORY [--evidence FILE --evidence-sha256 HEX]")),
+            ("native_capture_pair",text("syneqis-cli intake-demo --native-capture-pair CORRECTION_FILE CORRECTION_SHA256 --out NEW_DIRECTORY --evidence FILE --evidence-sha256 HEX")),
             ("route",text("M15_SYNTHETIC_EVIDENCE")),
             ("description",text("Approve scoped local intake and capture a due observation. Use --recurring first to replay an individual slot after restart.")),
         ]));
     }
+    let (correction, args) = match args {
+        [flag, file, expected, rest @ ..] if flag == "--native-capture-pair" => {
+            let bytes = read_input(Path::new(file), 16_384)?;
+            let pin = RawDigest::from_hex(expected)?;
+            if bytes.is_empty() || RawDigest::of(&bytes) != pin {
+                return Err(fault(FaultCode::Conflict));
+            }
+            (Some(bytes), rest)
+        }
+        _ => (None, args),
+    };
     let (recurring, args) = match args.split_first() {
         Some((flag, rest)) if flag == "--recurring" => (true, rest),
         _ => (false, args),
     };
     let data = input(args)?;
+    if correction.is_some() && (!data.supplied || recurring || data.payload.len() > 16_384) {
+        return Err(fault(FaultCode::BadArguments));
+    }
     let (mut db, path) = open_store(data.directory)?;
     let users = Operators::issue(&mut db)?;
     let human = db.issue_session(&OperatorId::parse("human")?, 300)?;
     let observer = db.issue_session(&OperatorId::parse("observer")?, 300)?;
-    let output = if recurring {
+    let output = if let Some(correction) = correction {
+        exercise_native_pair(db, &path, &users, &human, &data, &correction)
+    } else if recurring {
         exercise_recurrence(db, &path, &users, &human, &data)
     } else {
         exercise(db, &path, &users, &human, &observer, &data)
@@ -336,6 +358,89 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     db.revoke_session(&human.session_id)?;
     db.revoke_session(&observer.session_id)?;
     output
+}
+
+fn capture_ready(
+    db: &mut LocalAuthority,
+    users: &Operators,
+    mission: &Mission,
+    plan: &ApprovedSchedule,
+) -> Outcome<CaptureBytes> {
+    let producer = &users.producer.secret;
+    let scope = &mission.scope;
+    if db.monitor(producer, scope, registration(plan))?.reason != "SCHEDULE_REGISTERED" {
+        return Err(prerequisite());
+    }
+    let (finding, capture) = db.monitor_with_capture(producer, scope, Command::Tick {
+        request: &plan.request,
+    })?;
+    if finding.reason != "CAPTURED" {
+        return Err(prerequisite());
+    }
+    capture.ok_or_else(prerequisite)
+}
+
+fn write_capture(
+    directory: &Path,
+    receipt_file: &str,
+    source_file: &str,
+    capture: &CaptureBytes,
+) -> Outcome<Value> {
+    for (name, body) in [(receipt_file, &capture.receipt), (source_file, &capture.payload)] {
+        OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(directory.join(name)).and_then(|mut file| file.write_all(body))
+            .map_err(|_| fault(FaultCode::Io))?;
+    }
+    Ok(object([
+        ("capture_sha256", pin(&capture.capture_sha256)),
+        ("source_sha256", pin(&RawDigest::of(&capture.payload))),
+    ]))
+}
+
+fn exercise_native_pair(
+    mut db: LocalAuthority,
+    path: &Path,
+    users: &Operators,
+    human: &IssuedSession,
+    data: &DemoInput<'_>,
+    corrected: &[u8],
+) -> Outcome<CliReply> {
+    let mut mission = prepare(&mut db, users, &data.payload, data.pin, true)?;
+    let producer = &users.producer.secret;
+    let due = db.evaluate(producer, &mission.scope, "evidence.read")?.evaluated_at;
+    let expiry = &users.producer.expires_at;
+    let original = approved_schedule(
+        &mut db, users, human, &mission, "native-capture-original", &due, expiry, None,
+    )?;
+    let before = capture_ready(&mut db, users, &mission, &original)?;
+    revise(&mut db, users, &mut mission, "02", corrected)?;
+    let successor = approved_schedule(
+        &mut db, users, human, &mission, "native-capture-correction", &due, expiry,
+        Some(&original.request),
+    )?;
+    let after = capture_ready(&mut db, users, &mission, &successor)?;
+    drop(db);
+
+    let mut reopened = LocalAuthority::open(path)?;
+    let (retried, bytes) = reopened.monitor_with_capture(producer, &mission.scope, Command::Tick {
+        request: &successor.request,
+    })?;
+    let bytes = bytes.ok_or_else(prerequisite)?;
+    if retried.reason != "ALREADY_CAPTURED"
+        || bytes.capture_sha256 != after.capture_sha256
+        || bytes.receipt != after.receipt
+        || bytes.payload != after.payload
+    {
+        return Err(prerequisite());
+    }
+    let before = write_capture(data.directory, "before-receipt.json", "before-source.bin", &before)?;
+    let after = write_capture(data.directory, "after-receipt.json", "after-source.bin", &after)?;
+    success(object([
+        ("mode", text("LOCAL_NATIVE_CAPTURE_PAIR")),
+        ("database", text(DATABASE)),
+        ("before", before),
+        ("after", after),
+    ]))
 }
 
 fn exercise_recurrence(

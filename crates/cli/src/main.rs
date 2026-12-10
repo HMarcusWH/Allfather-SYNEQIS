@@ -15,6 +15,8 @@ mod recipient_correction_demo;
 mod recipient_version_demo;
 mod recipient_reliance_demo;
 mod records;
+mod qualification;
+mod outreach;
 mod access;
 mod capability_demo;
 mod demo_authority;
@@ -22,6 +24,7 @@ mod mission_demo;
 mod adjudication_demo;
 mod adaptation_demo;
 mod approval_demo;
+mod approval_case;
 mod intake_demo;
 mod release_demo;
 
@@ -198,6 +201,8 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("release-demo", args)) => release_demo::run(args),
             Some(("release-version-demo", args)) => release_demo::run_versioned(args),
             Some(("approval-demo", args)) => approval_demo::run(args),
+            Some(("approval-case", args)) => approval_case::run(args),
+            Some(("approval-pending-demo", args)) => approval_demo::pending(args),
             Some(("adjudication-demo", args)) => adjudication_demo::run(args),
             Some(("adaptation-demo", args)) => adaptation_demo::run(args),
             Some(("mission-demo", args)) => mission_demo::run(args),
@@ -207,6 +212,8 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("record-inspect", args)) => records::inspect(args),
             Some(("record-checkpoint", args)) => records::checkpoint(args),
             Some(("record-restore", args)) => records::restore(args),
+            Some(("qualify-prospect", args)) => qualification::qualify(args),
+            Some(("prepare-outreach", args)) => outreach::prepare(args),
             Some(("fixture", args)) => Self::run_fixture(args),
             Some(("fixture-correct-t04", args)) => fixture::correct_t04(args),
             Some(("export", args)) => Self::run_export(args),

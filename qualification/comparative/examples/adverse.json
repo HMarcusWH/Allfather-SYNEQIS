@@ -1,0 +1,68 @@
+{
+  "evaluation": "public-comparison-regression-v1",
+  "method": {
+    "artifact_sha256": "8b47b8ee0da5bde74e55e0ce37ab90ad56649084a959aa7d45d6c5cd2ee1bc07",
+    "revision": "fixture-adverse-v1"
+  },
+  "protocol_sha256": "1095889e2471a7d0eb6ee508fb9397592a50471fcdfa9a287015c26dc9a5aa7f",
+  "role": "adverse",
+  "rows": [
+    {
+      "case": "development-reference",
+      "input_sha256": "13a51522d8539608e34f285418cfbf9725c0943739a0fea9a2a2978e1cae756d",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    },
+    {
+      "case": "held-missing",
+      "input_sha256": "1b70342e32e505722a3ddd903abab3994444d715608de69405baf7f8d7b8ddfe",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    },
+    {
+      "case": "held-complete",
+      "input_sha256": "0e11d1d63e27b334689cc0ef5d8ccd5908bfde45e4c44f24895831f830c69750",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    },
+    {
+      "case": "held-abstention",
+      "input_sha256": "58d23d798895767be565c14524563e92ac02e462bd75a4a8e4135567c67ae6d3",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    },
+    {
+      "case": "held-unknown",
+      "input_sha256": "9f9dfa98597cf1b9ee0c04facfbbdd4dc3bef28fa10e5dfffc74ebda56a2ddf2",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    },
+    {
+      "case": "held-withheld",
+      "input_sha256": "44b4d51185e82fb3d8a1c3219cb71669a0d3038b8a23ea891ab99ddc5e63e903",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    },
+    {
+      "case": "held-invalid",
+      "input_sha256": "4d1ec5955f723eec022a37ab3847fb4dc5b4a275b3ad6061dfd59390cd7d46ec",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    },
+    {
+      "case": "held-unresolved",
+      "input_sha256": "f22133f9237fe2f17728e7ac3ed1be059c33ddd0e0dd7d826a077463b9c8f168",
+      "outcome": "SUPPORTED",
+      "state": "OBSERVED",
+      "work": 1
+    }
+  ],
+  "schema": "syneqis-comparative-observations/v1"
+}

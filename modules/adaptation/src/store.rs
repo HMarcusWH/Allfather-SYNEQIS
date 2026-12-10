@@ -387,6 +387,63 @@ fn find_selection(
     rows.first().map(|row| decode_selection(scope, slot, row)).transpose()
 }
 
+/// Verify every selected revision in one bounded owner-local cut without
+/// emitting content or appending an authority evaluation.
+pub fn verify_recovery_history(
+    db: &mut SqliteSession,
+    scope: &ProductScope,
+    slot: &str,
+    expected_head: RawDigest,
+) -> Outcome<Vec<(Selection, String)>> {
+    id(slot)?;
+    let [source, tenant, workspace] = scope_columns(scope)?;
+    let count = db.execute(
+        "SELECT count(*) FROM adaptation_selections WHERE source_system=? AND tenant=? AND workspace=? AND slot=?",
+        &[source, tenant, workspace, t(slot)],
+    )?;
+    let Some([SqlValue::Integer(count)]) = count.first().map(Vec::as_slice) else { return Err(storage()); };
+    if !(1..=1_024).contains(count) { return Err(fault(FaultCode::Limit)); }
+    let mut current = find_selection(db, scope, slot, Lookup::Current)?.ok_or_else(storage)?;
+    if current.digest != expected_head { return Err(fault(FaultCode::Conflict)); }
+    let mut newest_first = Vec::new();
+    for _ in 0..*count {
+        let candidate = load_candidate(db, scope, slot, current.candidate)?.ok_or_else(storage)?;
+        let assessments = db.execute(
+            "SELECT report FROM adaptation_assessments WHERE digest=? AND candidate=?",
+            &[pin(current.assessment), pin(current.candidate)],
+        )?;
+        let Some([SqlValue::Blob(report)]) = assessments.first().map(Vec::as_slice) else { return Err(storage()); };
+        let assessment = Assessment::parse(report, current.assessment)?;
+        if !assessment.passed || assessment.candidate != current.candidate { return Err(storage()); }
+        let plan = SelectionPlan { slot, candidate: current.candidate, assessment: current.assessment,
+                                   expected_current: current.predecessor, restore: current.restores };
+        let action = RawDigest::of(&plan.action_bytes(scope)?);
+        let effect = db.execute(
+            "SELECT 1 FROM record_effects WHERE position=? AND request_digest=? AND payload_digest=?",
+            &[n(current.effect_position), pin(current.request), pin(action)],
+        )?;
+        if effect.is_empty() { return Err(storage()); }
+        let previous = current.predecessor;
+        let position = current.position;
+        newest_first.push((current, candidate.version));
+        let Some(previous) = previous else { break; };
+        current = find_selection(db, scope, slot, Lookup::Historical(previous))?.ok_or_else(storage)?;
+        if current.position >= position { return Err(storage()); }
+    }
+    if newest_first.len() != *count as usize || newest_first.last().is_none_or(|(row, _)| row.predecessor.is_some()) {
+        return Err(storage());
+    }
+    newest_first.reverse();
+    let mut earlier = std::collections::BTreeMap::new();
+    for (row, _) in &newest_first {
+        if let Some(restore) = row.restores {
+            if earlier.get(restore.as_bytes()) != Some(&row.candidate) { return Err(storage()); }
+        }
+        earlier.insert(*row.digest.as_bytes(), row.candidate);
+    }
+    Ok(newest_first)
+}
+
 pub fn apply(
     db: &mut SqliteSession,
     scope: &ProductScope,

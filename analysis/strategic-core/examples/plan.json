@@ -1,0 +1,1 @@
+{"constraints":{"maximum_cost":10},"objective":{"id":"retain-valid-records","minimum_verified":9},"options":["serial","chunked","truncated"],"predecessor_sha256":null,"schema":"syneqis-reconciliation-comparison-plan/v1","scope":{"tenant":"fixture-tenant","workspace":"offline-lab"},"subject":"synthetic-record-reconciliation"}

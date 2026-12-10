@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 mod ledger;
 mod schema;
-pub use ledger::{verify, History};
+mod approval_case;
+pub use approval_case::{inspect_case, ApprovalCase};
+pub use ledger::{verify, verify_recovery_tip, History};
 pub use schema::TABLES;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -13,6 +15,7 @@ use syneqis_kernel::{OperatorId, ProductScope, RawDigest};
 use syneqis_proposals::{inspect, MAX_PROPOSAL_BYTES};
 use syneqis_storage::{SqlValue, SqliteSession};
 use syneqis_wire::{ApiC3938B54D1E7, Fault, FaultCode, Limits, Outcome, Value, WireV1};
+pub use syneqis_proposals::MAX_PROPOSAL_BYTES as MAX_ACTION_BYTES;
 
 #[derive(Clone, Copy)]
 pub struct Action<'a> {
@@ -253,6 +256,23 @@ struct Context<'a> {
     now: &'a str,
     pos: i64,
 }
+fn checked_proposal(
+    db: &mut SqliteSession,
+    scope: &ProductScope,
+    a: Action<'_>,
+) -> Outcome<Result<BTreeMap<String, Value>, String>> {
+    if RawDigest::of(a.bytes) != *a.digest {
+        return Ok(Err("ACTION_PIN_MISMATCH".to_owned()));
+    }
+    match inspect::proposal(db, scope, a.proposal.id, a.proposal.digest)? {
+        inspect::ReadOutcome::Found { payload, envelope: Some(envelope), .. }
+            if payload == a.bytes => Ok(Ok(decode(&envelope)?)),
+        inspect::ReadOutcome::Found { envelope: None, .. } => Err(storage()),
+        inspect::ReadOutcome::Found { .. } => Ok(Err("ACTION_NOT_PROPOSED".to_owned())),
+        inspect::ReadOutcome::Refused(reason) => Ok(Err(reason)),
+    }
+}
+
 pub fn apply(
     db: &mut SqliteSession,
     scope: &ProductScope,
@@ -274,18 +294,9 @@ pub fn apply(
         pos,
     };
     let a = cmd.action();
-    if RawDigest::of(a.bytes) != *a.digest {
-        return refuse(db, pos, cmd, "ACTION_PIN_MISMATCH");
-    }
-    let original = match inspect::proposal(db, scope, a.proposal.id, a.proposal.digest)? {
-        inspect::ReadOutcome::Found {
-            payload,
-            envelope: Some(envelope),
-            ..
-        } if payload == a.bytes => decode(&envelope)?,
-        inspect::ReadOutcome::Found { envelope: None, .. } => return Err(storage()),
-        inspect::ReadOutcome::Found { .. } => return refuse(db, pos, cmd, "ACTION_NOT_PROPOSED"),
-        inspect::ReadOutcome::Refused(reason) => return refuse(db, pos, cmd, &reason),
+    let original = match checked_proposal(db, scope, a)? {
+        Ok(original) => original,
+        Err(reason) => return refuse(db, pos, cmd, &reason),
     };
     if matches!(cmd, Command::Request { .. }) && get(&original, "actor")? != actor.as_str() {
         return refuse(db, pos, cmd, "REQUESTER_NOT_PROPOSAL_AUTHOR");
