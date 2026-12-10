@@ -54,6 +54,7 @@ const SUPPORTED: &[&str] = &[
     "recipient.review.full", "recipient.review.limited",
     "recipient.correct.full", "recipient.correct.limited",
     "recipient.supersede.full", "recipient.supersede.limited",
+    "recipient.reliance.activate.full", "recipient.reliance.withdraw.full", "recipient.reliance.inspect.full",
 ];
 const EXCLUDED: &[&str] = &[
     "crm.send", "campaign.modify", "external_message.approve_or_send",

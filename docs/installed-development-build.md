@@ -196,3 +196,13 @@ bin/syneqis-cli release-demo --out "$work/audience-release" > "$work/release-rep
 ```
 
 The native decision record binds the fixed source cut and both distinct audience manifests. A separate authenticated release reservation and publication receipt are stored in the schema-7 owner database; identical retry returns the original receipt. The owner-side checker now also requires the pinned original source cut and the publication receipt SHA-256. The `release/review-full` and `release/review-limited` subdirectories contain separately scoped packages, policies and expected sets. The limited audience receives one request with two fields withheld, while the full audience receives three records. The owner-side `bin/syneqis-release-check --help` describes its independent snapshot, request and ledger pins. Do not distribute the private owner directory or treat a local observation as recipient acknowledgement. See `share/syneqis/release/README.md`.
+
+## Exercise the bounded N10 reliance lifecycle
+
+The installed replay invokes the explicit two-version reliance witness
+after the independently observed versioned producer and recipient
+slices. The observer prepares its own pinned policy and inputs using
+the actual separately verified receipts and P05 acknowledgement route.
+`n10-reliance-demo` is not a general production service: it exercises
+the fixed full-audience fixture, not native partner qualification.
+See [N10 release and reliance contracts](../modules/release/README.md).
