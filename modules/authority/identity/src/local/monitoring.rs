@@ -2,11 +2,15 @@
 use super::approval::current_producer;
 use super::{history_schema, storage, LocalAuthority, Schema, SessionSecret};
 use syneqis_kernel::{OperatorId, ProductScope};
-pub use syneqis_monitoring::{descriptor, Command, Finding};
+pub use syneqis_monitoring::{descriptor, recurring_descriptor, Command, Finding, Recurrence};
 use syneqis_wire::Outcome;
 
 pub(super) fn schema() -> Schema {
     history_schema(syneqis_monitoring::TABLES)
+}
+
+pub(super) fn recurring_schema() -> Schema {
+    history_schema(syneqis_monitoring::RECURRING_TABLES)
 }
 
 impl LocalAuthority {

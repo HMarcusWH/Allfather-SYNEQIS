@@ -1,0 +1,282 @@
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use syneqis_evidence_governance::{Action, Command, Event, Governance, Intake, State};
+use syneqis_identity::local::SessionSecret;
+use syneqis_kernel::{ProductScope, RawDigest, SourceSystemId, TenantId, WorkspaceId};
+use syneqis_recipient::{
+    governed_review::{Audience, Disposition},
+    ReleaseVersion,
+};
+use syneqis_wire::{
+    ApiC3938B54D1E7, Fault, FaultCode, FromCheckedWire, Limits, Outcome, Receipt, Timestamp,
+    ValidatedText, Value, WireV1,
+};
+
+const REQUEST_SCHEMA: &str = "syneqis-i01-local-request/v1";
+const REPLY_SCHEMA: &str = "syneqis-i01-local-reply/v1";
+const INPUT_BYTES: u64 = 65_536;
+type Fields = BTreeMap<String, Value>;
+
+fn main() -> ExitCode {
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let [history, authority, inbox] = arguments.as_slice() else {
+        eprintln!("Usage: syneqis-evidence-governance HISTORY_DB AUTHORITY_DB INBOX_DB < REQUEST.json");
+        return ExitCode::from(2);
+    };
+    let reply = run(Path::new(history), Path::new(authority), Path::new(inbox));
+    let (result, code) = match reply {
+        Ok(value) => (value, 0),
+        Err(error) => (object([("error", text(fault_name(error.code)))]), 20),
+    };
+    let packet = object([("schema", text(REPLY_SCHEMA)), ("result", result)]);
+    match WireV1::canonical_wire(&packet, &Limits::hard()) {
+        Ok(mut bytes) => {
+            bytes.push(b'\n');
+            if io::stdout().write_all(&bytes).is_err() {
+                return ExitCode::from(20);
+            }
+            ExitCode::from(code)
+        }
+        Err(_) => ExitCode::from(20),
+    }
+}
+
+fn run(history: &Path, authority: &Path, inbox: &Path) -> Outcome<Value> {
+    let mut bytes = Vec::new();
+    io::stdin()
+        .take(INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error(FaultCode::Io))?;
+    if bytes.len() as u64 > INPUT_BYTES {
+        return Err(error(FaultCode::Limit));
+    }
+    let payload = WireV1::parse_strict(&bytes, &Limits::hard())?;
+    let fields = fields(&payload)?;
+    if string(fields, "schema")? != REQUEST_SCHEMA {
+        return Err(error(FaultCode::Unsupported));
+    }
+    let action_name = string(fields, "action")?;
+    let case = string(fields, "case_id")?;
+    let audience = Audience::parse(string(fields, "audience")?)?;
+    let secret = SessionSecret::from_bytes(*RawDigest::from_hex(string(fields, "session")?)?.as_bytes());
+    let scope = scope(value(fields, "scope")?)?;
+    let mut service = Governance::open(history, authority, inbox)?;
+    match action_name {
+        "INSPECT" => {
+            exact_count(fields, 6)?;
+            match service.inspect(&secret, &scope, audience, case)? {
+                None => Ok(object([("head", Value::Null)])),
+                Some(view) => Ok(object([
+                    ("head", event(view.head)?),
+                    ("evaluated_at", text(view.evaluated_at.as_str())),
+                    ("expired", Value::Bool(view.expired)),
+                ])),
+            }
+        }
+        "HISTORY" => {
+            exact_count(fields, 8)?;
+            let after = integer(value(fields, "after")?)?;
+            let limit = integer(value(fields, "limit")?)?;
+            let limit = u32::try_from(limit).map_err(|_| error(FaultCode::Limit))?;
+            let observed = service.history(&secret, &scope, audience, case, after, limit)?;
+            Ok(object([(
+                "events",
+                Value::Array(observed.into_iter().map(event).collect::<Outcome<Vec<_>>>()?),
+            )]))
+        }
+        _ => {
+            exact_count(fields, 10)?;
+            let details = value(fields, "details")?;
+            let receipt;
+            let expires_at;
+            let action = match action_name {
+                "REGISTER" | "SUPERSEDE" => {
+                    let info = self::fields(details)?;
+                    exact_count(info, 4)?;
+                    let revision = match string(info, "revision")? {
+                        "1" => ReleaseVersion::V1,
+                        "2" => ReleaseVersion::V2,
+                        _ => return Err(error(FaultCode::Unsupported)),
+                    };
+                    let encoded = WireV1::canonical_wire(value(info, "receipt")?, &Limits::hard())?;
+                    receipt = Receipt::try_from_wire(&encoded, &Limits::hard())?;
+                    expires_at = Timestamp::try_from_text(string(info, "expires_at")?)?;
+                    let intake = Intake {
+                        revision,
+                        receipt: &receipt,
+                        expected_receipt: RawDigest::from_hex(string(info, "receipt_sha256")?)?,
+                        expires_at: &expires_at,
+                    };
+                    if action_name == "REGISTER" {
+                        Action::Register(intake)
+                    } else {
+                        Action::Supersede(intake)
+                    }
+                }
+                "REVIEW" => match details {
+                    Value::Text(value) => Action::Review(Disposition::parse(value)?),
+                    _ => return Err(error(FaultCode::Shape)),
+                },
+                "CHALLENGE" if matches!(details, Value::Null) => Action::Challenge,
+                "REOPEN" if matches!(details, Value::Null) => Action::Reopen,
+                "WITHDRAW" if matches!(details, Value::Null) => Action::Withdraw,
+                _ => return Err(error(FaultCode::BadArguments)),
+            };
+            let predecessor = match value(fields, "predecessor")? {
+                Value::Null => None,
+                value => Some(integer(value)?),
+            };
+            let result = service.apply(
+                &secret,
+                &scope,
+                audience,
+                &Command {
+                    case_id: case,
+                    command_id: string(fields, "command_id")?,
+                    predecessor,
+                    reason: string(fields, "reason")?,
+                    action,
+                },
+            )?;
+            Ok(object([
+                ("event_position", Value::Integer(result.position)),
+                ("replay", Value::Bool(result.replay)),
+            ]))
+        }
+    }
+}
+
+fn scope(value: &Value) -> Outcome<ProductScope> {
+    let fields = fields(value)?;
+    exact_count(fields, 3)?;
+    let workspace = match self::value(fields, "workspace")? {
+        Value::Text(workspace) => Some(WorkspaceId::parse(workspace)?),
+        Value::Null => None,
+        _ => return Err(error(FaultCode::Shape)),
+    };
+    Ok(ProductScope {
+        source_system: SourceSystemId::parse(string(fields, "source_system")?)?,
+        tenant: TenantId::parse(string(fields, "tenant")?)?,
+        workspace,
+    })
+}
+
+fn event(event: Event) -> Outcome<Value> {
+    let state = match event.state {
+        State::PendingReview => "PENDING_REVIEW",
+        State::Challenged => "CHALLENGED",
+        State::Reviewed => "REVIEWED",
+        State::Withdrawn => "WITHDRAWN",
+    };
+    let evidence = event.evidence;
+    let subject = WireV1::parse_strict(&evidence.subject, &Limits::hard())?;
+    let receipt = WireV1::parse_strict(&evidence.exact_receipt, &Limits::hard())?;
+    Ok(object([
+        ("position", Value::Integer(event.position)),
+        ("predecessor", event.predecessor.map(Value::Integer).unwrap_or(Value::Null)),
+        ("command_id", text(&event.command_id)),
+        ("action", text(&event.action)),
+        ("reason", text(&event.reason)),
+        ("actor", text(&event.actor)),
+        ("evaluated_at", text(&event.evaluated_at)),
+        ("authority_position", Value::Integer(event.authority_position)),
+        ("audience_authority_position", Value::Integer(event.audience_authority_position)),
+        ("policy_generation", Value::Integer(event.policy_generation)),
+        ("policy_sha256", text(&hex(event.policy_digest))),
+        ("state", text(state)),
+        ("disposition", event.disposition.map(|value| text(value.as_str())).unwrap_or(Value::Null)),
+        ("evidence", object([
+            ("subject", subject),
+            ("revision", text(evidence.revision.as_str())),
+            ("intent_id", text(&evidence.intent_id)),
+            ("binding_id", text(&evidence.binding_id)),
+            ("receipt", receipt),
+            ("receipt_sha256", text(&hex(evidence.receipt_digest))),
+            ("evidence_status", text(&evidence.evidence_status)),
+            ("intake_state", text(&evidence.intake_state)),
+            ("expires_at", text(&evidence.expires_at)),
+            ("submitter", text(&evidence.submitter)),
+        ])),
+    ]))
+}
+
+fn fields(value: &Value) -> Outcome<&Fields> {
+    if let Value::Object(values) = value {
+        Ok(values)
+    } else {
+        Err(error(FaultCode::Shape))
+    }
+}
+
+fn value<'a>(fields: &'a Fields, key: &str) -> Outcome<&'a Value> {
+    fields.get(key).ok_or_else(|| error(FaultCode::Shape))
+}
+
+fn string<'a>(fields: &'a Fields, key: &str) -> Outcome<&'a str> {
+    if let Value::Text(string) = value(fields, key)? {
+        Ok(string)
+    } else {
+        Err(error(FaultCode::Shape))
+    }
+}
+
+fn integer(value: &Value) -> Outcome<i64> {
+    if let Value::Integer(value) = value {
+        Ok(*value)
+    } else {
+        Err(error(FaultCode::Shape))
+    }
+}
+
+fn exact_count(fields: &Fields, count: usize) -> Outcome<()> {
+    if fields.len() != count {
+        return Err(error(FaultCode::Shape));
+    }
+    Ok(())
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.to_owned())
+}
+
+fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    Value::Object(entries.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+}
+
+fn hex(digest: RawDigest) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(64);
+    for byte in digest.as_bytes() {
+        write!(output, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    output
+}
+
+fn error(code: FaultCode) -> Fault {
+    Fault { code, locus: None }
+}
+
+fn fault_name(code: FaultCode) -> &'static str {
+    match code {
+        FaultCode::Encoding => "ENCODING",
+        FaultCode::Duplicate => "DUPLICATE",
+        FaultCode::OutOfRange => "OUT_OF_RANGE",
+        FaultCode::Limit => "LIMIT",
+        FaultCode::Unsupported => "UNSUPPORTED",
+        FaultCode::Shape => "SHAPE",
+        FaultCode::Scope => "SCOPE",
+        FaultCode::Identity => "IDENTITY",
+        FaultCode::Conflict => "CONFLICT",
+        FaultCode::InvalidTransition => "INVALID_TRANSITION",
+        FaultCode::Storage => "STORAGE",
+        FaultCode::Io => "IO",
+        FaultCode::Busy => "BUSY",
+        FaultCode::MissingPrerequisite => "MISSING_PREREQUISITE",
+        FaultCode::InvalidPath => "INVALID_PATH",
+        FaultCode::InconsistentCut => "INCONSISTENT_CUT",
+        FaultCode::BadArguments => "BAD_ARGUMENTS",
+    }
+}

@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use syneqis_kernel::RawDigest;
 use syneqis_storage::records::{ImportRecord, RecordStore};
 use syneqis_wire::{
-    Api43BE90E95A9E, ApiC3938B54D1E7, CliReply, FaultCode, FromCheckedWire, NativeRef, Outcome,
-    Value, WireV1,
+    Api43BE90E95A9E, ApiC3938B54D1E7, CliReply, Digest, DigestProfile, FaultCode,
+    FromCheckedWire, NativeRef, Outcome, Value, WireV1,
 };
 
 use super::{
@@ -66,5 +67,51 @@ pub(super) fn inspect(args: &[String]) -> Outcome<CliReply> {
             "payload_bytes".into(),
             Value::Integer(stored.payload.len() as i64),
         ),
+    ])))
+}
+
+pub(super) fn checkpoint(args: &[String]) -> Outcome<CliReply> {
+    let flags = flag_values(args, &["--db"])?;
+    let database = Path::new(flags["--db"]);
+    let [wal, shm, journal] = database_sidecars(database);
+    distinct_paths(&[database, &wal, &shm, &journal])?;
+    let checkpoint = RecordStore::open_existing(database)?.checkpoint(&limits())?;
+    success(Value::Object(BTreeMap::from([
+        ("rows".into(), Value::Integer(checkpoint.len() as i64)),
+        (
+            "checkpoint_digest".into(),
+            digest_value(&Digest {
+                profile: DigestProfile::Raw,
+                sha256: *checkpoint.digest().as_bytes(),
+            }),
+        ),
+    ])))
+}
+
+pub(super) fn restore(args: &[String]) -> Outcome<CliReply> {
+    let flags = flag_values(args, &["--db", "--source", "--checkpoint-sha256"])?;
+    let destination = Path::new(flags["--db"]);
+    let source = Path::new(flags["--source"]);
+    let [destination_wal, destination_shm, destination_journal] = database_sidecars(destination);
+    let [source_wal, source_shm, source_journal] = database_sidecars(source);
+    distinct_paths(&[
+        destination,
+        &destination_wal,
+        &destination_shm,
+        &destination_journal,
+        source,
+        &source_wal,
+        &source_shm,
+        &source_journal,
+    ])?;
+    let expected = RawDigest::from_hex(flags["--checkpoint-sha256"])?;
+    let checkpoint = RecordStore::open_existing(source)?.checkpoint(&limits())?;
+    if checkpoint.digest() != expected {
+        return Err(fault(FaultCode::Identity));
+    }
+    let counts = RecordStore::open(destination)?.restore_checkpoint(&checkpoint, &expected)?;
+    success(Value::Object(BTreeMap::from([
+        ("inserted".into(), Value::Integer(counts.inserted as i64)),
+        ("existing".into(), Value::Integer(counts.existing as i64)),
     ])))
 }

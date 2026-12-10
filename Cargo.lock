@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "syneqis-adaptation"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-adjudication"
 version = "0.1.0"
 dependencies = [
@@ -39,6 +48,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "syneqis-evidence-governance"
+version = "0.1.0"
+dependencies = [
+ "syneqis-identity",
+ "syneqis-kernel",
+ "syneqis-recipient",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-execution"
 version = "0.1.0"
 dependencies = [
@@ -59,6 +79,7 @@ dependencies = [
 name = "syneqis-identity"
 version = "0.1.0"
 dependencies = [
+ "syneqis-adaptation",
  "syneqis-adjudication",
  "syneqis-decision-records",
  "syneqis-kernel",

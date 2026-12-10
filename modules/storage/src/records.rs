@@ -3,6 +3,10 @@
 //! A second spelling of the same six-field identity conflicts even if its
 //! canonical wire bytes are identical, so the original evidence stays observable.
 
+mod checkpoint;
+
+pub use checkpoint::RecordCheckpoint;
+
 use std::path::Path;
 
 use crate::{fault, storage, SqlValue, SqliteSession};
@@ -150,16 +154,7 @@ impl RecordStore {
                     }
                     counts.existing += 1;
                 } else {
-                    db.execute(
-                        "INSERT INTO native_revisions (identity, original_reference, reference_sha256, payload, payload_sha256) VALUES (?, ?, ?, ?, ?)",
-                        &[
-                            SqlValue::Blob(key.canonical_wire_bytes().to_vec()),
-                            SqlValue::Blob(record.reference.to_vec()),
-                            SqlValue::Blob(RawDigest::of(record.reference).as_bytes().to_vec()),
-                            SqlValue::Blob(record.payload.to_vec()),
-                            SqlValue::Blob(RawDigest::of(record.payload).as_bytes().to_vec()),
-                        ],
-                    )?;
+                    insert(db, &key, record.reference, record.payload)?;
                     counts.inserted += 1;
                 }
             }
@@ -173,15 +168,33 @@ impl RecordStore {
 
     /// Read one revision at a time in local commit/insertion order. Start at zero.
     pub fn next_after(&mut self, position: i64) -> Outcome<Option<StoredRecord>> {
-        if position < 0 {
-            return Err(fault(FaultCode::BadArguments));
-        }
-        read(
-            &mut self.db,
-            "WHERE position > ?1 ORDER BY position LIMIT 1",
-            SqlValue::Integer(position),
-        )
+        next_after(&mut self.db, position)
     }
+}
+
+fn insert(db: &mut SqliteSession, key: &NativeRef, reference: &[u8], payload: &[u8]) -> Outcome<()> {
+    db.execute(
+        "INSERT INTO native_revisions (identity, original_reference, reference_sha256, payload, payload_sha256) VALUES (?, ?, ?, ?, ?)",
+        &[
+            SqlValue::Blob(key.canonical_wire_bytes().to_vec()),
+            SqlValue::Blob(reference.to_vec()),
+            SqlValue::Blob(RawDigest::of(reference).as_bytes().to_vec()),
+            SqlValue::Blob(payload.to_vec()),
+            SqlValue::Blob(RawDigest::of(payload).as_bytes().to_vec()),
+        ],
+    )?;
+    Ok(())
+}
+
+fn next_after(db: &mut SqliteSession, position: i64) -> Outcome<Option<StoredRecord>> {
+    if position < 0 {
+        return Err(fault(FaultCode::BadArguments));
+    }
+    read(
+        db,
+        "WHERE position > ?1 ORDER BY position LIMIT 1",
+        SqlValue::Integer(position),
+    )
 }
 
 fn get(db: &mut SqliteSession, key: &NativeRef) -> Outcome<Option<StoredRecord>> {

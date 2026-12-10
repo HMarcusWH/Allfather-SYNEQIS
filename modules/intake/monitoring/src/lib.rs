@@ -1,11 +1,12 @@
-//! One scoped, pre-approved, local synthetic observation per consumed request.
+//! Scoped pre-approved, local synthetic observations under exact consumed requests.
 #![forbid(unsafe_code)]
 mod descriptor;
 mod origin;
+mod recurring;
 mod schema;
-pub use descriptor::descriptor;
+pub use descriptor::{descriptor, recurring_descriptor, Recurrence};
 use descriptor::Schedule;
-pub use schema::TABLES;
+pub use schema::{RECURRING_TABLES, TABLES};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use syneqis_kernel::{NativeRef, OperatorId, ProductScope, RawDigest, WireRead};
@@ -21,23 +22,29 @@ pub enum Command<'a> {
     Tick {
         request: &'a RawDigest,
     },
+    TickOccurrence {
+        request: &'a RawDigest,
+        occurrence: u32,
+    },
 }
 impl Command<'_> {
     fn request(&self) -> &RawDigest {
         match self {
-            Self::Register { request, .. } | Self::Tick { request } => request,
+            Self::Register { request, .. } | Self::Tick { request }
+            | Self::TickOccurrence { request, .. } => request,
         }
     }
     fn label(&self) -> &'static str {
         match self {
             Self::Register { .. } => "REGISTER",
             Self::Tick { .. } => "TICK",
+            Self::TickOccurrence { .. } => "TICK_OCCURRENCE",
         }
     }
     pub fn permission(&self) -> &'static str {
         match self {
             Self::Register { .. } => "intake.register_local_schedule",
-            Self::Tick { .. } => "evidence.read",
+            Self::Tick { .. } | Self::TickOccurrence { .. } => "evidence.read",
         }
     }
 }
@@ -140,12 +147,21 @@ fn result(
     reason: &str,
     capture: Option<RawDigest>,
 ) -> Outcome<Finding> {
-    let action = match cmd {
-        Command::Register { action, .. } => pin(action),
-        _ => SqlValue::Null,
-    };
-    db.execute("INSERT INTO monitor_attempts(position,command,request_digest,action_digest,reason,capture_digest) VALUES(?,?,?,?,?,?)",
-        &[n(position),t(cmd.label()),pin(cmd.request()),action,t(reason),capture.as_ref().map(pin).unwrap_or(SqlValue::Null)])?;
+    let captured = capture.as_ref().map(pin).unwrap_or(SqlValue::Null);
+    if let Command::TickOccurrence { occurrence, .. } = cmd {
+        db.execute(
+            "INSERT INTO monitor_occurrence_attempts(position,request_digest,occurrence,reason,capture_digest)
+            VALUES(?,?,?,?,?)",
+            &[n(position), pin(cmd.request()), n(i64::from(*occurrence)), t(reason), captured],
+        )?;
+    } else {
+        let action = match cmd {
+            Command::Register { action, .. } => pin(action),
+            _ => SqlValue::Null,
+        };
+        db.execute("INSERT INTO monitor_attempts(position,command,request_digest,action_digest,reason,capture_digest) VALUES(?,?,?,?,?,?)",
+            &[n(position),t(cmd.label()),pin(cmd.request()),action,t(reason),captured])?;
+    }
     Ok(Finding {
         authority_position: position,
         reason: reason.into(),
@@ -242,7 +258,7 @@ struct Capture<'a> {
     origin: &'a origin::Origin,
 }
 impl Capture<'_> {
-    fn envelope(&self, position: i64, now: &str) -> Outcome<Vec<u8>> {
+    fn fields(&self, position: i64, now: &str) -> Outcome<Fields> {
         let s = &self.origin.descriptor;
         let mut f = scoped(self.scope)?;
         f.extend(Fields::from([
@@ -265,7 +281,10 @@ impl Capture<'_> {
                 s.predecessor.as_ref().map(hex_value).unwrap_or(Value::Null),
             ),
         ]));
-        encode(f)
+        Ok(f)
+    }
+    fn envelope(&self, position: i64, now: &str) -> Outcome<Vec<u8>> {
+        encode(self.fields(position, now)?)
     }
     fn previous(&self, db: &mut SqliteSession, payload: &[u8]) -> Outcome<Option<RawDigest>> {
         let rows=db.execute("SELECT position,source_position,CASE WHEN length(payload)=?2 THEN payload END,payload_digest,
@@ -364,7 +383,7 @@ pub fn apply(
     }
     let action = match cmd {
         Command::Register { action, .. } => **action,
-        Command::Tick { .. } => match &prior {
+        Command::Tick { .. } | Command::TickOccurrence { .. } => match &prior {
             Some(r) => r.action,
             None => return refuse(db, position, cmd, "SCHEDULE_NOT_FOUND"),
         },
@@ -377,6 +396,18 @@ pub fn apply(
         return refuse(db, position, cmd, reason);
     }
     let s = &origin.descriptor;
+    match (cmd, s.recurrence) {
+        (Command::Tick { .. }, Some(_)) => return refuse(db, position, cmd, "OCCURRENCE_REQUIRED"),
+        (Command::TickOccurrence { .. }, None) => {
+            return refuse(db, position, cmd, "ONE_SHOT_SCHEDULE")
+        }
+        (Command::TickOccurrence { occurrence, .. }, Some(recurrence))
+            if recurrence.offset(*occurrence).is_none() =>
+        {
+            return refuse(db, position, cmd, "UNKNOWN_OCCURRENCE");
+        }
+        _ => {}
+    }
     if let Some(reg) = &prior {
         if reg.reference != s.source.canonical_wire_bytes()
             || reg.source != s.source_digest
@@ -400,7 +431,7 @@ pub fn apply(
         if prior.is_some() {
             return result(db, position, cmd, "ALREADY_REGISTERED", None);
         }
-        if host.now >= s.expiry {
+        if s.expires(&host.now)? {
             return refuse(db, position, cmd, "SCHEDULE_EXPIRED");
         }
         if let Some(reason) = origin.current_basis(db, scope)? {
@@ -423,6 +454,9 @@ pub fn apply(
         source_position,
         origin: &origin,
     };
+    if let Command::TickOccurrence { occurrence, .. } = cmd {
+        return recurring::tick(db, &capture, cmd, *occurrence, position, &host.now, &payload);
+    }
     if let Some(pin) = capture.previous(db, &payload)? {
         return result(db, position, cmd, "ALREADY_CAPTURED", Some(pin));
     }

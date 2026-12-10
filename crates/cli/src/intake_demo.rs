@@ -1,12 +1,13 @@
-//! Exercise a scoped one-shot intake schedule through its normal product entry points.
+//! Exercise scoped one-shot and recurring intake through the native product.
 use std::path::{Path, PathBuf};
 
 use syneqis_identity::local::adjudication::{PinnedProposal, Recommendation};
 use syneqis_identity::local::admission::{EvidenceInput, EvidenceRestriction, RestrictionInput};
 use syneqis_identity::local::approval::{Action, Command as Approval};
-use syneqis_identity::local::monitoring::{descriptor, Command, Finding};
+use syneqis_identity::local::monitoring::{descriptor, recurring_descriptor, Command, Finding, Recurrence};
 use syneqis_identity::local::{IssuedSession, LocalAuthority};
 use syneqis_kernel::{OperatorId, ProductScope, RawDigest, WireRead, WorkspaceId};
+use syneqis_storage::{SqlValue, SqliteSession};
 use syneqis_wire::{ApiC3938B54D1E7, CliReply, FaultCode, Outcome, Value, WireV1};
 
 use super::adjudication_demo::{
@@ -80,12 +81,23 @@ pub(super) fn approved_schedule(
         expires,
         supersedes,
     )?;
-    let hash = RawDigest::of(&bytes);
+    approved_descriptor(db, users, human, mission, id, &bytes)
+}
+
+fn approved_descriptor(
+    db: &mut LocalAuthority,
+    users: &Operators,
+    human: &IssuedSession,
+    mission: &Mission,
+    id: &str,
+    bytes: &[u8],
+) -> Outcome<ApprovedSchedule> {
+    let hash = RawDigest::of(bytes);
     let reviewed = review(
         db,
         users,
         mission,
-        (id, &bytes, "Review the exact scheduled intake descriptor."),
+        (id, bytes, "Review the exact scheduled intake descriptor."),
         Recommendation::ProceedToReview,
     )?;
     let action = Action {
@@ -94,7 +106,7 @@ pub(super) fn approved_schedule(
             digest: &reviewed.proposal_pin,
         },
         verdict: &reviewed.verdict_pin,
-        bytes: &bytes,
+        bytes,
         digest: &hash,
     };
     let producer = &users.producer.secret;
@@ -141,6 +153,36 @@ pub(super) fn approved_schedule(
         proposal: reviewed.proposal_pin,
         verdict: reviewed.verdict_pin,
     })
+}
+
+fn approved_recurring_schedule(
+    db: &mut LocalAuthority,
+    path: &Path,
+    users: &Operators,
+    human: &IssuedSession,
+    mission: &Mission,
+) -> Outcome<ApprovedSchedule> {
+    let mut clock = SqliteSession::open_read_only(path)?;
+    let times = clock.execute(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','-120 seconds'),
+            strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds')",
+        &[],
+    )?;
+    let [row] = times.as_slice() else {
+        return Err(prerequisite());
+    };
+    let [SqlValue::Text(due), SqlValue::Text(expiry)] = row.as_slice() else {
+        return Err(prerequisite());
+    };
+    let bytes = recurring_descriptor(
+        &mission.scope,
+        &mission.reference,
+        &mission.evidence_pin,
+        due,
+        expiry,
+        Recurrence { cadence_ms: 120_000, occurrences: 3 },
+    )?;
+    approved_descriptor(db, users, human, mission, "recurring-intake", &bytes)
 }
 
 fn registration<'a>(schedule: &'a ApprovedSchedule) -> Command<'a> {
@@ -270,22 +312,72 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     if matches!(args,[flag] if flag=="--help") {
         return success(object([
             ("command",text("intake-demo")),
-            ("usage",text("syneqis-cli intake-demo --out NEW_DIRECTORY [--evidence FILE --evidence-sha256 HEX]")),
+            ("usage",text("syneqis-cli intake-demo [--recurring] --out NEW_DIRECTORY [--evidence FILE --evidence-sha256 HEX]")),
             ("route",text("M15_SYNTHETIC_EVIDENCE")),
-            ("description",text("Approve a scoped local evidence schedule, capture its due observation, and review corrected and withheld revisions.")),
+            ("description",text("Approve scoped local intake and capture a due observation. Use --recurring first to replay an individual slot after restart.")),
         ]));
     }
+    let (recurring, args) = match args.split_first() {
+        Some((flag, rest)) if flag == "--recurring" => (true, rest),
+        _ => (false, args),
+    };
     let data = input(args)?;
     let (mut db, path) = open_store(data.directory)?;
     let users = Operators::issue(&mut db)?;
     let human = db.issue_session(&OperatorId::parse("human")?, 300)?;
     let observer = db.issue_session(&OperatorId::parse("observer")?, 300)?;
-    let output = exercise(db, &path, &users, &human, &observer, &data);
+    let output = if recurring {
+        exercise_recurrence(db, &path, &users, &human, &data)
+    } else {
+        exercise(db, &path, &users, &human, &observer, &data)
+    };
     let mut db = LocalAuthority::open(&path)?;
     users.revoke(&mut db)?;
     db.revoke_session(&human.session_id)?;
     db.revoke_session(&observer.session_id)?;
     output
+}
+
+fn exercise_recurrence(
+    mut db: LocalAuthority,
+    path: &Path,
+    users: &Operators,
+    human: &IssuedSession,
+    data: &DemoInput<'_>,
+) -> Outcome<CliReply> {
+    let mission = prepare(&mut db, users, &data.payload, data.pin, data.supplied)?;
+    let scope = &mission.scope;
+    let producer = &users.producer.secret;
+    let approved = approved_recurring_schedule(&mut db, path, users, human, &mission)?;
+    let register = step(
+        db.monitor(producer, scope, registration(&approved))?,
+        "SCHEDULE_REGISTERED",
+    )?;
+    let tick = |occurrence| Command::TickOccurrence { request: &approved.request, occurrence };
+    let expired = step(db.monitor(producer, scope, tick(1))?, "OCCURRENCE_EXPIRED")?;
+    let current = db.monitor(producer, scope, tick(2))?;
+    let capture_digest = current.capture_sha256.ok_or_else(prerequisite)?;
+    let capture = step(current, "CAPTURED")?;
+    let early = step(db.monitor(producer, scope, tick(3))?, "NOT_DUE")?;
+    drop(db);
+    let mut db = LocalAuthority::open(path)?;
+    let repeated = db.monitor(producer, scope, tick(2))?;
+    if repeated.capture_sha256 != Some(capture_digest) {
+        return Err(prerequisite());
+    }
+    let retry = step(repeated, "ALREADY_CAPTURED")?;
+    success(object([
+        ("mode", text("LOCAL_RECURRING_INTAKE_DEMO")),
+        ("database", text(DATABASE)),
+        ("evidence_digest", pin(&data.pin)),
+        ("request_digest", pin(&approved.request)),
+        ("action_digest", pin(&approved.action)),
+        ("register", register),
+        ("first_occurrence", expired),
+        ("second_occurrence", capture),
+        ("third_occurrence", early),
+        ("second_occurrence_after_restart", retry),
+    ]))
 }
 
 fn exercise(

@@ -1,5 +1,5 @@
 //! Exercise the monitoring entry point using consumed plans and separate owner connections.
-use super::{approved_schedule, open_store, ApprovedSchedule};
+use super::{approved_recurring_schedule, approved_schedule, open_store, ApprovedSchedule};
 use crate::adjudication_demo::{object, prepare, text, Mission, Operators};
 use crate::{hex, limits};
 use std::path::PathBuf;
@@ -155,6 +155,115 @@ fn concurrent_due_ticks_commit_one_capture_and_return_one_digest() {
             "SELECT count(*) FROM monitor_attempts WHERE command='TICK'"
         ),
         2
+    );
+}
+
+#[test]
+fn recurring_ticks_are_scoped_by_occurrence_and_replay_through_restart() {
+    let mut f = fixture();
+    let human = issue(&mut f.db, "human");
+    let plan = ok(approved_recurring_schedule(
+        &mut f.db, &f.path, &f.users, &human, &f.mission,
+    ));
+    let owner = &f.users.producer.secret;
+    let scope = &f.mission.scope;
+    assert_eq!(
+        ok(f.db.monitor(owner, scope, Command::Register {
+            request: &plan.request, action: &plan.action,
+        })).reason,
+        "SCHEDULE_REGISTERED"
+    );
+    assert_eq!(
+        ok(f.db.monitor(owner, scope, Command::Tick { request: &plan.request })).reason,
+        "OCCURRENCE_REQUIRED"
+    );
+    let tick = |occurrence| Command::TickOccurrence { request: &plan.request, occurrence };
+    for (occurrence, reason) in [(0, "UNKNOWN_OCCURRENCE"), (1, "OCCURRENCE_EXPIRED"), (3, "NOT_DUE")] {
+        let result = ok(f.db.monitor(owner, scope, tick(occurrence)));
+        assert_eq!(result.reason, reason);
+        assert_eq!(result.capture_sha256, None);
+    }
+    let wrong = ProductScope {
+        workspace: Some(ok(WorkspaceId::parse("another-lab"))),
+        ..scope.clone()
+    };
+    assert_eq!(ok(f.db.monitor(owner, &wrong, tick(2))).reason, "SCOPE_MISMATCH");
+
+    let mut disk = ok(SqliteSession::open(&f.path));
+    let counts = |db: &mut SqliteSession| {
+        ["authority_evaluations", "capability_checks", "monitor_occurrence_attempts", "monitor_occurrences"]
+            .map(|table| integer(db, &format!("SELECT count(*) FROM {table}")))
+    };
+    let before = counts(&mut disk);
+    ok(disk.execute("CREATE TRIGGER stop_occurrence_attempt BEFORE INSERT ON monitor_occurrence_attempts
+        WHEN NEW.reason='CAPTURED' BEGIN SELECT RAISE(ABORT,'test occurrence interruption'); END", &[]));
+    assert!(matches!(f.db.monitor(owner, scope, tick(2)), Err(err) if matches!(err.code, FaultCode::Storage)));
+    assert_eq!(counts(&mut disk), before);
+    ok(disk.execute("DROP TRIGGER stop_occurrence_attempt", &[]));
+
+    let first = ok(LocalAuthority::open(&f.path));
+    let second = ok(LocalAuthority::open(&f.path));
+    let start = Barrier::new(2);
+    let capture = |mut reader: LocalAuthority| {
+        start.wait();
+        ok(reader.monitor(owner, scope, tick(2)))
+    };
+    let (a, b) = std::thread::scope(|tasks| {
+        let a = tasks.spawn(|| capture(first));
+        let b = tasks.spawn(|| capture(second));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let mut reasons = [a.reason.as_str(), b.reason.as_str()];
+    reasons.sort();
+    assert_eq!(reasons, ["ALREADY_CAPTURED", "CAPTURED"]);
+    assert!(a.capture_sha256.is_some());
+    assert_eq!(a.capture_sha256, b.capture_sha256);
+    assert_ne!(a.authority_position, b.authority_position);
+    assert_eq!(integer(&mut disk, "SELECT count(*) FROM monitor_occurrences WHERE status='CAPTURED'"), 1);
+    assert_eq!(integer(&mut disk, "SELECT count(*) FROM monitor_occurrences WHERE status='EXPIRED'"), 1);
+    assert_eq!(integer(&mut disk, "SELECT count(*) FROM monitor_captures"), 0);
+    let rows = ok(disk.execute(
+        "SELECT occurrence,envelope,digest FROM monitor_occurrences WHERE status='CAPTURED'",
+        &[],
+    ));
+    let [SqlValue::Integer(2), SqlValue::Blob(envelope), SqlValue::Blob(receipt)] =
+        rows[0].as_slice()
+    else {
+        panic!("one captured second occurrence is required");
+    };
+    assert_eq!(receipt.as_slice(), a.capture_sha256.unwrap().as_bytes());
+    assert_eq!(RawDigest::of(envelope), a.capture_sha256.unwrap());
+    let Value::Object(fields) = ok(WireV1::parse_strict(envelope, &limits())) else {
+        panic!("missing canonical occurrence");
+    };
+    assert!(matches!(fields.get("occurrence"), Some(Value::Integer(2))));
+    assert!(matches!(fields.get("scheduled_offset_ms"), Some(Value::Integer(120_000))));
+    assert!(matches!(fields.get("request_sha256"),
+        Some(Value::Text(request)) if request == &hex(plan.request.as_bytes())));
+    assert!(matches!(fields.get("source_sha256"),
+        Some(Value::Text(source)) if source == &hex(f.mission.evidence_pin.as_bytes())));
+
+    let mut reopened = ok(LocalAuthority::open(&f.path));
+    let retry = ok(reopened.monitor(owner, scope, tick(2)));
+    assert_eq!(retry.reason, "ALREADY_CAPTURED");
+    assert_eq!(retry.capture_sha256, a.capture_sha256);
+    assert_eq!(ok(reopened.monitor(owner, scope, tick(1))).reason, "OCCURRENCE_EXPIRED");
+    assert!(matches!(
+        ok(reopened.transition_agent(
+            owner,
+            scope,
+            &ok(ValkyrieId::parse("author-agent")),
+            AgentState::Active,
+            AgentState::Revoked
+        )),
+        Governed::Completed(())
+    ));
+    let refused = ok(reopened.monitor(owner, scope, tick(2)));
+    assert_eq!(refused.reason, "VALKYRIE_REVOKED");
+    assert_eq!(refused.capture_sha256, None);
+    assert_eq!(
+        integer(&mut disk, "SELECT count(*) FROM monitor_occurrences WHERE status='CAPTURED'"),
+        1
     );
 }
 

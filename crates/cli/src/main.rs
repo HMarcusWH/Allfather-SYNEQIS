@@ -20,6 +20,7 @@ mod capability_demo;
 mod demo_authority;
 mod mission_demo;
 mod adjudication_demo;
+mod adaptation_demo;
 mod approval_demo;
 mod intake_demo;
 mod release_demo;
@@ -198,11 +199,14 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("release-version-demo", args)) => release_demo::run_versioned(args),
             Some(("approval-demo", args)) => approval_demo::run(args),
             Some(("adjudication-demo", args)) => adjudication_demo::run(args),
+            Some(("adaptation-demo", args)) => adaptation_demo::run(args),
             Some(("mission-demo", args)) => mission_demo::run(args),
             Some(("capability-demo", args)) => capability_demo::run(args),
             Some(("inspect-access", args)) => access::inspect(args),
             Some(("record-import", args)) => records::import(args),
             Some(("record-inspect", args)) => records::inspect(args),
+            Some(("record-checkpoint", args)) => records::checkpoint(args),
+            Some(("record-restore", args)) => records::restore(args),
             Some(("fixture", args)) => Self::run_fixture(args),
             Some(("fixture-correct-t04", args)) => fixture::correct_t04(args),
             Some(("export", args)) => Self::run_export(args),
@@ -211,6 +215,7 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("n10-intake-v2", args)) => review::n10_intake_v2(args),
             Some(("n10-local-ack", args)) => review::n10_local_ack(args),
             Some(("n10-local-ack-v2", args)) => review::n10_local_ack_v2(args),
+            Some(("n10-handoff-status", args)) => review::n10_handoff_status(args),
             Some(("n10-review-demo", args)) => recipient_review_demo::run(args),
             Some(("n10-correction-demo", args)) => recipient_correction_demo::run(args),
             Some(("n10-versioned-recipient-demo", args)) => recipient_version_demo::run(args),

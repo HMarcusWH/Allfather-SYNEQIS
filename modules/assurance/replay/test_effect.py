@@ -93,15 +93,17 @@ class EffectObservation(unittest.TestCase):
         self.assertEqual(valid.returncode, 0, valid.stderr)
 
     def test_effect_schema_compatibility(self):
-        # Intake and release schemas add separate tables without changing effect ancestry.
-        for version in (4, 5, 6, 7, 8):
+        # Additive product schemas retain the same effect ancestry.
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+            current = db.execute("PRAGMA user_version").fetchone()[0]
+        for version in (4, 5, 6, 7, 8, 9, 10):
             with self.subTest(version=version):
                 clone = self.root / f"version-{version}.sqlite3"
                 shutil.copyfile(self.path, clone)
                 with closing(sqlite3.connect(clone)) as db:
                     db.execute(f"PRAGMA user_version={version}")
                 reply = self.observe(snapshot=clone)
-                if version in (5, 6, 7):
+                if 5 <= version <= current:
                     self.assertEqual(reply.returncode, 0, reply.stderr)
                     self.assertEqual(json.loads(reply.stdout)["effect_count"], 1)
                 else:

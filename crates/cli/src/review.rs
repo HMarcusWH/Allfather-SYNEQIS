@@ -2,7 +2,7 @@ use super::{database_sidecars, digest_value, distinct_paths, fault, flag_values,
 use std::collections::BTreeMap;
 use std::path::Path;
 use syneqis_cli::Api4D94DFD25FAA;
-use syneqis_recipient::{Api01143DAF75B1, Api16E0A1C8ADD9, Api6E83CB2A0868, Api79AE0833C1C6, IntakeState, Prerequisites, RecipientV1};
+use syneqis_recipient::{Api01143DAF75B1, Api16E0A1C8ADD9, Api6E83CB2A0868, Api79AE0833C1C6, IntakeState, Prerequisites, RecipientV1, Reconciliation};
 use syneqis_wire::{
     Ack, Api43BE90E95A9E, ApiB4CD883AE10B, ApiC3938B54D1E7, ApiD7A5190CCB1B, CaptureDirectory,
     CliReply, Digest, DigestProfile, ExpectedSet, FaultCode, FromCheckedWire, HandoffTrust,
@@ -329,5 +329,41 @@ fn n10_local_ack_for(args: &[String],version:ReleaseVersion) -> Outcome<CliReply
         ("state".to_owned(),Value::Text("ACKNOWLEDGED".to_owned())),
         ("scope".to_owned(),Value::Text("SYNTHETIC_LOCAL_ONLY".to_owned())),
         ("native_partner_acknowledgement".to_owned(),Value::Text("NOT_ASSESSED".to_owned())),
+    ])))
+}
+
+pub(super) fn n10_handoff_status(args: &[String]) -> Outcome<CliReply> {
+    let flags = flag_values(args, &["--audience", "--version", "--db"])?;
+    let audience = flags["--audience"];
+    let version = match flags["--version"] {
+        "1" => ReleaseVersion::V1,
+        "2" => ReleaseVersion::V2,
+        _ => return Err(fault(FaultCode::BadArguments)),
+    };
+    n10_pins(audience, version)?;
+    let db = Path::new(flags["--db"]);
+    let [wal, shm, journal] = database_sidecars(db);
+    distinct_paths(&[db, &wal, &shm, &journal])?;
+    if !db.is_file() {
+        return Err(fault(FaultCode::MissingPrerequisite));
+    }
+
+    let subject = NativeRef::try_from_wire(version.subject_bytes(), &limits())?;
+    let mut store = RecipientV1::open_n10_audience_for(db, audience, version)?;
+    let intent = {
+        let mut transaction = store.begin()?;
+        let intent = transaction.find_intent(&subject)?;
+        transaction.rollback()?;
+        intent.ok_or_else(|| fault(FaultCode::MissingPrerequisite))?
+    };
+    let handoff = RecipientV1::reconcile(store.as_mut(), &intent, &Reconciliation::Ambiguous)?;
+    success(Value::Object(BTreeMap::from([
+        ("audience".into(), Value::Text(audience.into())),
+        ("release_version".into(), Value::Text(version.as_str().into())),
+        ("intent_id".into(), Value::Text(intent.id.as_str().into())),
+        ("intake_state".into(), Value::Text(state(&intent.state).into())),
+        ("handoff_state".into(), Value::Text(state(&handoff).into())),
+        ("receipt_digest".into(), digest_value(&intent.receipt_digest)),
+        ("bundle_digest".into(), digest_value(&intent.inputs.bundle)),
     ])))
 }

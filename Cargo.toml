@@ -7,6 +7,7 @@ members = [
     "crates/source",
     "crates/verifier",
     "crates/wire",
+    "modules/adaptation",
     "modules/authority/identity",
     "modules/decision/adjudication",
     "modules/decision/records",
@@ -16,5 +17,6 @@ members = [
     "modules/kernel",
     "modules/release",
     "modules/storage",
+    "product/evidence_governance",
     "research/contracts",
 ]

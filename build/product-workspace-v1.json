@@ -2,6 +2,10 @@
   "schema": "syneqis-product-workspace/v1",
   "base_commit": "c9f1a114714242e8195bc0000ac6a44d6cbea7fc",
   "members": {
+    "syneqis-adaptation": {
+      "path": "modules/adaptation",
+      "requires": ["syneqis-kernel", "syneqis-storage", "syneqis-wire"]
+    },
     "syneqis-adjudication": {
       "path": "modules/decision/adjudication",
       "requires": [
@@ -50,9 +54,14 @@
         "syneqis-wire"
       ]
     },
+    "syneqis-evidence-governance": {
+      "path": "product/evidence_governance",
+      "requires": ["syneqis-identity", "syneqis-kernel", "syneqis-recipient", "syneqis-storage", "syneqis-wire"]
+    },
     "syneqis-identity": {
       "path": "modules/authority/identity",
       "requires": [
+        "syneqis-adaptation",
         "syneqis-adjudication",
         "syneqis-decision-records",
         "syneqis-kernel",
@@ -136,10 +145,12 @@
     }
   },
   "release_artifacts": [
+    "libsyneqis_adaptation.rlib",
     "libsyneqis_adjudication.rlib",
     "libsyneqis_cli.rlib",
     "libsyneqis_decision_records.rlib",
     "libsyneqis_execution.rlib",
+    "libsyneqis_evidence_governance.rlib",
     "libsyneqis_export.rlib",
     "libsyneqis_identity.rlib",
     "libsyneqis_kernel.rlib",
@@ -153,16 +164,23 @@
     "libsyneqis_verifier.rlib",
     "libsyneqis_wire.rlib",
     "syneqis-cli",
+    "syneqis-evidence-governance",
     "syneqis-research-check",
     "syneqis-verifier"
   ],
   "source_assets": {
     "bin/syneqis-effect-check": "modules/assurance/replay/check_effect.py",
+    "bin/syneqis-bounded-read-replay": "product/operations/bounded_read/replay.py",
     "bin/syneqis-ffbbp-check": "math/ffbbp/finite_observation.py",
+    "bin/syneqis-local-exchange": "product/exchange/recurring/exchange.py",
     "bin/syneqis-permansson": "math/permansson/residence.py",
     "bin/syneqis-re2-check": "math/encabulator/verify_affine.py",
     "bin/syneqis-release-check": "modules/release/check_release.py",
+    "bin/syneqis-workbench": "apps/workbench/workbench.py",
     "share/syneqis/assurance/README.md": "modules/assurance/replay/README.md",
+    "share/syneqis/adaptation/README.md": "modules/adaptation/README.md",
+    "share/syneqis/bounded-read/README.md": "product/operations/bounded_read/README.md",
+    "share/syneqis/evidence-governance/README.md": "product/evidence_governance/README.md",
     "share/syneqis/encabulator/affine/goal.json": "math/encabulator/examples/affine/goal.json",
     "share/syneqis/encabulator/affine/policy.json": "math/encabulator/examples/affine/policy.json",
     "share/syneqis/encabulator/affine/proof.json": "math/encabulator/examples/affine/proof.json",
@@ -170,8 +188,11 @@
     "share/syneqis/encabulator/NOTICE": "math/encabulator/NOTICE",
     "share/syneqis/encabulator/rational.json": "math/encabulator/examples/rational.json",
     "share/syneqis/encabulator/README.md": "math/encabulator/README.md",
+    "share/syneqis/exchange/README.md": "product/exchange/recurring/README.md",
     "share/syneqis/examples/evidence_read.json": "modules/authority/identity/tests/fixtures/evidence_read.json",
     "share/syneqis/examples/finite_count.py": "research/contracts/examples/finite_count.py",
+    "share/syneqis/workbench/README.md": "apps/workbench/README.md",
+    "share/syneqis/workbench/workbench.css": "apps/workbench/workbench.css",
     "share/syneqis/ffbbp/erasing-channel.json": "math/ffbbp/erasing-channel.json",
     "share/syneqis/ffbbp/README.md": "math/ffbbp/README.md",
     "share/syneqis/permansson/README.md": "math/permansson/README.md",

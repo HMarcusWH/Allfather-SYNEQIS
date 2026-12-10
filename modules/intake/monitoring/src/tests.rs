@@ -77,6 +77,34 @@ fn descriptor_fixes_scope_route_and_one_observation_window() {
     assert!(descriptor::parse(&sc, &vec![b' '; descriptor::LIMIT as usize + 1]).is_err());
 }
 
+#[test]
+fn recurring_descriptor_binds_nonoverlapping_windows_and_a_finite_horizon() {
+    let sc = scope("lab");
+    let src = source(&sc, "001");
+    let pin = RawDigest::of(b"retained source");
+    let rule = Recurrence {
+        cadence_ms: 60_000,
+        occurrences: 4,
+    };
+    let bytes = recurring_descriptor(&sc, &src, &pin, DUE, END, rule).ok().unwrap();
+    let schedule = descriptor::parse(&sc, &bytes).ok().unwrap();
+    assert_eq!(schedule.recurrence, Some(rule));
+    assert_eq!(rule.offset(1), Some(0));
+    assert_eq!(rule.offset(4), Some(180_000));
+    assert_eq!(rule.offset(5), None);
+    assert!(!schedule.expires(END).ok().unwrap());
+    assert!(schedule.expires("2028-03-01T00:03:00.000Z").ok().unwrap());
+    assert!(descriptor::parse(&scope("foreign"), &bytes).is_err());
+    for (cadence_ms, occurrences) in [(0, 3), (60_000, 1), (60_000, 33), (3_600_000, 2)] {
+        assert!(recurring_descriptor(
+            &sc, &src, &pin, DUE, END, Recurrence { cadence_ms, occurrences },
+        ).is_err());
+    }
+    let mut fields = object(&bytes).ok().unwrap();
+    fields.insert("supersedes_request_sha256".into(), hex_value(&pin));
+    assert!(descriptor::parse(&sc, &encode(fields).ok().unwrap()).is_err());
+}
+
 fn db() -> SqliteSession {
     let mut db = SqliteSession::in_memory().ok().unwrap();
     for sql in [
@@ -183,6 +211,7 @@ fn failed_registered_correction_leaves_room_for_one_winning_revision() {
         due: DUE.into(),
         expiry: END.into(),
         predecessor: Some(parent),
+        recurrence: None,
     };
     assert_eq!(
         correction(&mut db, &sc, &owner, &make("02"), 2)

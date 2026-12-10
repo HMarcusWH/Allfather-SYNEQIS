@@ -84,6 +84,41 @@ class NativeRecordProcessTest(unittest.TestCase):
         self.assertEqual(self.record("record-import").returncode, 20)
         self.assertFalse(self.db.exists())
 
+    def test_pinned_checkpoint_restores_exact_history_across_processes(self):
+        destination = self.db.with_name("checkpoint restore.sqlite")
+        for path in (self.db, destination):
+            self.observed(self.record("record-import", path))
+        self.identity["version"] = "02"
+        self.ref.write_bytes(json.dumps(self.identity, indent=4).encode() + b"\n")
+        self.payload.write_bytes(b"corrected revision \x00")
+        self.observed(self.record("record-import"))
+        source_before = self.db.read_bytes()
+        checkpoint = self.observed(run_process("syneqis-cli", "record-checkpoint", "--db", self.db))
+        self.assertEqual(checkpoint["rows"], 2)
+        self.assertEqual(checkpoint["checkpoint_digest"]["profile"], "sha256-raw-v1")
+        pin = checkpoint["checkpoint_digest"]["hex"]
+
+        def restore(database, expected):
+            return run_process(
+                "syneqis-cli", "record-restore", "--db", database, "--source", self.db,
+                "--checkpoint-sha256", expected,
+            )
+
+        wrong = self.db.with_name("wrong pin.sqlite")
+        self.assertEqual(restore(wrong, "0" * 64).returncode, 20)
+        self.assertFalse(wrong.exists())
+        self.assertEqual(restore(self.db, pin).returncode, 20)
+        self.assertEqual(self.observed(restore(destination, pin)), {"existing": 1, "inserted": 1})
+        self.assertEqual(self.observed(restore(destination, pin)), {"existing": 2, "inserted": 0})
+        self.assertEqual(self.observed(run_process(
+            "syneqis-cli", "record-checkpoint", "--db", destination,
+        )), checkpoint)
+        latest = self.observed(self.record("record-inspect", destination))
+        self.assertEqual(latest["position"], 2)
+        self.assertEqual(latest["reference_digest"], digest(self.ref.read_bytes(), "sha256-raw-v1"))
+        self.assertEqual(latest["payload_digest"], digest(self.payload.read_bytes(), "sha256-raw-v1"))
+        self.assertEqual(self.db.read_bytes(), source_before)
+
 
 if __name__ == "__main__":
     unittest.main()

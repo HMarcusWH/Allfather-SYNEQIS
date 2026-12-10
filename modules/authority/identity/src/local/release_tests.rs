@@ -26,7 +26,7 @@ fn exact_v6_upgrade_preserves_prior_rows_and_rejects_an_altered_schema() {
     ok(store.db.execute(trigger,&[]));
     ok(store.tx(admit));
     ok(store.tx(admit));
-    assert_eq!(ok(number(&mut store.db,"PRAGMA user_version")),7);
+    assert_eq!(ok(number(&mut store.db,"PRAGMA user_version")),9);
     assert_eq!(ok(store.db.execute("SELECT * FROM authority_evaluations",&[])),saved);
     let next=ok(store.evaluate(&session.secret,&scope,"evidence.read"));
     assert!(next.may_request());

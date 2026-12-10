@@ -4,6 +4,25 @@ use syneqis_kernel::{FromCheckedWire, Timestamp, ValidatedText};
 pub(crate) const ROUTE: &str = "M15_SYNTHETIC_EVIDENCE";
 pub(crate) const LIMIT: i64 = 8192;
 const SCHEMA: &str = "syneqis-synthetic-intake-schedule/v1";
+const RECURRING_SCHEMA: &str = "syneqis-synthetic-intake-schedule/v2";
+const MAX_RECURRING_HORIZON: i64 = 3_600_000;
+pub(crate) const MAX_OCCURRENCES: u32 = 32;
+
+/// A finite cadence for one exact source revision and approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recurrence {
+    pub cadence_ms: u32,
+    pub occurrences: u32,
+}
+
+impl Recurrence {
+    pub(crate) fn offset(&self, occurrence: u32) -> Option<i64> {
+        if !(1..=self.occurrences).contains(&occurrence) {
+            return None;
+        }
+        Some(i64::from(self.cadence_ms) * i64::from(occurrence - 1))
+    }
+}
 
 pub(crate) struct Schedule {
     pub source: NativeRef,
@@ -11,6 +30,19 @@ pub(crate) struct Schedule {
     pub due: String,
     pub expiry: String,
     pub predecessor: Option<RawDigest>,
+    pub recurrence: Option<Recurrence>,
+}
+
+impl Schedule {
+    pub(crate) fn expires(&self, now: &str) -> Outcome<bool> {
+        match self.recurrence {
+            None => Ok(now >= self.expiry.as_str()),
+            Some(recurrence) => {
+                let last = recurrence.offset(recurrence.occurrences).ok_or_else(bad)?;
+                Ok(millis(now)? >= millis(&self.expiry)? + last)
+            }
+        }
+    }
 }
 
 pub(crate) fn ref_value(source: &NativeRef) -> Outcome<Value> {
@@ -34,7 +66,7 @@ fn native_scope(scope: &ProductScope, source: &NativeRef) -> Outcome<()> {
 }
 
 // Day numbers for UTC Gregorian dates, used only after the wire timestamp validator.
-fn millis(input: &str) -> Outcome<i64> {
+pub(crate) fn millis(input: &str) -> Outcome<i64> {
     Timestamp::try_from_text(input)?;
     let number = |a: usize, b: usize| input[a..b].parse::<i64>().map_err(|_| bad());
     let year = number(0, 4)?;
@@ -58,8 +90,37 @@ pub fn descriptor(
     expires_at: &str,
     supersedes: Option<&RawDigest>,
 ) -> Outcome<Vec<u8>> {
+    schedule_descriptor(scope, source, digest, due_at, expires_at, supersedes, None)
+}
+
+/// An exact action for a finite set of nonoverlapping local evidence windows.
+/// The first window is inclusive at `due_at` and exclusive at `expires_at`.
+pub fn recurring_descriptor(
+    scope: &ProductScope,
+    source: &NativeRef,
+    digest: &RawDigest,
+    due_at: &str,
+    expires_at: &str,
+    recurrence: Recurrence,
+) -> Outcome<Vec<u8>> {
+    schedule_descriptor(
+        scope, source, digest, due_at, expires_at, None, Some(recurrence),
+    )
+}
+
+fn schedule_descriptor(
+    scope: &ProductScope,
+    source: &NativeRef,
+    digest: &RawDigest,
+    due_at: &str,
+    expires_at: &str,
+    supersedes: Option<&RawDigest>,
+    recurrence: Option<Recurrence>,
+) -> Outcome<Vec<u8>> {
     native_scope(scope, source)?;
-    if !(1..=86_400_000).contains(&(millis(expires_at)? - millis(due_at)?)) {
+    let expiry = millis(expires_at)?;
+    let duration = expiry - millis(due_at)?;
+    if !(1..=86_400_000).contains(&duration) {
         return Err(bad());
     }
     let mut f = scoped(scope)?;
@@ -75,6 +136,23 @@ pub fn descriptor(
             supersedes.map(hex_value).unwrap_or(Value::Null),
         ),
     ]));
+    if let Some(recurrence) = recurrence {
+        if supersedes.is_some()
+            || !(2..=MAX_OCCURRENCES).contains(&recurrence.occurrences)
+            || i64::from(recurrence.cadence_ms) < duration
+        {
+            return Err(bad());
+        }
+        let last = recurrence.offset(recurrence.occurrences).ok_or_else(bad)?;
+        if last + duration > MAX_RECURRING_HORIZON
+            || expiry + last > millis("9999-12-31T23:59:59.999Z")?
+        {
+            return Err(bad());
+        }
+        f.insert("schema".into(), v(RECURRING_SCHEMA));
+        f.insert("cadence_ms".into(), Value::Integer(i64::from(recurrence.cadence_ms)));
+        f.insert("occurrences".into(), Value::Integer(i64::from(recurrence.occurrences)));
+    }
     let bytes = encode(f)?;
     if bytes.len() > LIMIT as usize {
         return Err(bad());
@@ -89,6 +167,20 @@ pub(crate) fn parse(scope: &ProductScope, bytes: &[u8]) -> Outcome<Schedule> {
     let f = object(bytes)?;
     let source = f.get("source").ok_or_else(bad)?;
     let raw = WireV1::canonical_wire(source, &Limits::hard())?;
+    let recurrence = match string(&f, "schema")? {
+        SCHEMA => None,
+        RECURRING_SCHEMA => {
+            let number = |name| match f.get(name) {
+                Some(Value::Integer(number)) => u32::try_from(*number).map_err(|_| bad()),
+                _ => Err(bad()),
+            };
+            Some(Recurrence {
+                cadence_ms: number("cadence_ms")?,
+                occurrences: number("occurrences")?,
+            })
+        }
+        _ => return Err(bad()),
+    };
     let s = Schedule {
         source: NativeRef::try_from_wire(&raw, &Limits::hard())?,
         source_digest: RawDigest::from_hex(string(&f, "source_sha256")?)?,
@@ -99,14 +191,16 @@ pub(crate) fn parse(scope: &ProductScope, bytes: &[u8]) -> Outcome<Schedule> {
             Some(Value::Text(h)) => Some(RawDigest::from_hex(h)?),
             _ => return Err(bad()),
         },
+        recurrence,
     };
-    if descriptor(
+    if schedule_descriptor(
         scope,
         &s.source,
         &s.source_digest,
         &s.due,
         &s.expiry,
         s.predecessor.as_ref(),
+        recurrence,
     )? != bytes
     {
         return Err(bad());
