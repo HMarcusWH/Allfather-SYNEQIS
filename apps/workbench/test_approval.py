@@ -73,6 +73,8 @@ class ApprovalWorkbench(unittest.TestCase):
                            body=None if form is None else urlencode(form), headers=headers)
             response = client.getresponse()
             body = response.read().decode("utf-8")
+            if response.status == 200 and "<form" in body:
+                self.assertEqual(response.getheader("Referrer-Policy"), "same-origin")
             self.assertNotIn(self.approver, body)
             self.assertNotIn(self.requester, body)
             return response.status, body
@@ -110,7 +112,7 @@ class ApprovalWorkbench(unittest.TestCase):
             denied = self.preview(address, "pending-b", "DENY")
             self.assertEqual(self.decisions(), [])
             approve = {"confirmation": approved}
-            for origin in (None, "http://example.test"):
+            for origin in (None, "null", "http://example.test"):
                 self.assertEqual(self.request(address, "case/pending-a/confirm", approve, origin)[0], 403)
             self.assertEqual(self.request(address, "case/pending-b/confirm", approve)[0], 403)
             self.assertEqual(self.decisions(), [])

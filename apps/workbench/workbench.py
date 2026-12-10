@@ -442,13 +442,14 @@ class Handler(BaseHTTPRequestHandler):
         # Request targets contain the local session URL.
         return
 
-    def send(self, code, body, content_type="text/html; charset=utf-8"):
+    def send(self, code, body, content_type="text/html; charset=utf-8", *, form_page=False):
         raw = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # HTML form posts need the actual same-origin value in their Origin header.
+        self.send_header("Referrer-Policy", "same-origin" if form_page else "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         self.end_headers()
@@ -469,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
         if route is None:
             return
         if route == "":
-            self.send(200, dashboard(self.server.prefix, self.server.views, self.server.history))
+            self.send(200, dashboard(self.server.prefix, self.server.views, self.server.history), form_page=True)
             return
         if route == "workbench.css":
             self.send(200, CSS.read_bytes(), "text/css; charset=utf-8")
@@ -507,11 +508,11 @@ class Handler(BaseHTTPRequestHandler):
             if view.model == "approval":
                 approval = self.server.approval
                 current, _ = approval.call(view, "INSPECT")
-                self.send(200, approval_page(self.server.prefix, view, current, approval))
+                self.send(200, approval_page(self.server.prefix, view, current, approval), form_page=True)
                 return
             governance = self.server.governance
             current, events = governance.case(view, after)
-            self.send(200, case_page(self.server.prefix, view, current, events, governance))
+            self.send(200, case_page(self.server.prefix, view, current, events, governance), form_page=True)
         except Refusal as error:
             self.problem(error.status, str(error))
 
@@ -541,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
             form = self.form()
             if step == "prepare":
                 command = governance.prepare(view, form)
-                self.send(200, confirmation_page(self.server.prefix, view, command, governance))
+                self.send(200, confirmation_page(self.server.prefix, view, command, governance), form_page=True)
             else:
                 if set(form) != {"confirmation"}:
                     raise Refusal(400, "Use the case confirmation form.")
@@ -555,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
         form = self.form()
         if step == "prepare":
             command = approval.prepare(view, form)
-            self.send(200, approval_confirmation(self.server.prefix, view, command, approval))
+            self.send(200, approval_confirmation(self.server.prefix, view, command, approval), form_page=True)
             return
         if set(form) != {"confirmation"}:
             raise Refusal(400, "Use the approval confirmation form.")
