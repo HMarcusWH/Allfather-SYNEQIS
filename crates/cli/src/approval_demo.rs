@@ -300,3 +300,70 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
 #[cfg(test)]
 #[path = "approval_demo_tests.rs"]
 mod tests;
+
+/// Populate only synthetic pending requests. The operator session is provisioned
+/// separately by the native local authority owner.
+pub(super) fn pending(args: &[String]) -> Outcome<CliReply> {
+    if args.len() != 2 {
+        return Err(fault(FaultCode::BadArguments));
+    }
+    let data = input(args)?;
+    let (mut db, _) = open_new_at(data.directory, POLICY, POLICY_PIN)?;
+    let users = Operators::issue(&mut db)?;
+    let mission = prepare(&mut db, &users, &data.payload, data.pin, data.supplied)?;
+    let scope = &mission.scope;
+    let workspace = scope.workspace.as_ref().ok_or_else(|| fault(FaultCode::Scope))?;
+    let mut cases = BTreeMap::new();
+    for (name, action_bytes) in [
+        ("pending-a", &b"Append a synthetic lab note for case A."[..]),
+        ("pending-b", &b"Append a synthetic lab note for case B."[..]),
+        ("pending-c", &b"Append a synthetic lab note for case C."[..]),
+    ] {
+        let reviewed = review(
+            &mut db,
+            &users,
+            &mission,
+            (name, action_bytes, "The synthetic lab note is ready for independent review."),
+            Recommendation::ProceedToReview,
+        )?;
+        let action_pin = RawDigest::of(action_bytes);
+        let request = db.approval(
+            &users.producer.secret,
+            scope,
+            Command::Request {
+                action: Action {
+                    proposal: PinnedProposal { id: &reviewed.id, digest: &reviewed.proposal_pin },
+                    verdict: &reviewed.verdict_pin,
+                    bytes: action_bytes,
+                    digest: &action_pin,
+                },
+                ttl_seconds: 900,
+            },
+        )?;
+        if request.reason != "APPROVAL_REQUESTED" {
+            return Err(fault(FaultCode::InvalidTransition));
+        }
+        let filename = format!("{name}.txt");
+        let path = data.directory.join(&filename);
+        std::fs::write(path, action_bytes).map_err(|_| fault(FaultCode::Io))?;
+        cases.insert(name.to_owned(), object([
+            ("database", text(DATABASE)),
+            ("action", text(&filename)),
+            ("scope", object([
+                ("source_system", text(scope.source_system.as_str())),
+                ("tenant", text(scope.tenant.as_str())),
+                ("workspace", text(workspace.as_str())),
+            ])),
+            ("proposal_id", text(reviewed.id.as_str())),
+            ("proposal_sha256", digest(Some(reviewed.proposal_pin))),
+            ("verdict_sha256", digest(Some(reviewed.verdict_pin))),
+            ("action_sha256", digest(Some(action_pin))),
+            ("request_sha256", digest(request.request_digest)),
+        ]));
+    }
+    users.revoke(&mut db)?;
+    success(object([
+        ("schema", text("syneqis-approval-pending-demo/v1")),
+        ("cases", Value::Object(cases)),
+    ]))
+}

@@ -4,13 +4,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-use syneqis_configuration::{read_session, Request};
+use syneqis_configuration::{read_session, verify_recovery, Request};
 use syneqis_identity::local::LocalAuthority;
 use syneqis_kernel::RawDigest;
 use syneqis_wire::{ApiC3938B54D1E7, Fault, FaultCode, Limits, Outcome, Value, WireV1};
 
 const USAGE: &str = "syneqis-configuration preview COMMAND_JSON COMMAND_SHA256\n\
-syneqis-configuration execute AUTHORITY_DB COMMAND_JSON COMMAND_SHA256 --session-stdin";
+syneqis-configuration execute AUTHORITY_DB COMMAND_JSON COMMAND_SHA256 --session-stdin\n\
+syneqis-configuration verify-recovery-copy AUTHORITY_DB CHECKPOINT_JSON CHECKPOINT_SHA256";
 
 fn fault(code: FaultCode) -> Fault {
     Fault { code, locus: None }
@@ -28,17 +29,24 @@ fn open_request(path: &Path) -> Outcome<File> {
     Ok(file)
 }
 
-fn request(path: &str, digest: &str) -> Outcome<Request> {
-    let expected = RawDigest::from_hex(digest)?;
+fn read_document(path: &str) -> Outcome<Vec<u8>> {
     let mut bytes = Vec::new();
     open_request(Path::new(path))?.take(Limits::hard().object_bytes + 1)
         .read_to_end(&mut bytes).map_err(|_| fault(FaultCode::Io))?;
-    Request::parse(&bytes, expected)
+    Ok(bytes)
+}
+
+fn request(path: &str, digest: &str) -> Outcome<Request> {
+    Request::parse(&read_document(path)?, RawDigest::from_hex(digest)?)
 }
 
 fn run(args: &[String]) -> Outcome<(Value, u8)> {
     match args {
         [command, path, digest] if command == "preview" => Ok((request(path, digest)?.preview()?, 0)),
+        [command, database, path, digest] if command == "verify-recovery-copy" => {
+            let checked = verify_recovery(Path::new(database), &read_document(path)?, RawDigest::from_hex(digest)?)?;
+            Ok((checked, 0))
+        }
         [command, database, path, digest, session] if command == "execute" && session == "--session-stdin" => {
             let request = request(path, digest)?;
             if request.is_preview() {

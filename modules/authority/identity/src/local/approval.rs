@@ -6,7 +6,9 @@ use super::{
     Projection, Schema, SessionSecret,
 };
 use std::collections::BTreeMap;
-pub use syneqis_decision_records::{Action, Command, Finding, History, PinnedProposal};
+pub use syneqis_decision_records::{
+    Action, ApprovalCase, Command, Finding, History, PinnedProposal, MAX_ACTION_BYTES,
+};
 use syneqis_kernel::{
     CapabilityContractId, OperatorId, ProductScope, RawDigest, Timestamp, ValidatedText, ValkyrieId,
 };
@@ -17,7 +19,94 @@ use syneqis_wire::Value;
 pub(super) fn schema() -> Schema {
     history_schema(syneqis_decision_records::TABLES)
 }
+
+pub enum CaseOperation<'a> {
+    Inspect,
+    Approve { request_entry: &'a RawDigest },
+    Deny { request_entry: &'a RawDigest },
+}
+
+pub struct CaseFinding {
+    pub authority_position: i64,
+    pub reason: String,
+    pub case: Option<ApprovalCase>,
+}
+
 impl LocalAuthority {
+    /// Inspect or decide an exact approval request with current independent human authority.
+    pub fn approval_case(
+        &mut self,
+        secret: &SessionSecret,
+        scope: &ProductScope,
+        action: Action<'_>,
+        request: &RawDigest,
+        operation: CaseOperation<'_>,
+    ) -> Outcome<CaseFinding> {
+        Command::Approve { action, request }.validate()?;
+        let decision = match operation {
+            CaseOperation::Inspect => None,
+            CaseOperation::Approve { request_entry } => {
+                Some((Command::Approve { action, request }, request_entry, "APPROVED"))
+            }
+            CaseOperation::Deny { request_entry } => {
+                Some((Command::Deny { action, request }, request_entry, "DENIED"))
+            }
+        };
+        self.with_evaluation(secret, scope, "approval.decide_exact_artifact", |db, auth| {
+            let refuse = |db: &mut SqliteSession, reason: &str| {
+                if let Some((command, _, _)) = decision {
+                    let _ = syneqis_decision_records::refuse(db, auth.position, &command, reason)?;
+                }
+                Ok(CaseFinding { authority_position: auth.position, reason: reason.to_owned(), case: None })
+            };
+            if !auth.may_request() {
+                return refuse(db, &auth.reason);
+            }
+            let actor = OperatorId::parse(auth.actor.as_deref().ok_or_else(storage)?)?;
+            let inspect = |db: &mut SqliteSession| {
+                syneqis_decision_records::inspect_case(
+                    db, scope, &actor, &auth.evaluated_at, auth.position, action, request,
+                )
+            };
+            let case = match inspect(db)? {
+                Ok(case) => case,
+                Err(reason) => return refuse(db, &reason),
+            };
+            let Some((command, request_entry, target)) = decision else {
+                return Ok(CaseFinding { authority_position: auth.position, reason: "OBSERVED".to_owned(), case: Some(case) });
+            };
+            if case.request_entry_digest != *request_entry {
+                return refuse(db, "APPROVAL_REQUEST_ENTRY_PIN_MISMATCH");
+            }
+            if case.state != "APPROVAL_REQUESTED" && case.state != target {
+                return refuse(db, "APPROVAL_CASE_MOVED");
+            }
+            let finding = syneqis_decision_records::apply(
+                db,
+                scope,
+                &actor,
+                &auth.evaluated_at,
+                auth.position,
+                &command,
+                |db, original| current_producer(db, &auth, original),
+                |db, position| current_signer(db, scope, position, &auth.evaluated_at),
+            )?;
+            let verified = if finding.sequence.is_some() {
+                let verified = inspect(db)?.map_err(|_| storage())?;
+                if verified.state != target || finding.sequence != Some(verified.sequence)
+                    || finding.entry_digest != Some(verified.entry_digest)
+                    || finding.request_digest.as_ref() != Some(request) || finding.effect_digest.is_some()
+                {
+                    return Err(storage());
+                }
+                Some(verified)
+            } else {
+                None
+            };
+            Ok(CaseFinding { authority_position: auth.position, reason: finding.reason, case: verified })
+        })
+    }
+
     pub fn approval(
         &mut self,
         secret: &SessionSecret,

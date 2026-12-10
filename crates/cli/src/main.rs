@@ -24,6 +24,7 @@ mod mission_demo;
 mod adjudication_demo;
 mod adaptation_demo;
 mod approval_demo;
+mod approval_case;
 mod intake_demo;
 mod release_demo;
 
@@ -200,6 +201,8 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("release-demo", args)) => release_demo::run(args),
             Some(("release-version-demo", args)) => release_demo::run_versioned(args),
             Some(("approval-demo", args)) => approval_demo::run(args),
+            Some(("approval-case", args)) => approval_case::run(args),
+            Some(("approval-pending-demo", args)) => approval_demo::pending(args),
             Some(("adjudication-demo", args)) => adjudication_demo::run(args),
             Some(("adaptation-demo", args)) => adaptation_demo::run(args),
             Some(("mission-demo", args)) => mission_demo::run(args),

@@ -119,6 +119,36 @@ def observe_execution(cli, receipt, directory, pin):
             "retry did not return the original execution")
 
 
+def observe_rfsa(install, directory):
+    cli = install / "bin/syneqis-cli"
+    verifier = install / "bin/syneqis-rfsa-local-effect"
+    report = json.loads(run(cli, "approval-demo", "--out", directory))
+    snapshot = directory / "independent-snapshot.sqlite3"
+    with closing(sqlite3.connect((directory / report["database"]).as_uri() + "?mode=ro", uri=True)) as db:
+        snapshot_pin = backup(db, snapshot)
+    model = install / "share/syneqis/rfsa/local-effect-model.json"
+    model_pin = hashlib.sha256(model.read_bytes()).hexdigest()
+    manifest_raw = (install / "install-manifest.json").read_bytes()
+    plan = {"schema": "syneqis-rfsa-local-effect-observation-plan/v1", "model_sha256": model_pin,
+            "revision": json.loads(manifest_raw)["commit"], "install_manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
+            "snapshot_sha256": snapshot_pin, "sequence": report["history"]["sequence"],
+            "tip_sha256": report["history"]["tip"],
+            "scope": {"source_system": "demo", "tenant": "synthetic", "workspace": "council-lab"},
+            "requests": {name: {"request_sha256": scenario["cases"]["request"]["request_digest"],
+                                 "action_sha256": scenario["action_digest"]}
+                         for name, scenario in report["scenarios"].items()}}
+    plan_file = directory / "observation-plan.json"
+    raw = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode("ascii")
+    plan_file.write_bytes(raw)
+    observation = run(verifier, "observe", "--model", model, "--model-sha256", model_pin,
+                      "--snapshot", snapshot, "--plan", plan_file, "--plan-sha256", hashlib.sha256(raw).hexdigest())
+    result = json.loads(observation)
+    checks = {item["case"]: item["model_state"]["effects"] for item in result["observations"]}
+    require(checks == {"written": 1, "denied": 0, "revoked": 0, "withheld": 0, "wrong_workspace": 0},
+            "RFSA omitted a native approval fixture case or changed its effect count")
+    print("RFSA: checked finite local-effect obligation and five exact native scenario observations.")
+
+
 def review_receipt(cli, receipt, directory):
     original = receipt.read_bytes()
     pin = hashlib.sha256(original).hexdigest()
@@ -354,6 +384,8 @@ def check(install, tmp):
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     subprocess.run([sys.executable, "-B", workbench_test.with_name("test_governance.py")], check=True, timeout=180,
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
+    subprocess.run([sys.executable, "-B", workbench_test.with_name("test_approval.py")], check=True, timeout=180,
+                   env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     install_manifest = hashlib.sha256((install / "install-manifest.json").read_bytes()).hexdigest()
     bounded = json.loads(run(binaries / "syneqis-bounded-read-replay", "--install", install,
                              "--manifest-sha256", install_manifest, "--out", tmp / "bounded-read"))
@@ -386,7 +418,12 @@ def check(install, tmp):
     comparison = run(binaries / "syneqis-strategy-compare", plan, plan_pin, measurements, measurements_pin)
     require(json.loads(comparison)["status"] == "COMPARED", "Installed local strategy comparison failed.")
     run(binaries / "syneqis-feedback", "--out", tmp / "feedback")
+    observe_rfsa(install, tmp / "rfsa")
     source = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-B", source / "ops/product/test_authority_recovery.py", install],
+                   check=True, timeout=180)
+    subprocess.run([sys.executable, "-B", source / "ops/product/check_governance_recovery.py",
+                    "--install", install, "--manifest-sha256", install_manifest], check=True, timeout=180)
     subprocess.run([sys.executable, "-B", source / "analysis/entity-operating-model/test_eom.py"],
                    check=True, timeout=120, env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     subprocess.run([sys.executable, "-B", source / "modules/intelligence/distribution/test_distribution.py"],

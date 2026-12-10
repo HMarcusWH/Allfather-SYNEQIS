@@ -72,7 +72,7 @@ class GovernanceView:
         return cls(view_id, title, paths, scope, args["audience"], args["case-id"], pin(encoded(bound)), store_ids)
 
 
-class Governance:
+class NativeSession:
     def __init__(self, binary, session):
         self.binary = binary
         self.session = session
@@ -83,6 +83,23 @@ class Governance:
         with self.binary.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
+    def sign(self, value):
+        raw = encoded(value)
+        signature = hmac.digest(self.key, raw, "sha256")
+        return base64.urlsafe_b64encode(signature + raw).decode("ascii")
+
+    def open(self, token):
+        try:
+            sealed = base64.b64decode(token, altchars=b"-_", validate=True)
+            signature, raw = sealed[:32], sealed[32:]
+            if not hmac.compare_digest(signature, hmac.digest(self.key, raw, "sha256")):
+                raise ValueError("Signature mismatch")
+            return json.loads(raw)
+        except ValueError as error:
+            raise Refusal(403, "The confirmation has changed or belongs to a previous workbench session.") from error
+
+
+class Governance(NativeSession):
     def call(self, view, action, **fields):
         packet = {"schema": REQUEST_SCHEMA, "session": self.session, "scope": view.scope,
                   "audience": view.audience, "case_id": view.case_id, "action": action, **fields}
@@ -116,21 +133,6 @@ class Governance:
         current = self.call(view, "INSPECT")
         events = self.call(view, "HISTORY", after=after, limit=8)["events"] if current["head"] else []
         return current, events
-
-    def sign(self, value):
-        raw = encoded(value)
-        signature = hmac.digest(self.key, raw, "sha256")
-        return base64.urlsafe_b64encode(signature + raw).decode("ascii")
-
-    def open(self, token):
-        try:
-            sealed = base64.b64decode(token, altchars=b"-_", validate=True)
-            signature, raw = sealed[:32], sealed[32:]
-            if not hmac.compare_digest(signature, hmac.digest(self.key, raw, "sha256")):
-                raise ValueError("Signature mismatch")
-            return json.loads(raw)
-        except ValueError as error:
-            raise Refusal(403, "The confirmation has changed or belongs to a previous workbench session.") from error
 
     def basis(self, view, head):
         evidence = head["evidence"]

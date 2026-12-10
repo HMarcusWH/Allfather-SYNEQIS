@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::Read;
+use std::path::Path;
 
 use syneqis_identity::local::adaptation::{Candidate, Content, Finding, Pins, SelectedConfiguration, SelectionPlan};
 use syneqis_identity::local::approval::{Action, PinnedProposal};
@@ -155,6 +156,43 @@ pub fn read_session(input: impl Read) -> Outcome<SessionSecret> {
     let token = std::str::from_utf8(token).map_err(|_| fault(FaultCode::Encoding))?;
     let secret = RawDigest::from_hex(token)?;
     Ok(SessionSecret::from_bytes(*secret.as_bytes()))
+}
+
+/// Verify an operator-pinned detached copy using native N20 and N06 readbacks.
+pub fn verify_recovery(database: &Path, bytes: &[u8], expected: RawDigest) -> Outcome<Value> {
+    if bytes.len() as u64 > Limits::hard().object_bytes { return Err(fault(FaultCode::Limit)); }
+    if RawDigest::of(bytes) != expected { return Err(fault(FaultCode::Identity)); }
+    let value = WireV1::parse_strict(bytes, &Limits::hard())?;
+    let data = fields(&value)?;
+    exact(data, &["schema", "scope", "slot", "selection_head_sha256", "decision_sequence", "decision_tip_sha256"])?;
+    if read_text(data, "schema")? != "syneqis-authority-recovery-checkpoint/v1" {
+        return Err(fault(FaultCode::Unsupported));
+    }
+    let scope = read_scope(fields(get(data, "scope")?)?)?;
+    let slot = read_text(data, "slot")?;
+    let head = read_digest(data, "selection_head_sha256")?;
+    let tip = read_digest(data, "decision_tip_sha256")?;
+    let Value::Integer(sequence) = get(data, "decision_sequence")? else { return Err(shape()); };
+    let history = LocalAuthority::verify_recovery_copy(database, &scope, slot, head, *sequence, &tip)?;
+    let selections = history.into_iter().map(|(entry, version)| object([
+        ("authority_position", Value::Integer(entry.position)),
+        ("version", text(&version)),
+        ("selection_sha256", digest_value(entry.digest)),
+        ("predecessor_sha256", optional_digest(entry.predecessor)),
+        ("restore_sha256", optional_digest(entry.restores)),
+        ("candidate_sha256", digest_value(entry.candidate)),
+        ("assessment_sha256", digest_value(entry.assessment)),
+        ("approval_request_sha256", digest_value(entry.request)),
+        ("approval_effect_position", Value::Integer(entry.effect_position)),
+    ])).collect();
+    Ok(object([
+        ("schema", text("syneqis-authority-recovery-observation/v1")),
+        ("checkpoint_sha256", digest_value(expected)),
+        ("selection_head_sha256", digest_value(head)),
+        ("decision_sequence", Value::Integer(*sequence)),
+        ("decision_tip_sha256", digest_value(tip)),
+        ("selections", Value::Array(selections)),
+    ]))
 }
 
 fn read_plan(fields: &Fields) -> Outcome<SelectionPlan<'_>> {

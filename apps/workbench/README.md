@@ -84,3 +84,30 @@ Enter the current N03 credential in the local terminal. The running instance use
 Open the case, inspect its exact receipt and native history, and preview the proposed review or challenge. Confirmation shows the scoped case, revision, receipt digest and prior event. The native I01 service re-evaluates the actor at submission and requires the exact predecessor. It gives the same event for an identical confirmed retry. A separate native history read checks the event and receipt binding before the workbench reports success. Correcting a stale confirmation starts from the current case view. The optional evidence-file setting applies to the observation models. Governed views receive the Native I01 receipt itself.
 
 The governing action affects the local I01 case history. Native partner review, acknowledgement, deployment and operational authority retain their separate owners and records. Run `SYNEQIS_BIN_DIR="$install/bin" python3 -B apps/workbench/test_governance.py` with the pinned Rust toolchain on the path to exercise the installed native service with public synthetic fixtures.
+
+## Decide an exact local synthetic approval request
+
+An `approval` view opens one pending N06 request in its existing local authority store. Its arguments are `database`, `action`, `scope`, `proposal_id`, `proposal_sha256`, `verdict_sha256`, `action_sha256`, and `request_sha256`. The two file paths are relative to the view configuration or absolute. The scope object contains `source_system`, `tenant`, and `workspace`. Take the IDs and SHA-256 values from the original native proposal, verdict, action bytes, and approval request. Obtain a current independent human session from the local N03 authority owner for that workspace.
+
+For a fresh synthetic store, the installed fixture prints ready-to-use arguments for three pending cases. Provision the independent N03 session separately.
+
+```sh
+work=$(mktemp -d)
+bin/syneqis-cli approval-pending-demo --out "$work/cases" > "$work/pending.json"
+python3 -B - "$work" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+pending = json.loads((root / "pending.json").read_bytes())["cases"]
+views = [{"id": name, "title": f"Review {name}", "model": "approval", "arguments": arguments}
+         for name, arguments in pending.items()]
+(root / "cases" / "views.json").write_text(json.dumps({"version": 1, "views": views}), encoding="utf-8")
+PY
+bin/syneqis-workbench --views "$work/cases/views.json" --history "$work/workbench.sqlite" --governance-session-stdin
+```
+
+Open the case, inspect the exact action bytes and digests, and preview **Approve** or **Deny**. The confirmation binds that decision to the exact pending request and scoped view. At confirmation, `syneqis-cli approval-case` rechecks the independent actor, request entry, and native decision state under the N06 writer lock. N06 verifies the recorded receipt before returning it. An identical approved or denied retry returns the original receipt while its state and authority remain current. The local synthetic append remains a separate native operation.
+
+Run the installed workflow with `SYNEQIS_BIN_DIR="$install/bin" python3 -B apps/workbench/test_approval.py` and the pinned Rust toolchain on the path.

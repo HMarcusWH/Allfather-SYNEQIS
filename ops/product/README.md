@@ -43,3 +43,15 @@ syneqis-native-record-upgrade rollback \
 ```
 
 Rollback checks the retained upgrade receipt, backup bytes and native-record checkpoint. The prior release restores a fresh `records.sqlite` and writes `rollback-receipt.json`. The operator selects that database with the prior release after reviewing the observation. The candidate database can retain records written after the cut for separate reconciliation. The original, candidate and rollback stores have separate paths. Configuration, authority, decision and recipient ledgers require their own migration and recovery evidence.
+
+## Replay the P05 and I01 recovery boundaries
+
+Run this witness from the source checkout against a matching staged install. Supply the independently retained install-manifest SHA-256. The selected Rust compiler must match the installed libraries used by the synthetic session fixture.
+
+```sh
+python3 -B ops/product/check_governance_recovery.py \
+  --install /path/to/installed/syneqis \
+  --manifest-sha256 INSTALL_MANIFEST_SHA256
+```
+
+The witness uses the installed producer, verifier, recipient CLI and governance CLI to create two admitted source versions and five linked governance events. It pauses its disposable writers while backing up all three SQLite stores and compares the closed backups with independent logical cuts. Main-file-only copies serve as adverse controls for the committed WAL data. A fresh P05 copy must reuse the exact two intake receipts. The archive retains the exact former I01 history and its authority observations. The installed I01 service must refuse the relocated archive and still read its originally bound history. A newly provisioned I01 ledger bound to the restored paths replays the synthetic commands and preserves matching evidence semantics with distinct authority observations. A product procedure for relocating the existing I01 custody binding remains separate.

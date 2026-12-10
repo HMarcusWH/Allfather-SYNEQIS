@@ -416,6 +416,24 @@ pub struct LocalAuthority {
     poisoned: bool,
 }
 impl LocalAuthority {
+    /// Validate the current authority schema and exact selection/decision cuts
+    /// over one read transaction on an owner-held recovery database.
+    pub fn verify_recovery_copy(
+        path: &Path, scope: &ProductScope, slot: &str, head: RawDigest, sequence: i64, tip: &RawDigest,
+    ) -> Outcome<Vec<(adaptation::Selection, String)>> {
+        let mut db = SqliteSession::open_read_only(path)?;
+        db.execute("BEGIN", &[])?;
+        if number(&mut db, "PRAGMA application_id")? != APP_ID || number(&mut db, "PRAGMA user_version")? != 9 {
+            return Err(fault(FaultCode::Unsupported));
+        }
+        verify_schema(&mut db, v9_schema())?;
+        if &required_policy(&mut db)?.scope != scope { return Err(fault(FaultCode::Scope)); }
+        syneqis_decision_records::verify_recovery_tip(&mut db, scope, sequence, tip)?;
+        let selections = syneqis_adaptation::verify_recovery_history(&mut db, scope, slot, head)?;
+        db.execute("COMMIT", &[])?;
+        Ok(selections)
+    }
+
     pub fn open(path: &Path) -> Outcome<Self> {
         let mut store = Self { db: SqliteSession::open(path)?, poisoned: false };
         // Make conflict-replacement writes obey the same immutable-history

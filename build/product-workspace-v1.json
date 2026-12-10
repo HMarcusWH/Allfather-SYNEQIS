@@ -212,6 +212,7 @@
     "syneqis-verifier"
   ],
   "source_assets": {
+    "bin/syneqis-authority-recovery": "ops/product/authority_recovery.py",
     "bin/syneqis-effect-check": "modules/assurance/replay/check_effect.py",
     "bin/syneqis-bounded-read-replay": "product/operations/bounded_read/replay.py",
     "bin/syneqis-comparative-score": "qualification/comparative/score.py",
@@ -232,6 +233,7 @@
     "bin/syneqis-racr": "analysis/racr/routing.py",
     "bin/syneqis-re2-check": "math/encabulator/verify_affine.py",
     "bin/syneqis-release-check": "modules/release/check_release.py",
+    "bin/syneqis-rfsa-local-effect": "formal/rfsa/local_effect.py",
     "bin/syneqis-software-queue": "analysis/artificial-life/simulate.py",
     "bin/syneqis-strategy-compare": "analysis/strategic-core/compare.py",
     "bin/syneqis-tpt": "analysis/transition-path/finite_chain.py",
@@ -278,6 +280,7 @@
     "share/syneqis/intelligence-distribution/README.md": "modules/intelligence/distribution/README.md",
     "share/syneqis/outreach/README.md": "modules/intelligence/outreach/README.md",
     "share/syneqis/ops/install_audit.py": "ops/product/install_audit.py",
+    "share/syneqis/ops/authority-recovery.md": "ops/product/authority-recovery.md",
     "share/syneqis/ops/atomic_publish.py": "tools/atomic_publish.py",
     "share/syneqis/ops/README.md": "ops/product/README.md",
     "share/syneqis/examples/evidence_read.json": "modules/authority/identity/tests/fixtures/evidence_read.json",
@@ -292,6 +295,7 @@
     "share/syneqis/transition-path/examples/reflecting-four-state.json": "analysis/transition-path/examples/reflecting-four-state.json",
     "share/syneqis/twins/README.md": "modules/intelligence/twins/README.md",
     "share/syneqis/workbench/README.md": "apps/workbench/README.md",
+    "share/syneqis/workbench/approval.py": "apps/workbench/approval.py",
     "share/syneqis/workbench/governance.py": "apps/workbench/governance.py",
     "share/syneqis/workbench/workbench.css": "apps/workbench/workbench.css",
     "share/syneqis/ffbbp/erasing-channel.json": "math/ffbbp/erasing-channel.json",
@@ -300,6 +304,8 @@
     "share/syneqis/permansson/residence.json": "math/permansson/examples/residence.json",
     "share/syneqis/release/README.md": "modules/release/README.md",
     "share/syneqis/research/opica/README.md": "research/opica/README.md",
+    "share/syneqis/rfsa/README.md": "formal/rfsa/README.md",
+    "share/syneqis/rfsa/local-effect-model.json": "formal/rfsa/local-effect-model.json",
     "share/syneqis/START-HERE.md": "docs/installed-development-build.md"
   }
 }

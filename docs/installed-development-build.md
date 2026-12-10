@@ -44,7 +44,7 @@ The staged `share/syneqis` guides describe the local evidence governance and exc
 
 | Work | Entry point | Input |
 | --- | --- | --- |
-| Evidence review and challenge | `syneqis-workbench`, `syneqis-evidence-governance` | Native recipient receipt, evidence case history and host-operated N03 session |
+| Evidence review, challenge and exact approval | `syneqis-workbench`, `syneqis-evidence-governance`, `syneqis-cli approval-case` | Native recipient receipt or pending approval, exact history and host-operated N03 session |
 | Competition and outcome feedback | `syneqis-competition`, `syneqis-feedback` | Scoped local observations and the matching decision or effect snapshot |
 | Temporal views and entity relationships | `syneqis-history`, `syneqis-eom` | Native evidence history, exact prefix and UTC window |
 | Fit and consent-aware outreach preparation | `syneqis-cli qualify-prospect`, `syneqis-cli prepare-outreach` | Pinned offer and signal records or a current consent cut and candidate text |
@@ -52,7 +52,7 @@ The staged `share/syneqis` guides describe the local evidence governance and exc
 | Assessment and reconciliation | `syneqis-assessment` | Pinned population, evidence history and report cuts |
 | Governed configuration selection and rollback | `syneqis-configuration` | Pinned command, scoped N03 session and exact N06 approval where required |
 | Local comparison and experiment replay | `syneqis-evolution`, `syneqis-experiment-replay` | Independently retained comparison plan and immutable trial observations |
-| Native record upgrade and recovery | `syneqis-native-record-upgrade` | Audited prior and candidate installations and a pinned native record checkpoint |
+| Record upgrade and authority recovery | `syneqis-native-record-upgrade`, `syneqis-authority-recovery` | Audited installs and an exact record or authority cut |
 
 Each workflow guide under `share/syneqis` describes the accepted inputs and where to recover its evidence. This build uses local profiles and synthetic fixtures. Partner input and output contracts, partner-native acceptance and deployment use their own evidence.
 
