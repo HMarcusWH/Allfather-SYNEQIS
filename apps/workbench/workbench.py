@@ -31,6 +31,8 @@ if not (ASSETS / "workbench.css").is_file():
     ASSETS = SCRIPT.parent.parent / "share/syneqis/workbench"
     sys.path.insert(0, str(ASSETS))
 CSS = ASSETS / "workbench.css"
+# Keep the verified installation inventory unchanged when loading its helpers.
+sys.dont_write_bytecode = True
 from approval import (
     APPROVAL_ACTIONS, MAX_LEDGER_POSITION, Approval, ApprovalQueueView, ApprovalView,
 )

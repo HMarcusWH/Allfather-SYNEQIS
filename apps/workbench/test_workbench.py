@@ -64,10 +64,12 @@ class WorkbenchTest(unittest.TestCase):
         return subprocess.check_output(args, timeout=30)
 
     @contextmanager
-    def server(self):
-        process = subprocess.Popen([sys.executable, "-B", str(WORKBENCH), "--bin-dir", str(BIN),
+    def server(self, command=None, env=None):
+        if command is None:
+            command = [sys.executable, "-B", str(WORKBENCH)]
+        process = subprocess.Popen([*command, "--bin-dir", str(BIN),
                                     "--views", str(self.config), "--history", str(self.state)],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         try:
             address = urlsplit(process.stdout.readline().strip())
             self.assertEqual(address.hostname, "127.0.0.1")
@@ -86,6 +88,26 @@ class WorkbenchTest(unittest.TestCase):
         status, headers, _ = self.request(address, "POST", address.path + "observe/" + view)
         self.assertEqual(status, 303)
         return headers["Location"]
+
+    def test_standalone_startup_preserves_install_inventory(self):
+        install = self.work / "install"
+        executable = install / "bin/syneqis-workbench"
+        executable.parent.mkdir(parents=True)
+        shutil.copy2(WORKBENCH, executable)
+        assets = install / "share/syneqis/workbench"
+        assets.mkdir(parents=True)
+        for name in ("approval.py", "governance.py", "workbench.css"):
+            shutil.copyfile(HERE / name, assets / name)
+
+        def inventory():
+            return {path.relative_to(install): sha(path.read_bytes()) for path in install.rglob("*") if path.is_file()}
+
+        before = inventory()
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"}}
+        with self.server([str(executable)], env=environment) as address:
+            self.assertEqual(self.request(address, "GET", address.path)[0], 200)
+        self.assertEqual(inventory(), before)
 
     def test_native_bytes_evidence_pin_and_restart(self):
         direct = self.command(CLI, "record-inspect", "--db", self.record_store, "--identity", self.ref)
