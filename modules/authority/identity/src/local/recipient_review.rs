@@ -15,9 +15,11 @@ use syneqis_wire::{Api43BE90E95A9E,ApiC3938B54D1E7,Digest,DigestProfile,Fault,Fa
     FromCheckedWire,Id,Limits,Outcome,Receipt,Review,ValidatedText,Value,WireRead,WireV1};
 
 const APP_ID:i64=0x53595256; // SYRV: recipient-owned review authority, not producer SYNA.
-const VERSION:i64=3;
+const VERSION:i64=4;
 mod correction;
 mod supersession;
+mod reliance;
+pub use reliance::{RelianceCommand,RelianceRequest,RelianceFinding,RelianceInspection,ACTIVATE_PERMISSION,WITHDRAW_PERMISSION,INSPECT_PERMISSION};
 pub use supersession::{SupersessionRequest,VersionHead,SupersessionFinding,FULL_SUPERSESSION_PERMISSION,LIMITED_SUPERSESSION_PERMISSION};
 pub use correction::{CorrectionRequest,FULL_CORRECTION_PERMISSION,LIMITED_CORRECTION_PERMISSION};
 pub const FULL_PERMISSION:&str="recipient.review.full";
@@ -79,6 +81,11 @@ fn v2_schema()->super::Schema {
     schema.extend(correction::schema());
     schema
 }
+fn v3_schema()->super::Schema {
+    let mut schema=v2_schema();
+    schema.extend(supersession::schema());
+    schema
+}
 fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
     let version=number(db,"PRAGMA user_version")?;
     match (number(db,"PRAGMA application_id")?,version) {
@@ -90,9 +97,10 @@ fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
         },
         (APP_ID,1)=>verify_schema(db,v1_schema())?,
         (APP_ID,2)=>verify_schema(db,v2_schema())?,
+        (APP_ID,3)=>verify_schema(db,v3_schema())?,
         (APP_ID,VERSION)=>{
-            let mut schema=v2_schema();
-            schema.extend(supersession::schema());
+            let mut schema=v3_schema();
+            schema.extend(reliance::schema());
             verify_schema(db,schema)?;
         },
         _=>return Err(fault(FaultCode::Unsupported)),
@@ -103,9 +111,10 @@ fn admit(db:&mut SqliteSession,inbox:&InboxIdentity)->Outcome<()> {
         || !db.execute("PRAGMA foreign_key_check",&[])?.is_empty()
     {return Err(storage());}
     if version<2 {create_schema(db,correction::schema())?;}
-    if version<3 {
-        create_schema(db,supersession::schema())?;
-        db.execute("PRAGMA user_version=3",&[])?;
+    if version<3 {create_schema(db,supersession::schema())?;}
+    if version<4 {
+        create_schema(db,reliance::schema())?;
+        db.execute("PRAGMA user_version=4",&[])?;
     }
     Ok(())
 }
@@ -212,7 +221,7 @@ impl RecipientReviewAuthority {
         let (scope,value)=policy_value(bytes)?;
         if scope!=fixture_scope()? {return Err(fault(FaultCode::Scope));}
         let p=super::Projection::read(object(&value)?)?;
-        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION|FULL_CORRECTION_PERMISSION|LIMITED_CORRECTION_PERMISSION|FULL_SUPERSESSION_PERMISSION|LIMITED_SUPERSESSION_PERMISSION)) {
+        if p.permissions.iter().any(|(_,key)|!matches!(*key,FULL_PERMISSION|LIMITED_PERMISSION|FULL_CORRECTION_PERMISSION|LIMITED_CORRECTION_PERMISSION|FULL_SUPERSESSION_PERMISSION|LIMITED_SUPERSESSION_PERMISSION|ACTIVATE_PERMISSION|WITHDRAW_PERMISSION|INSPECT_PERMISSION)) {
             return Err(fault(FaultCode::Unsupported));
         }
         self.authority.install_policy(expected_generation,bytes,pin)
@@ -689,7 +698,7 @@ mod tests {
         ok(a.authority.db.execute(guard,&[]));
         drop(a);
         let mut upgraded=ok(RecipientReviewAuthority::open(&f.inbox));
-        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),3);
+        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),4);
         for (table,rows) in saved {
             assert_eq!(ok(upgraded.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);
         }
@@ -738,7 +747,7 @@ mod tests {
         ok(a.authority.db.execute(guard,&[]));
         drop(a);
         let mut upgraded=ok(RecipientReviewAuthority::open(&f.inbox));
-        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),3);
+        assert_eq!(ok(number(&mut upgraded.authority.db,"PRAGMA user_version")),4);
         for (table,rows) in saved {
             assert_eq!(ok(upgraded.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);
         }
@@ -816,5 +825,158 @@ mod tests {
         assert_eq!(count(&mut a,"recipient_supersession_attempts"),2);
         assert_eq!(count(&mut a,"recipient_review_corrections"),1);
         assert_eq!(count(&mut a,"authority_evaluations"),5);
+    }
+
+    fn reliance_policy(f:&Fixture)->Vec<u8>{
+        let value=ok(WireV1::parse_strict(correction_policy(f).as_bytes(),&Limits::hard()));
+        let Value::Object(mut map)=value else{panic!("policy");};
+        let Some(Value::Array(permissions))=map.get_mut("role_permissions") else{panic!("permissions");};
+        for permission in [ACTIVATE_PERMISSION,WITHDRAW_PERMISSION,INSPECT_PERMISSION]{
+            permissions.push(Value::Object([
+                ("role_id".to_owned(),Value::Text("reviewer".to_owned())),
+                ("permission_key".to_owned(),Value::Text(permission.to_owned())),
+            ].into_iter().collect()));
+        }
+        ok(WireV1::canonical_wire(&Value::Object(map),&Limits::hard()))
+    }
+    fn reliance_trust()->(syneqis_wire::HandoffTrust,Digest){
+        let raw=br#"{"schema_version":"1.0","trust_id":"n10-local-custodian-review-full","producer_id":"fixture-source","producer_release":"n10-fixture","package_digest":{"algorithm":"sha256","hex":"e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6","profile":"syneqis-wire-v1"},"expected_set_digest":{"algorithm":"sha256","hex":"b842935499986d71df51880c00d35052de339ea262cda703ecfd38e610a57028","profile":"syneqis-wire-v1"},"policy_digest":{"algorithm":"sha256","hex":"956632e16acd1e7df760b22ee73ee8c47a3bdca598d4692d4f60c4add24016b1","profile":"syneqis-wire-v1"},"issuer_id":"fixture-review-custodian","method":"OFFLINE_INDEPENDENT_HANDOFF","valid_until":"2030-01-02T09:40:00.000Z"}"#;
+        let trust=ok(syneqis_wire::HandoffTrust::try_from_wire(raw,&Limits::hard()));
+        let pin=WireV1::digest_checked_wire(&trust);
+        assert_eq!(hex(&pin.sha256),"702b9171401c3ebcf66382390e2fca712ae03a61a9fab8110bf3376b34672fb6");
+        (trust,pin)
+    }
+    fn reliance_ack(f:&Fixture)->(syneqis_wire::Ack,Digest){
+        let raw=format!(r#"{{"schema_version":"1.0","ack_id":"ack-fixture-reliance","intake_key":"{INTENT}","bundle_digest":{{"algorithm":"sha256","hex":"e87fa2259e5407c6a593f5e7782adb45cc4c5c4045b7007d4cde7d240e4b04a6","profile":"syneqis-wire-v1"}},"receipt_digest":{{"algorithm":"sha256","hex":"{}","profile":"syneqis-wire-v1"}},"native_record_id":"local-synthetic-{INTENT}","state":"ACKNOWLEDGED","observed_time":"2030-01-02T09:32:00.000Z"}}"#,hex(&f.pin.sha256));
+        let ack=ok(syneqis_wire::Ack::try_from_wire(raw.as_bytes(),&Limits::hard()));
+        let pin=WireV1::digest_checked_wire(&ack);
+        (ack,pin)
+    }
+    fn write_reliance_ack(f:&Fixture,ack:&syneqis_wire::Ack){
+        use syneqis_recipient::Api01143DAF75B1;
+        let mut store=ok(RecipientV1::open_n10_audience(&f.inbox,"review-full"));
+        let subject=ok(syneqis_wire::NativeRef::try_from_wire(
+            br#"{"kind":"REQUEST","native_id":"RQ-017","source_system":"fixture-source","tenant":"tenant-a","version":"1","workspace":"lab-b"}"#,&Limits::hard()));
+        let mut tx=ok(store.begin());
+        let intent=ok(tx.find_intent(&subject)).expect("fixture intent");
+        ok(tx.rollback());
+        assert_eq!(ok(RecipientV1::record_ack(store.as_mut(),&intent,ack)).canonical_wire_bytes(),ack.canonical_wire_bytes());
+    }
+    fn reliance_state(a:&mut RecipientReviewAuthority,session:&IssuedSession,cut:Option<i64>,at:&str)
+        ->syneqis_recipient::governed_review::reliance::Observation{
+        let at=ok(syneqis_wire::Timestamp::try_from_text(at));
+        let found=ok(a.inspect_reliance(&session.secret,&ok(fixture_scope()),ReleaseVersion::V1,cut,&at));
+        assert_eq!(found.result,"OBSERVED");
+        found.observation.expect("reliance observation")
+    }
+    #[test]
+    fn reliance_activation_attempt_rollback_retry_expiry_and_withdrawal(){
+        use syneqis_recipient::governed_review::reliance::{State,FIXTURE_RELIANCE_AT};
+        let f=Fixture::new();let scope=ok(fixture_scope());let mut a=f.open();
+        let initial=ok(a.issue_session(&reviewer(),300));
+        let review=ok(a.submit_initial_review(&initial.secret,&scope,&f.request())).review.expect("review");
+        let (id,review_pin)=review_identity(&review);
+        let (trust,trust_pin)=reliance_trust();let (ack,ack_pin)=reliance_ack(&f);
+        let request=RelianceRequest{version:ReleaseVersion::V1,intent_id:INTENT,receipt:&f.receipt,receipt_pin:&f.pin,
+            review_id:&id,review_pin:&review_pin,trust:&trust,trust_pin:&trust_pin,acknowledgement_pin:&ack_pin,
+            selection_pin:None,reason:"Activate bounded evidence reliance."};
+        assert!(!ok(a.submit_reliance(&initial.secret,&scope,RelianceCommand::Activate,&request)).authority.may_request());
+        let policy=reliance_policy(&f);
+        ok(a.install_policy(Some(1),&policy,&RawDigest::of(&policy)));
+        let session=ok(a.issue_session(&reviewer(),300));
+        assert_eq!(ok(a.submit_reliance(&session.secret,&scope,RelianceCommand::Activate,&request)).result,"BASIS_INELIGIBLE");
+        write_reliance_ack(&f,&ack);
+        assert_eq!(reliance_state(&mut a,&session,None,FIXTURE_RELIANCE_AT).state,State::Unknown);
+        let attempts=count(&mut a,"recipient_reliance_attempts");
+        let evaluations=count(&mut a,"authority_evaluations");
+        ok(a.authority.db.execute("CREATE TEMP TRIGGER fail_reliance_attempt BEFORE INSERT ON recipient_reliance_attempts WHEN NEW.result='CREATED' BEGIN SELECT RAISE(ABORT,'injected reliance attempt failure'); END",&[]));
+        assert!(matches!(a.submit_reliance(&session.secret,&scope,RelianceCommand::Activate,&request),Err(Fault{code:FaultCode::Storage,..})));
+        assert_eq!(count(&mut a,"recipient_reliance_events"),0);
+        assert_eq!(count(&mut a,"recipient_reliance_attempts"),attempts);
+        assert_eq!(count(&mut a,"authority_evaluations"),evaluations);
+        ok(a.authority.db.execute("DROP TRIGGER temp.fail_reliance_attempt",&[]));
+        let (first,second)=ok(std::thread::scope(|threads|->Outcome<_>{
+            let x=threads.spawn(||{let mut b=RecipientReviewAuthority::open(&f.inbox)?;b.submit_reliance(&session.secret,&scope,RelianceCommand::Activate,&request)});
+            let y=threads.spawn(||{let mut b=RecipientReviewAuthority::open(&f.inbox)?;b.submit_reliance(&session.secret,&scope,RelianceCommand::Activate,&request)});
+            Ok((x.join().map_err(|_|storage())??,y.join().map_err(|_|storage())??))
+        }));
+        let mut results=[first.result.as_str(),second.result.as_str()];results.sort();
+        assert_eq!(results,["CREATED","EXISTING"]);
+        assert_eq!(first.event,second.event);
+        let position=first.original_authority_position.expect("activation");
+        assert_eq!(reliance_state(&mut a,&session,Some(position-1),FIXTURE_RELIANCE_AT).state,State::Unknown);
+        let active=reliance_state(&mut a,&session,None,FIXTURE_RELIANCE_AT);
+        assert_eq!(active.state,State::CurrentScoped);
+        assert_eq!(reliance_state(&mut a,&session,None,"2030-01-02T09:40:00.000Z").state,State::Stale);
+        let withdrawal=RelianceCommand::Withdraw{activation_position:position,basis_pin:active.basis_pin.expect("basis")};
+        drop(a);let mut a=ok(RecipientReviewAuthority::open(&f.inbox));
+        let next=RelianceRequest{reason:"Withdraw the exact historical activation.",..request};
+        assert_eq!(ok(a.submit_reliance(&session.secret,&scope,withdrawal,&next)).result,"CREATED");
+        assert_eq!(ok(a.submit_reliance(&session.secret,&scope,withdrawal,&next)).result,"EXISTING");
+        assert_eq!(reliance_state(&mut a,&session,None,FIXTURE_RELIANCE_AT).state,State::Withdrawn);
+        assert_eq!(reliance_state(&mut a,&session,Some(position),FIXTURE_RELIANCE_AT).state,State::CurrentScoped);
+        assert_eq!(ok(a.submit_reliance(&session.secret,&scope,RelianceCommand::Activate,&RelianceRequest{reason:"Attempt to reactivate withdrawn basis.",..request})).result,"INVALID_RELIANCE_TRANSITION");
+        assert_eq!(count(&mut a,"recipient_reliance_events"),2);
+        ok(a.revoke_session(&session.session_id));
+        assert!(!ok(a.submit_reliance(&session.secret,&scope,withdrawal,&next)).authority.may_request());
+    }
+
+    #[test]
+    fn protective_withdrawal_is_durable_without_a_fabricated_activation(){
+        use syneqis_recipient::governed_review::reliance::{State,FIXTURE_RELIANCE_AT};
+        let f=Fixture::new();let scope=ok(fixture_scope());let mut a=f.open();
+        let policy=reliance_policy(&f);
+        ok(a.install_policy(Some(1),&policy,&RawDigest::of(&policy)));
+        let session=ok(a.issue_session(&reviewer(),300));
+        let review=ok(a.submit_initial_review(&session.secret,&scope,&f.request())).review.expect("review");
+        let (id,review_pin)=review_identity(&review);
+        let (trust,trust_pin)=reliance_trust();let (ack,ack_pin)=reliance_ack(&f);
+        write_reliance_ack(&f,&ack);
+        let request=RelianceRequest{version:ReleaseVersion::V1,intent_id:INTENT,receipt:&f.receipt,receipt_pin:&f.pin,
+            review_id:&id,review_pin:&review_pin,trust:&trust,trust_pin:&trust_pin,acknowledgement_pin:&ack_pin,
+            selection_pin:None,reason:"Protect the never-activated exact reviewed basis."};
+        let p=ok(a.submit_reliance(&session.secret,&scope,RelianceCommand::Protect,&request));
+        assert_eq!(p.result,"CREATED");
+        let cut=p.original_authority_position.expect("protection");
+        drop(a);let mut a=ok(RecipientReviewAuthority::open(&f.inbox));
+        let state=reliance_state(&mut a,&session,None,FIXTURE_RELIANCE_AT);
+        assert_eq!(state.state,State::Withdrawn);assert_eq!(state.activation_position,None);
+        assert_eq!(reliance_state(&mut a,&session,Some(cut-1),FIXTURE_RELIANCE_AT).state,State::Unknown);
+        assert_eq!(ok(a.submit_reliance(&session.secret,&scope,RelianceCommand::Activate,&request)).result,"INVALID_RELIANCE_TRANSITION");
+        assert_eq!(ok(a.submit_reliance(&session.secret,&scope,RelianceCommand::Protect,&request)).result,"EXISTING");
+        assert_eq!(count(&mut a,"recipient_reliance_events"),1);
+    }
+
+    #[test]
+    fn exact_syrv_v3_upgrade_preserves_prior_review_rows(){
+        let f=Fixture::new();let inbox=ok(InboxIdentity::capture(&f.inbox));
+        let mut authority=LocalAuthority{db:ok(SqliteSession::open(&inbox.review_path())),poisoned:false};
+        ok(authority.db.execute("PRAGMA recursive_triggers=ON",&[]));
+        ok(authority.db.execute("PRAGMA journal_mode=WAL",&[]));
+        ok(authority.tx(|db|{
+            create_schema(db,v3_schema())?;
+            db.execute("PRAGMA application_id=0x53595256",&[])?;
+            db.execute("PRAGMA user_version=3",&[])?;
+            db.execute("INSERT INTO recipient_review_config(singleton,inbox_path,inbox_device,inbox_inode) VALUES(1,?,?,?)",&inbox.row()?)?;
+            Ok(())
+        }));
+        let mut a=RecipientReviewAuthority{authority,inbox};
+        ok(a.install_policy(None,f.policy.as_bytes(),&RawDigest::of(f.policy.as_bytes())));
+        let session=ok(a.issue_session(&reviewer(),300));
+        let scope=ok(fixture_scope());
+        let created=ok(a.submit_initial_review(&session.secret,&scope,&f.request())).review.expect("v3 review");
+        let mut saved=Vec::new();
+        for table in ["authority_policies","authority_sessions","authority_evaluations","recipient_review_config",
+            "recipient_initial_reviews","recipient_review_attempts","recipient_review_corrections","recipient_correction_attempts",
+            "recipient_release_supersessions","recipient_supersession_attempts"]{
+            saved.push((table,ok(a.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[]))));
+        }
+        drop(a);let mut a=ok(RecipientReviewAuthority::open(&f.inbox));
+        assert_eq!(ok(number(&mut a.authority.db,"PRAGMA user_version")),4);
+        for (table,rows) in saved {assert_eq!(ok(a.authority.db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[])),rows);}
+        let retry=ok(a.submit_initial_review(&session.secret,&scope,&f.request()));
+        assert_eq!(retry.result,"EXISTING");
+        assert_eq!(retry.review.expect("review").canonical_wire_bytes(),created.canonical_wire_bytes());
+        assert_eq!(count(&mut a,"recipient_reliance_events"),0);
     }
 }

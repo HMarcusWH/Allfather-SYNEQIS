@@ -76,7 +76,7 @@ pub(super) struct Retained {
     pub(super) review:Review,
     sequence:i64,
     request_pin:Vec<u8>,
-    authority_position:i64,
+    pub(super) authority_position:i64,
 }
 fn decode_review(bytes:&[u8])->Outcome<Review> {
     let value=Review::try_from_wire(bytes,&Limits::hard()).map_err(|_|storage())?;
@@ -101,7 +101,10 @@ pub(super) fn historical_authority(db:&mut SqliteSession,position:i64,actor:&str
 /// selected immutable P05 row and separately supplied receipt. Reject
 /// inconsistent history rather than using its last row as authority.
 pub(super) fn history(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest)->Outcome<Option<Vec<Retained>>> {
-    let rows=db.execute(FIND,&[t(basis.intent_id())])?;
+    history_at(db,basis,receipt_pin,i64::MAX)
+}
+pub(super) fn history_at(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest,cut:i64)->Outcome<Option<Vec<Retained>>> {
+    let rows=db.execute(&format!("{FIND} AND authority_position<=?"),&[t(basis.intent_id()),n(cut)])?;
     if rows.is_empty(){return Ok(None);}
     let row=one(rows)?;
     let [SqlValue::Text(id),intent,audience,key,envelope,receipt_digest,receipt_json,binding,status,state,
@@ -126,14 +129,15 @@ pub(super) fn history(db:&mut SqliteSession,basis:&Basis,receipt_pin:&Digest)->O
         !=vec![t("CREATED"),t(id),b(pin.as_bytes())]{return Err(storage());}
     let root=id.clone();
     let mut retained=vec![Retained{id:id.clone(),review:original,sequence:0,request_pin:pin.as_bytes().to_vec(),authority_position:*position}];
-    let corrections=db.execute(HISTORY,&[t(&root)])?;
+    let prefix=HISTORY.replace(" ORDER BY sequence LIMIT 65"," AND authority_position<=? ORDER BY sequence LIMIT 65");
+    let corrections=db.execute(&prefix,&[t(&root),n(cut)])?;
     if corrections.len()>MAX_CORRECTIONS as usize {return Err(storage());}
     for row in corrections {
         let [SqlValue::Text(id),root_id,predecessor,predecessor_digest,SqlValue::Integer(seq),
             SqlValue::Blob(bytes),digest,request_digest,SqlValue::Integer(position)]=row.as_slice() else{return Err(storage());};
         let prior=retained.last().ok_or_else(storage)?;
         let prior_pin=WireV1::digest_checked_wire(&prior.review);
-        if *root_id!=t(&root)||*predecessor!=t(&prior.id)||*predecessor_digest!=b(&prior_pin.sha256)||*seq!=prior.sequence+1
+        if *root_id!=t(&root)||*predecessor!=t(&prior.id)||*predecessor_digest!=b(&prior_pin.sha256)||*seq!=prior.sequence+1||*position<=prior.authority_position
         {return Err(storage());}
         let review=decode_review(bytes)?;
         let (observed,actor,disposition,reason)=fields(&review)?;

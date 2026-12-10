@@ -61,21 +61,21 @@ fn head_value(head:VersionHead<'_>,version:ReleaseVersion)->Outcome<Value>{
         ("offered_receipt",string(&hex(&WireV1::digest_checked_wire(head.receipt).sha256))),
         ("review_id",string(head.review_id)),("review_pin",string(&hex(&head.review_pin.sha256)))]))
 }
-fn request_bytes(request:&SupersessionRequest<'_>)->Outcome<Vec<u8>>{
+pub(super) fn request_bytes(request:&SupersessionRequest<'_>)->Outcome<Vec<u8>>{
     if request.reason.trim().is_empty()||request.reason.len()>1024{return Err(fault(FaultCode::BadArguments));}
     wire(&value([("schema",string("syneqis-n10-recipient-supersession-request/v1")),
         ("release_lineage",string("n10-t04-release")),("audience",string(request.audience.as_str())),
         ("predecessor",head_value(request.predecessor,ReleaseVersion::V1)?),
         ("successor",head_value(request.successor,ReleaseVersion::V2)?),("reason",string(request.reason))]))
 }
-fn event_id(request:&SupersessionRequest<'_>)->Outcome<String>{
+pub(super) fn event_id(request:&SupersessionRequest<'_>)->Outcome<String>{
     let bytes=wire(&value([("schema",string("syneqis-n10-recipient-supersession/v1")),
         ("release_lineage",string("n10-t04-release")),("audience",string(request.audience.as_str())),
         ("predecessor_intent",string(request.predecessor.intent_id)),
         ("successor_intent",string(request.successor.intent_id))]))?;
     Ok(format!("supersession-{}",hex(RawDigest::of(&bytes).as_bytes())))
 }
-fn event(request:&SupersessionRequest<'_>,prior:&Basis,next:&Basis,actor:&str,
+pub(super) fn event(request:&SupersessionRequest<'_>,prior:&Basis,next:&Basis,actor:&str,
     position:i64,observed:&str,id:&str)->Outcome<Vec<u8>>{
     let head=|offer:VersionHead<'_>,basis:&Basis|value([
         ("release_version",string(basis.version().as_str())),("intent_id",string(offer.intent_id)),
@@ -108,7 +108,7 @@ fn finish(db:&mut SqliteSession,auth:Evaluation,request:&SupersessionRequest<'_>
 fn head_matches(row:&correction::Retained,offer:VersionHead<'_>)->bool {
     row.id==offer.review_id&&WireV1::digest_checked_wire(&row.review).sha256==offer.review_pin.sha256
 }
-fn trust_valid(basis:&Basis)->Outcome<bool>{
+pub(super) fn trust_valid(basis:&Basis)->Outcome<bool>{
     let value=WireV1::parse_strict(basis.receipt().canonical_wire_bytes(),&Limits::hard())?;
     let Some(Value::Array(checks))=object(&value)?.get("checks") else{return Err(storage());};
     let [_,trust,_,_]=checks.as_slice() else{return Err(storage());};
