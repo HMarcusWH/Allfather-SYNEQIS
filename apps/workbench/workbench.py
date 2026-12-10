@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import getpass
 import hashlib
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from urllib.parse import parse_qsl
 
 
 MAX_OBJECT = 2 * 1024 * 1024
@@ -24,9 +26,14 @@ HISTORY_ID = 0x53595742
 HEX = re.compile(r"[0-9a-f]{64}")
 SLUG = re.compile(r"[a-z][a-z0-9-]{0,62}")
 SCRIPT = Path(__file__).resolve()
-CSS = SCRIPT.with_name("workbench.css")
-if not CSS.is_file():
-    CSS = SCRIPT.parent.parent / "share/syneqis/workbench/workbench.css"
+ASSETS = SCRIPT.parent
+if not (ASSETS / "workbench.css").is_file():
+    ASSETS = SCRIPT.parent.parent / "share/syneqis/workbench"
+    sys.path.insert(0, str(ASSETS))
+CSS = ASSETS / "workbench.css"
+from governance import ACTIONS, DISPOSITIONS, Governance, GovernanceView, Refusal
+
+MAX_FORM = 8192
 READ_MODELS = {
     "record": ("Native record", "syneqis-cli", "record-inspect", ("db", "identity"), ("db", "identity")),
     "access": (
@@ -90,6 +97,8 @@ class View:
         view_id, title, model, arguments = (raw[name] for name in ("id", "title", "model", "arguments"))
         if not SLUG.fullmatch(view_id) or not isinstance(title, str) or not 1 <= len(title) <= 100:
             raise ValueError("View IDs and titles are required and bounded.")
+        if model == "governance":
+            return GovernanceView.load(view_id, title, raw, directory)
         _, program, verb, flags, paths = READ_MODELS[model]
         if set(arguments) != set(flags):
             raise ValueError(f"View {view_id} must supply the exact native arguments.")
@@ -240,6 +249,10 @@ def page(prefix, title, body):
 def dashboard(prefix, views, history):
     items = []
     for view in views.values():
+        if view.model == "governance":
+            items.append(f'''<li><div><h3>{escape(view.title)}</h3><span>Governed evidence case</span></div>
+<a href="{prefix}/case/{view.id}">Open case</a></li>''')
+            continue
         label = READ_MODELS[view.model][0]
         items.append(f'''<li><div><h3>{escape(view.title)}</h3><span>{label}</span></div>
 <form method="post" action="{prefix}/observe/{view.id}"><button>Inspect</button></form></li>''')
@@ -270,20 +283,100 @@ def observed_page(prefix, row, view):
     ]
     if row["diagnostic"]:
         fields.append(("Diagnostic", row["diagnostic"]))
-    details = "".join(f"<dt>{label}</dt><dd>{escape(value)}</dd>" for label, value in fields)
     evidence = ""
     if row["evidence_pin"] and view is not None and row["view_pin"] == view.view_pin:
         evidence = f'<p><a href="{prefix}/evidence/{row["id"]}">Open pinned evidence bytes</a></p>'
     output = row["stdout"].decode("utf-8", errors="replace") if row["stdout"] else "No native output was returned."
     return page(prefix, row["title"], f'''<p class="status {status.lower()}">{status}</p>
-<dl>{details}</dl><section><h2>Native output</h2><pre>{escape(output)}</pre>{evidence}</section>''')
+{facts(fields)}<section><h2>Native output</h2><pre>{escape(output)}</pre>{evidence}</section>''')
+
+
+def facts(fields):
+    return "<dl>" + "".join(f"<dt>{escape(label)}</dt><dd>{escape(str(value))}</dd>"
+                             for label, value in fields) + "</dl>"
+
+
+def case_page(prefix, view, current, events, governance):
+    head = current["head"]
+    if head is None:
+        return page(prefix, view.title, "<p>Native I01 has no registered revision for this case.</p>")
+    case = f"{prefix}/case/{view.id}"
+    evidence = head["evidence"]
+    scope = " / ".join(view.scope.values())
+    state = head["state"].replace("_", " ").capitalize()
+    basis = escape(governance.sign(governance.basis(view, head)))
+    head_details = facts((
+        ("Scope", scope), ("Audience", view.audience), ("Case", view.case_id),
+        ("Status", state), ("Position", head["position"]), ("Revision", evidence["revision"]),
+        ("Receipt SHA-256", evidence["receipt_sha256"]), ("Evidence binding", evidence["binding_id"]),
+        ("Evidence lifetime", "Expired" if current["expired"] else "Current at native read"),
+    ))
+    receipt = escape(json.dumps(evidence["receipt"], indent=2, sort_keys=True, ensure_ascii=False))
+    summary = f"<details><summary>Pinned native receipt</summary><pre>{receipt}</pre></details>"
+    actions = ""
+    if head["state"] != "WITHDRAWN":
+        forms = []
+        for action, label in ACTIONS.items():
+            if (action == "REVIEW" and head["state"] == "REVIEWED") or (
+                    action == "CHALLENGE" and head["state"] == "CHALLENGED"):
+                continue
+            lower = action.lower()
+            options = ""
+            if action == "REVIEW":
+                choices = "".join(
+                    f'<option value="{code}">{label}</option>' for code, label in DISPOSITIONS.items()
+                )
+                options = f'''<label for="disposition">Disposition</label>
+<select id="disposition" name="disposition" required><option value="">Select</option>{choices}</select>'''
+            forms.append(f'''<section><h2>{label}</h2><form class="case-action" method="post" action="{case}/prepare">
+<input type="hidden" name="basis" value="{basis}"><input type="hidden" name="action" value="{action}">
+{options}<label for="{lower}-reason">Reason</label><textarea id="{lower}-reason" name="reason" maxlength="1024" required></textarea>
+<button>Preview {lower}</button></form></section>''')
+        actions = f'<div class="workspace case-actions">{"".join(forms)}</div>'
+    rows = []
+    for event in events:
+        rows.append(f'''<li><div><strong>{escape(event["action"])} · {event["position"]}</strong>
+<time>{escape(event["evaluated_at"])} · {escape(event["actor"])}</time><p>{escape(event["reason"])}</p></div>
+<span>{escape(event["disposition"] or event["state"])}</span></li>''')
+    more = ""
+    if events and events[-1]["position"] < head["position"]:
+        more = f'<p><a href="{case}?after={events[-1]["position"]}">Next history page</a></p>'
+    history = f'<ul>{"".join(rows)}</ul>' if rows else '<p class="empty">No events on this history page.</p>'
+    return page(prefix, view.title, f'''{head_details}{summary}{actions}
+<section><h2>Native case history</h2>{history}{more}</section>''')
+
+
+def confirmation_page(prefix, view, command, governance):
+    basis = command["basis"]
+    case = f"{prefix}/case/{view.id}"
+    details = facts((
+        ("Case", view.case_id), ("Audience", view.audience),
+        ("Action", ACTIONS[command["action"]]), ("Disposition", DISPOSITIONS.get(command["details"], "—")),
+        ("Reason", command["reason"]), ("Prior position", basis["position"]), ("Revision", basis["revision"]),
+        ("Receipt SHA-256", basis["receipt_sha256"]), ("Evidence binding", basis["binding_id"]),
+    ))
+    return page(prefix, "Confirm evidence action", f'''{details}
+<form class="confirmation" method="post" action="{case}/confirm">
+<input type="hidden" name="confirmation" value="{escape(governance.sign(command))}">
+<button>Confirm and record</button><a href="{case}">Cancel</a></form>''')
+
+
+def result_page(prefix, view, event, replay):
+    details = facts((
+        ("Native event", event["position"]), ("Action", ACTIONS[event["action"]]), ("Actor", event["actor"]),
+        ("Disposition", DISPOSITIONS.get(event["disposition"], "—")), ("Prior position", event["predecessor"]),
+        ("Receipt SHA-256", event["evidence"]["receipt_sha256"]),
+    ))
+    return page(prefix, "Existing action read back" if replay else "Evidence action recorded",
+                f'{details}<p><a href="{prefix}/case/{view.id}">Return to case</a></p>')
 
 
 class Workbench(ThreadingHTTPServer):
-    def __init__(self, port, views, history):
+    def __init__(self, port, views, history, governance=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.views = views
         self.history = history
+        self.governance = governance
         self.prefix = "/" + secrets.token_urlsafe(24)
         self.host = f"127.0.0.1:{self.server_port}"
 
@@ -325,6 +418,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "workbench.css":
             self.send(200, CSS.read_bytes(), "text/css; charset=utf-8")
             return
+        case = re.fullmatch(r"case/([a-z][a-z0-9-]{0,62})(?:\?after=([0-9]{1,18}))?", route)
+        if case is not None:
+            return self.get_case(case[1], int(case[2] or 0))
         match = re.fullmatch(r"(history|evidence)/([1-9][0-9]{0,17})", route)
         if match is None:
             self.problem(404, "Workbench view not found.")
@@ -342,6 +438,52 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, observed_page(self.server.prefix, row, view))
             return
         self.evidence(row, view)
+
+    def case_view(self, view_id):
+        view = self.server.views.get(view_id)
+        if view is None or view.model != "governance":
+            raise Refusal(404, "Governed evidence case not found.")
+        return view
+
+    def get_case(self, view_id, after):
+        try:
+            view = self.case_view(view_id)
+            governance = self.server.governance
+            current, events = governance.case(view, after)
+            self.send(200, case_page(self.server.prefix, view, current, events, governance))
+        except Refusal as error:
+            self.problem(error.status, str(error))
+
+    def form(self):
+        length = self.headers.get("Content-Length", "")
+        if (self.headers.get("Transfer-Encoding") is not None or not re.fullmatch(r"[0-9]{1,4}", length)
+                or not 1 <= int(length) <= MAX_FORM
+                or self.headers.get_content_type() != "application/x-www-form-urlencoded"):
+            raise Refusal(400, "Invalid action form.")
+        try:
+            fields = parse_qsl(self.rfile.read(int(length)).decode("ascii"), keep_blank_values=True,
+                               strict_parsing=True, errors="strict", max_num_fields=4)
+        except (UnicodeError, ValueError) as error:
+            raise Refusal(400, "Invalid action form.") from error
+        if len(dict(fields)) != len(fields):
+            raise Refusal(400, "Duplicate action form field.")
+        return dict(fields)
+
+    def post_case(self, view_id, step):
+        try:
+            view = self.case_view(view_id)
+            governance = self.server.governance
+            form = self.form()
+            if step == "prepare":
+                command = governance.prepare(view, form)
+                self.send(200, confirmation_page(self.server.prefix, view, command, governance))
+            else:
+                if set(form) != {"confirmation"}:
+                    raise Refusal(400, "Use the case confirmation form.")
+                event, replay = governance.confirm(view, form["confirmation"])
+                self.send(200, result_page(self.server.prefix, view, event, replay))
+        except Refusal as error:
+            self.problem(error.status, str(error))
 
     def evidence(self, row, view):
         if view is None or row["view_pin"] != view.view_pin or not row["evidence_pin"]:
@@ -365,12 +507,18 @@ class Handler(BaseHTTPRequestHandler):
         route = self.route()
         if route is None:
             return
-        if self.headers.get("Origin", f"http://{self.server.host}") != f"http://{self.server.host}" or self.headers.get("Content-Length", "0") != "0":
+        if self.headers.get("Origin", f"http://{self.server.host}") != f"http://{self.server.host}":
+            self.problem(403, "Inspection request refused.")
+            return
+        case = re.fullmatch(r"case/([a-z][a-z0-9-]{0,62})/(prepare|confirm)", route)
+        if case is not None:
+            return self.post_case(case[1], case[2])
+        if self.headers.get("Content-Length", "0") != "0":
             self.problem(403, "Inspection request refused.")
             return
         match = re.fullmatch(r"observe/([a-z][a-z0-9-]{0,62})", route)
         view = self.server.views.get(match[1]) if match is not None else None
-        if view is None:
+        if view is None or view.model == "governance":
             self.problem(404, "Workbench view not found.")
             return
         try:
@@ -391,6 +539,8 @@ def main():
     parser.add_argument("--views", type=Path, required=True)
     parser.add_argument("--history", type=Path, required=True)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--governance-session-stdin", action="store_true",
+                        help="read the current N03 credential on the local console before serving I01 views")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -399,8 +549,19 @@ def main():
         if args.history.is_symlink():
             raise ValueError("The workbench needs a regular history path.")
         views = load_views(args.views.resolve(), args.bin_dir.resolve())
+        governance = None
+        if any(view.model == "governance" for view in views.values()):
+            if not args.governance_session_stdin:
+                raise ValueError("Governed I01 views require --governance-session-stdin.")
+            if sys.stdin.isatty():
+                session = getpass.getpass("N03 session: ")
+            else:
+                session = sys.stdin.buffer.readline(66).decode("ascii").removesuffix("\n")
+            if not HEX.fullmatch(session):
+                raise ValueError("Expected one current N03 session credential.")
+            governance = Governance(resolved_file("syneqis-evidence-governance", args.bin_dir.resolve()), session)
         initialize_history(args.history)
-        with Workbench(args.port, views, args.history) as server:
+        with Workbench(args.port, views, args.history, governance) as server:
             print(f"http://{server.host}{server.prefix}/", flush=True)
             server.serve_forever()
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:

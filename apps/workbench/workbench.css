@@ -27,4 +27,13 @@ dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .75r
 dt { font-weight: 650; }
 dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
 pre { padding: 1rem 1.2rem; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #172335; font-size: .91rem; line-height: 1.5; }
+details { background: white; border: 1px solid #d5dee9; border-radius: .55rem; margin-bottom: 1.25rem; }
+summary { cursor: pointer; font-weight: 650; padding: 1rem 1.2rem; }
+.case-actions { margin-bottom: 1.25rem; }
+.case-action { display: grid; gap: .55rem; padding: 1.15rem; }
+.case-action label { font-weight: 650; }
+.case-action select, .case-action textarea { border: 1px solid #9aabbe; border-radius: .3rem; padding: .5rem; font: inherit; }
+.case-action textarea { min-height: 5rem; resize: vertical; }
+.case-action button { justify-self: start; margin-top: .35rem; }
+.confirmation { display: flex; align-items: center; gap: 1rem; }
 @media (max-width: 670px) { .workspace, dl { grid-template-columns: 1fr; } header { padding-inline: 1rem; } header > span { display: none; } main { padding-inline: 1rem; } }

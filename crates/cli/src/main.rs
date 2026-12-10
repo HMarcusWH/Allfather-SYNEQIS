@@ -15,6 +15,7 @@ mod recipient_correction_demo;
 mod recipient_version_demo;
 mod recipient_reliance_demo;
 mod records;
+mod qualification;
 mod access;
 mod capability_demo;
 mod demo_authority;
@@ -207,6 +208,7 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("record-inspect", args)) => records::inspect(args),
             Some(("record-checkpoint", args)) => records::checkpoint(args),
             Some(("record-restore", args)) => records::restore(args),
+            Some(("qualify-prospect", args)) => qualification::qualify(args),
             Some(("fixture", args)) => Self::run_fixture(args),
             Some(("fixture-correct-t04", args)) => fixture::correct_t04(args),
             Some(("export", args)) => Self::run_export(args),

@@ -15,3 +15,31 @@ Supply `--wire-archive "$WIRE_ARCHIVE"` for an installation containing the owner
 With `--replay`, the command reads the three public test cases from the selected commit. It uses the installed executables to trace a refused synthetic request through export and independent inspection, verify disclosure after removing the producer state, and check duplicate import, conflict and recovery from a SQLite backup. The tests run in disposable local storage and the command rechecks the installation afterwards. Omit `--replay` to verify the installation without starting the executables.
 
 Use a reviewer-controlled installation tree and receipt. The JSON observation names the commit, tree, receipt digest and cases observed. The two-build receipt and these public install observations support development replay. The frozen private schedule comparison and independent product qualification retain their own evidence records.
+
+## Prepare a native-record upgrade and rollback
+
+Audit the two staged installs using `check_install.py`, and retain the SHA-256 of each checked install manifest. Use an existing native-record database with the intended checkpoint digest recorded separately. Both releases need the installed `record-checkpoint` and `record-restore` commands. Run the cutover check while writes to the prior record store are paused.
+
+```sh
+python3 -B ops/product/record_upgrade.py upgrade \
+  --prior-install "$PRIOR_INSTALL" \
+  --prior-manifest-sha256 "$PRIOR_MANIFEST_SHA256" \
+  --candidate-install "$CANDIDATE_INSTALL" \
+  --candidate-manifest-sha256 "$CANDIDATE_MANIFEST_SHA256" \
+  --database "$PRIOR_DATABASE" \
+  --checkpoint-sha256 "$RETAINED_CHECKPOINT_SHA256" \
+  --out "$PREPARED_DIRECTORY"
+```
+
+The command rechecks both install trees against their manifest pins. It captures a consistent SQLite backup of the prior store, tests candidate restoration and retry, and publishes `records.sqlite`, `prior-records.sqlite` and `upgrade-receipt.json` together in a fresh directory. Compare the observed row count and checkpoint digest with the retained record. Keep the printed `receipt_sha256` for rollback.
+
+```sh
+python3 -B ops/product/record_upgrade.py rollback \
+  --prior-install "$PRIOR_INSTALL" \
+  --prior-manifest-sha256 "$PRIOR_MANIFEST_SHA256" \
+  --prepared "$PREPARED_DIRECTORY" \
+  --upgrade-receipt-sha256 "$RETAINED_UPGRADE_RECEIPT_SHA256" \
+  --out "$ROLLBACK_DIRECTORY"
+```
+
+Rollback checks the retained upgrade receipt, backup bytes and native-record checkpoint. The prior release restores a fresh `records.sqlite` and writes `rollback-receipt.json`. The operator selects that database with the prior release after reviewing the observation. The candidate database can retain records written after the cut for separate reconciliation. The original, candidate and rollback stores have separate paths. Configuration, authority, decision and recipient ledgers require their own migration and recovery evidence.

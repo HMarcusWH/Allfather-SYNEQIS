@@ -1,0 +1,13 @@
+[package]
+name = "syneqis-assessment"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+syneqis-evidence-governance = { path = "../evidence_governance" }
+syneqis-identity = { path = "../../modules/authority/identity" }
+syneqis-kernel = { path = "../../modules/kernel" }
+syneqis-recipient = { path = "../../crates/recipient" }
+syneqis-storage = { path = "../../modules/storage" }
+syneqis-wire = { path = "../../crates/wire" }

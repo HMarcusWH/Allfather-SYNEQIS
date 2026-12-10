@@ -47,3 +47,40 @@ Each view specifies an `id`, `title`, `model`, and `arguments`. View IDs contain
 The `access` view displays the historical finding and opens evidence only for a matching read. For `effect`, use the retained standalone SQLite snapshot and native request and ledger pins. The browser invokes the same read as the operator's CLI. Proposal approvals and recipient review actions use their native product entry points.
 
 Run the browser workflow tests against an installation with `SYNEQIS_BIN_DIR="$install/bin" python3 -B apps/workbench/test_workbench.py`.
+
+## Review or challenge a registered evidence case
+
+A governed view names the three existing I01 stores and one exact case. Use the existing native I01 intake with an independently retained receipt before opening its case in the workbench. Here is a view configuration for a registered synthetic full-audience case.
+
+```json
+{
+  "version": 1,
+  "views": [
+    {
+      "id": "case-review",
+      "title": "Review the admitted evidence",
+      "model": "governance",
+      "arguments": {
+        "history": "governance.sqlite",
+        "authority": "authority.sqlite",
+        "inbox": "inbox.sqlite",
+        "source-system": "fixture-source",
+        "tenant": "tenant-a",
+        "workspace": "lab-b",
+        "audience": "review-full",
+        "case-id": "case-a"
+      }
+    }
+  ]
+}
+```
+
+```sh
+bin/syneqis-workbench --views "$work/views.json" --history "$work/workbench.sqlite" --governance-session-stdin
+```
+
+Enter the current N03 credential in the local terminal. The running instance uses that one actor for its governed views. The browser receives a local session URL and signed confirmations. The N03 credential stays in host memory and passes to the native evidence service over standard input.
+
+Open the case, inspect its exact receipt and native history, and preview the proposed review or challenge. Confirmation shows the scoped case, revision, receipt digest and prior event. The native I01 service re-evaluates the actor at submission and requires the exact predecessor. It gives the same event for an identical confirmed retry. A separate native history read checks the event and receipt binding before the workbench reports success. Correcting a stale confirmation starts from the current case view. The optional evidence-file setting applies to the observation models. Governed views receive the Native I01 receipt itself.
+
+The governing action affects the local I01 case history. Native partner review, acknowledgement, deployment and operational authority retain their separate owners and records. Run `SYNEQIS_BIN_DIR="$install/bin" python3 -B apps/workbench/test_governance.py` with the pinned Rust toolchain on the path to exercise the installed native service with public synthetic fixtures.

@@ -361,6 +361,8 @@ def check(install, tmp):
             and observed["interrupted"]["completion"] == "UNKNOWN"
             and observed["interrupted"]["retry"] == "REFUSED",
             "bounded read did not preserve refusal and uncertain completion")
+    from check_fit_qualification import observe_qualification
+    observe_qualification(cli, tmp / "prospect-qualification")
 
 
 if __name__ == "__main__":
