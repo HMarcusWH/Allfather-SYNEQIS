@@ -82,7 +82,7 @@ impl Request {
             return Err(fault(FaultCode::Shape));
         }
         let snapshot = Capture::read(native, self.scope.clone(), self.through)?
-            .reconstruct(self.consent_cut, Window::parse(EARLIEST, at.as_str())?)?;
+            .reconstruct(self.consent_cut, Window::through(EARLIEST, at.as_str())?)?;
         if native.next_after(self.through)?.is_some() {
             return Err(fault(FaultCode::InconsistentCut));
         }
