@@ -111,7 +111,7 @@ def replay_trial(binary, database, plan, trial):
     scope = {"source_system": "syneqis-evolution", "tenant": plan["tenant"], "workspace": plan["workspace"],
              "kind": "EVIDENCE", "native_id": trial["id"], "version": "1"}
     args = (binary, "replay", "--db", database, "--trial", trial["id"], "--tenant", scope["tenant"],
-            "--workspace", scope["workspace"], "--record-sha256", trial["record_sha256"])
+            "--workspace", scope["workspace"], "--record-sha256", trial["record_sha256"], "--include-execution")
     try:
         completed = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
                                    env={"PATH": os.defpath, "LC_ALL": "C"}, check=False)
@@ -121,7 +121,8 @@ def replay_trial(binary, database, plan, trial):
         return {**trial, "status": "REPLAY_FAILED", "reason": "EVALUATOR_REFUSED", "exit_code": completed.returncode}
     try:
         observed = decode(completed.stdout)
-        fields(observed, "record_sha256 identity comparison", "trial replay")
+        executed = isinstance(observed, dict) and "execution" in observed
+        fields(observed, "record_sha256 identity comparison" + (" execution" if executed else ""), "trial replay")
         require(observed["record_sha256"] == trial["record_sha256"] and observed["identity"] == scope,
                 "Trial replay names different bytes or scope")
         comparison = observed["comparison"]
@@ -135,9 +136,28 @@ def replay_trial(binary, database, plan, trial):
                     and isinstance(case.get("baseline"), dict) and isinstance(case.get("candidate"), dict)
                     for case in cases) and len({case["id"] for case in cases}) == len(cases),
                 "Invalid replayed case inventory")
+        if executed:
+            execution = observed["execution"]
+            fields(execution, "plan_sha256 runner_sha256 lanes cases", "replayed execution")
+            digest(execution["plan_sha256"])
+            digest(execution["runner_sha256"])
+            fields(execution["lanes"], "baseline candidate", "replayed execution lanes")
+            require(isinstance(execution["cases"], dict) and set(execution["cases"]) == {row["id"] for row in cases},
+                    "Invalid execution case inventory")
+            for lane, probes in execution["lanes"].items():
+                require(isinstance(probes, dict) and all(isinstance(probe, str) and probe in probes
+                            for probe in execution["cases"].values()), "Invalid execution probe inventory")
+                for case in cases:
+                    row = probes[execution["cases"][case["id"]]]
+                    require(isinstance(row, dict) and row.get("stdout_sha256") == case[lane].get("stdout_sha256"),
+                            "Execution output does not match the retained comparison")
+                    digest(row.get("input_sha256"))
     except (ValueError, RecursionError):
         return {**trial, "status": "REPLAY_FAILED", "reason": "INVALID_REPLAY_BINDING"}
-    return {**trial, "status": "REPLAYED", "comparison": comparison}
+    record = {**trial, "status": "REPLAYED", "comparison": comparison}
+    if executed:
+        record["execution"] = execution
+    return record
 
 
 def fixture_result(fixture, trial):
@@ -149,6 +169,11 @@ def fixture_result(fixture, trial):
     observed = case[fixture["lane"]]
     if observed.get("stdout_sha256") != fixture["stdout_sha256"]:
         return {**fixture, "status": "FIXTURE_BINDING_FAILED"}
+    if "execution" in trial:
+        execution = trial["execution"]
+        probe = execution["lanes"][fixture["lane"]][execution["cases"][fixture["case"]]]
+        if (probe["input_sha256"], execution["runner_sha256"]) != (fixture["input_sha256"], fixture["source_sha256"]):
+            return {**fixture, "status": "FIXTURE_BINDING_FAILED"}
     if fixture["stdout_sha256"] is None:
         status = "UNOBSERVED" if observed.get("status") == "UNOBSERVED" else "FIXTURE_BINDING_FAILED"
     else:

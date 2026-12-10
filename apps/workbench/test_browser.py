@@ -22,12 +22,14 @@ class BrowserWorkbench(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     @contextmanager
-    def fixture(self, suite, address_name):
+    def fixture(self, suite, address_name, setup=None):
         self.addCleanup(suite.doClassCleanups)
         suite.setUpClass()
         data = suite()
         self.addCleanup(data.doCleanups)
         data.setUp()
+        if setup:
+            getattr(data, setup)()
         with data.server(getattr(data, address_name)) as address:
             browser = self.browser.new_context()
             try:
@@ -78,6 +80,18 @@ class BrowserWorkbench(unittest.TestCase):
             events = fixture.events()
             self.assertEqual(len(events), 2)
             self.assertEqual(events[1]["disposition"], "SUPPORTED_SCOPED")
+
+    def test_approval_discovery_in_chromium(self):
+        with self.fixture(test_approval.ApprovalWorkbench, "approver", "configure_queue") as (fixture, page, url, origin):
+            self.assertEqual(page.goto(url + "find/queue").status, 200)
+            case = fixture.cases["pending-a"]
+            page.get_by_role("link", name=case["proposal_id"], exact=True).click()
+            page.get_by_role("heading", name="Exact proposal citations").wait_for()
+            self.submit(page, "Preview approve", origin)
+            self.assertIn(case["action_sha256"], page.content())
+            self.submit(page, "Confirm and record decision", origin)
+            page.get_by_text("Verified ledger SHA-256", exact=False).wait_for()
+            self.assertEqual(fixture.decisions(), ["APPROVED"])
 
 
 if __name__ == "__main__":

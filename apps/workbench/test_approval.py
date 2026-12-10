@@ -102,6 +102,78 @@ class ApprovalWorkbench(unittest.TestCase):
         self.assertEqual(effects, 0)
         return [event for (event,) in events if event != "APPROVAL_REQUESTED"]
 
+    def configure_queue(self):
+        scope = self.cases["pending-a"]["scope"]
+        views = [{"id": "queue", "title": "Local approvals", "model": "approval-queue",
+                  "arguments": {"database": self.db.name, "scope": scope}},
+                 {"id": "foreign", "title": "Foreign approvals", "model": "approval-queue",
+                  "arguments": {"database": self.db.name, "scope": {**scope, "workspace": "foreign"}}}]
+        self.config.write_text(json.dumps({"version": 1, "views": views}), encoding="utf-8")
+        # A normal queue recovers exact approved bytes from the native journal.
+        for case in self.cases.values():
+            (self.root / case["action"]).unlink()
+
+    def test_scoped_queue_reopens_exact_cases_and_never_grants_an_effect(self):
+        selected = self.cases["pending-a"]
+        self.configure_queue()
+        with self.server(self.approver) as address:
+            status, queue = self.request(address, "find/queue")
+            self.assertEqual(status, 200, queue)
+            for case in self.cases.values():
+                self.assertIn(case["request_sha256"], queue)
+                self.assertNotIn(case["action_sha256"], queue)
+            self.assertEqual(self.request(address, "find/foreign")[0], 403)
+            self.assertEqual(self.request(address, "find/queue?scope=foreign")[0], 404)
+            path = f"find/queue/case/{selected['request_sha256']}"
+            self.assertEqual(self.request(address, path.replace("/queue/", "/foreign/"))[0], 403)
+            self.assertEqual(self.request(address, "find/queue/case/" + "0" * 64)[0], 404)
+            status, page = self.request(address, path)
+            self.assertEqual(status, 200, page)
+            self.assertIn("Exact proposal citations", page)
+            self.assertIn(selected["action_sha256"], page)
+            self.assertIn("Append a synthetic lab note", page)
+            form = {"action": "APPROVE", "basis": self.field(page, "basis")}
+            self.assertEqual(self.request(address, path + "/prepare", form, origin=None)[0], 403)
+            status, preview = self.request(address, path + "/prepare", form)
+            self.assertEqual(status, 200, preview)
+            self.assertIn(selected["request_sha256"], preview)
+            confirm = {"confirmation": self.field(preview, "confirmation")}
+            other = path.replace(selected["request_sha256"], self.cases["pending-b"]["request_sha256"])
+            self.assertEqual(self.request(address, other + "/confirm", confirm)[0], 403)
+            status, recorded = self.request(address, path + "/confirm", confirm)
+            self.assertEqual(status, 200, recorded)
+            self.assertIn("Verified ledger SHA-256", recorded)
+            self.assertEqual(self.decisions(), ["APPROVED"])
+            self.assertNotIn(selected["request_sha256"], self.request(address, "find/queue")[1])
+            self.assertIn("Existing decision read back", self.request(address, path + "/confirm", confirm)[1])
+            self.assertEqual(self.decisions(), ["APPROVED"])
+        with self.server(self.requester) as address:
+            status, empty = self.request(address, "find/queue")
+            self.assertEqual(status, 200, empty)
+            self.assertIn("No matching cases", empty)
+            self.assertEqual(self.request(address, path)[0], 404)
+
+    def test_native_queue_cursor_never_returns_raw_bytes_in_list(self):
+        scope = self.cases["pending-a"]["scope"]
+        request = {"schema": "syneqis-approval-queue/v1", "operation": "LIST", "session": self.approver,
+                   "scope": scope, "after": 0, "limit": 1}
+        returned = []
+        previous = 0
+        while True:
+            raw = subprocess.check_output([CLI, "approval-queue", "--db", self.db],
+                                          input=json.dumps(request).encode(), timeout=30)
+            self.assertNotIn(self.approver.encode(), raw)
+            page = json.loads(raw)
+            [case] = page["cases"]
+            self.assertIsNone(case["action_hex_chunks"])
+            self.assertGreater(case["case"]["sequence"], previous)
+            self.assertIsNone(case["evidence"])
+            returned.append(case["request_sha256"])
+            if page["after"] is None:
+                break
+            previous = request["after"] = page["after"]
+        self.assertEqual(set(returned), {case["request_sha256"] for case in self.cases.values()})
+
     def test_exact_approve_deny_replay_and_competing_confirmation(self):
         with self.server(self.approver) as address:
             status, dashboard = self.request(address, "")

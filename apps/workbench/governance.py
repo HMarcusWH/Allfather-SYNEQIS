@@ -22,6 +22,8 @@ DISPOSITIONS = {
 }
 ACTIONS = {"REVIEW": "Record review", "CHALLENGE": "Challenge evidence"}
 FIELDS = {"history", "authority", "inbox", "source-system", "tenant", "workspace", "audience", "case-id"}
+CASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+HEX_PIN = re.compile(r"[0-9a-f]{64}")
 
 
 def encoded(value):
@@ -53,6 +55,8 @@ class GovernanceView:
     case_id: str
     view_pin: str
     store_ids: tuple
+    route: str | None = None
+    receipt_pin: str | None = None
     model: ClassVar[str] = "governance"
 
     @classmethod
@@ -70,6 +74,24 @@ class GovernanceView:
         store_ids = tuple(identity(path) for path in paths)
         bound = {"view": raw, "stores": [str(path) for path in paths], "store_ids": store_ids}
         return cls(view_id, title, paths, scope, args["audience"], args["case-id"], pin(encoded(bound)), store_ids)
+
+
+class EvidenceDiscoveryView(GovernanceView):
+    model: ClassVar[str] = "evidence-discovery"
+
+    @classmethod
+    def load(cls, view_id, title, raw, directory):
+        if set(raw["arguments"]) != FIELDS - {"case-id"}:
+            raise ValueError(f"View {view_id} must select one I01 workspace and audience.")
+        return super().load(view_id, title, {**raw, "arguments": {**raw["arguments"], "case-id": "discovery"}}, directory)
+
+    def selected(self, case, receipt):
+        if not CASE_ID.fullmatch(case) or not HEX_PIN.fullmatch(receipt):
+            raise Refusal(404, "Evidence case not found.")
+        view_pin = pin(encoded({"discovery": self.view_pin, "case_id": case, "receipt_sha256": receipt}))
+        route = f"find/{self.id}/case/{case.encode('ascii').hex()}-{receipt}"
+        return GovernanceView(self.id, f"Evidence case {case}", self.paths, self.scope, self.audience,
+                              case, view_pin, self.store_ids, route, receipt)
 
 
 class NativeSession:
@@ -102,7 +124,9 @@ class NativeSession:
 class Governance(NativeSession):
     def call(self, view, action, **fields):
         packet = {"schema": REQUEST_SCHEMA, "session": self.session, "scope": view.scope,
-                  "audience": view.audience, "case_id": view.case_id, "action": action, **fields}
+                  "audience": view.audience, "action": action, **fields}
+        if action != "DISCOVER":
+            packet["case_id"] = view.case_id
         try:
             if self.current_binary_pin() != self.binary_pin:
                 raise Refusal(503, "The native I01 executable changed. Reopen the workbench.")
@@ -129,8 +153,33 @@ class Governance(NativeSession):
             raise Refusal(503, "The native I01 store is unavailable. Reopen the case to check its history.")
         raise Refusal(422, "Native I01 refused the request.")
 
+    def discover(self, view, after):
+        data = self.call(view, "DISCOVER", after=after, limit=8)
+        try:
+            rows, next_case = data["cases"], data["after"]
+            if not isinstance(rows, list) or len(rows) > 8:
+                raise ValueError("Invalid case list")
+            previous = after or ""
+            for row in rows:
+                if (not CASE_ID.fullmatch(row["case_id"]) or row["case_id"] <= previous
+                        or not HEX_PIN.fullmatch(row["receipt_sha256"]) or not isinstance(row["state"], str)
+                        or not isinstance(row["revision"], str) or type(row["expired"]) is not bool):
+                    raise ValueError("Invalid case head")
+                previous = row["case_id"]
+            if next_case is not None and (not rows or next_case != previous):
+                raise ValueError("Invalid discovery cursor")
+        except (ValueError, KeyError, TypeError) as error:
+            raise Refusal(503, "Native I01 did not return a readable scope page.") from error
+        return rows, next_case
+
+    @staticmethod
+    def check_receipt(view, head):
+        if view.receipt_pin and (head is None or head["evidence"]["receipt_sha256"] != view.receipt_pin):
+            raise Refusal(409, "The discovered receipt has changed. Reopen the evidence discovery page.")
+
     def case(self, view, after):
         current = self.call(view, "INSPECT")
+        self.check_receipt(view, current["head"])
         events = self.call(view, "HISTORY", after=after, limit=8)["events"] if current["head"] else []
         return current, events
 
@@ -154,6 +203,7 @@ class Governance(NativeSession):
             raise Refusal(400, "Give a reason of at most 1,024 UTF-8 bytes.")
         basis = self.open(form["basis"])
         head = self.call(view, "INSPECT")["head"]
+        self.check_receipt(view, head)
         if head is None or basis != self.basis(view, head):
             raise Refusal(409, "The selected case revision has changed. Reopen its current head.")
         return {"basis": basis, "action": action, "reason": reason,

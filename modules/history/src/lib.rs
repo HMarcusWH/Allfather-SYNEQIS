@@ -20,21 +20,35 @@ pub struct Capture {
 pub struct Window {
     start: Timestamp,
     end: Timestamp,
+    inclusive_end: bool,
 }
 
 impl Window {
     /// UTC and half-open. State is reconstructed just before the end.
     pub fn parse(start: &str, end: &str) -> Outcome<Self> {
+        Self::checked(start, end, false)
+    }
+
+    /// State through the supplied UTC instant, including observations effective then.
+    pub fn through(start: &str, as_of: &str) -> Outcome<Self> {
+        Self::checked(start, as_of, true)
+    }
+
+    fn checked(start: &str, end: &str, inclusive_end: bool) -> Outcome<Self> {
         let start = Timestamp::try_from_text(start)?;
         let end = Timestamp::try_from_text(end)?;
-        if start.as_str() >= end.as_str() {
+        if start.as_str() > end.as_str() || (!inclusive_end && start.as_str() == end.as_str()) {
             return Err(fault(FaultCode::BadArguments));
         }
-        Ok(Self { start, end })
+        Ok(Self { start, end, inclusive_end })
+    }
+
+    fn through_end(&self, time: &Timestamp) -> bool {
+        time.as_str() < self.end.as_str() || (self.inclusive_end && time.as_str() == self.end.as_str())
     }
 
     fn contains(&self, time: &Timestamp) -> bool {
-        self.start.as_str() <= time.as_str() && time.as_str() < self.end.as_str()
+        self.start.as_str() <= time.as_str() && self.through_end(time)
     }
 }
 
@@ -167,7 +181,7 @@ impl Capture {
         }
         let mut history = BTreeMap::<String, Vec<Revision>>::new();
         for revision in seen {
-            if revision.effective_at.as_str() < window.end.as_str() {
+            if window.through_end(&revision.effective_at) {
                 history.entry(revision.id.clone()).or_default().push(revision);
             }
         }
@@ -202,12 +216,13 @@ impl Snapshot {
     /// The scope, knowledge prefix, and analysis window must travel with every
     /// derived read model.
     pub fn basis(&self) -> Outcome<Value> {
+        let boundary = if self.window.inclusive_end { "effective_through" } else { "window_end" };
         Ok(object([
             ("scope", scope_value(&self.scope)?),
             ("through", Value::Integer(self.rows)),
             ("prefix_sha256", digest_value(self.digest)),
             ("window_start", text(self.window.start.as_str())),
-            ("window_end", text(self.window.end.as_str())),
+            (boundary, text(self.window.end.as_str())),
         ]))
     }
 

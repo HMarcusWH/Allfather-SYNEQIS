@@ -1,7 +1,8 @@
 //! Exercise the monitoring entry point using consumed plans and separate owner connections.
-use super::{approved_recurring_schedule, approved_schedule, open_store, ApprovedSchedule};
+use super::{approved_recurring_schedule, approved_schedule, open_store, revise, ApprovedSchedule};
 use crate::adjudication_demo::{object, prepare, text, Mission, Operators};
 use crate::{hex, limits};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Barrier;
 use syneqis_identity::local::monitoring::{Command, Finding};
@@ -31,6 +32,11 @@ fn fixture() -> Fixture {
     fixture_with_setup(|_, _| {})
 }
 fn fixture_with_setup(setup: impl FnOnce(&mut LocalAuthority, &std::path::Path)) -> Fixture {
+    fixture_with_evidence(b"Synthetic retained observation for a scheduled local read.", false, setup)
+}
+fn fixture_with_evidence(
+    data: &[u8], supplied: bool, setup: impl FnOnce(&mut LocalAuthority, &std::path::Path),
+) -> Fixture {
     let directory = std::env::temp_dir().join(format!(
         "syneqis-monitor-owner-{}",
         MissionId::new_v4().unwrap().as_str()
@@ -39,8 +45,7 @@ fn fixture_with_setup(setup: impl FnOnce(&mut LocalAuthority, &std::path::Path))
     setup(&mut db, &path);
     let users = ok(Operators::issue(&mut db));
     let human = issue(&mut db, "human");
-    let data = b"Synthetic retained observation for a scheduled local read.";
-    let mission = ok(prepare(&mut db, &users, data, RawDigest::of(data), false));
+    let mission = ok(prepare(&mut db, &users, data, RawDigest::of(data), supplied));
     let due = ok(db.evaluate(&users.producer.secret, &mission.scope, "evidence.read")).evaluated_at;
     let plan = ok(approved_schedule(
         &mut db,
@@ -115,6 +120,122 @@ fn assert_no_capture(f: &Fixture) {
         integer(&mut f.observer(), "SELECT count(*) FROM monitor_captures"),
         0
     );
+}
+
+#[test]
+fn operator_competition_recovers_a_native_capture_then_reads_the_pinned_signal() {
+    let evidence = |fact: &str| ok(syneqis_competition::observation_bytes("example-company",
+        &BTreeMap::from([("offering".into(), fact.into())])));
+    let mut f = fixture_with_evidence(&evidence("Standard"), true, |_, _| {});
+    let file = f.directory.join("competition-command.json");
+    let competition = f.directory.join("competition.sqlite3");
+    let mut flags = vec!["--authority-db".to_owned(), f.path.to_str().unwrap().to_owned(),
+        "--competition-db".to_owned(), competition.to_str().unwrap().to_owned(),
+        "--command".to_owned(), file.to_str().unwrap().to_owned(),
+        "--command-sha256".to_owned(), "00".repeat(32)];
+    let workspace = f.mission.scope.workspace.as_ref().unwrap().as_str().to_owned();
+    let source = f.mission.scope.source_system.as_str().to_owned();
+    let tenant = f.mission.scope.tenant.as_str().to_owned();
+    let scope = |workspace: &str| object([("source_system", text(&source)), ("tenant", text(&tenant)),
+        ("workspace", text(workspace))]);
+    let capture = |workspace: &str, request: &RawDigest, previous: Option<&str>| object([
+        ("schema", text("syneqis-competition-command/v1")), ("scope", scope(workspace)),
+        ("operation", text("CAPTURE")), ("request_sha256", text(&hex(request.as_bytes()))),
+        ("expected_predecessor_sha256", previous.map(text).unwrap_or(Value::Null)),
+    ]);
+    let briefing = |workspace: &str, signal: &str| object([
+        ("schema", text("syneqis-competition-command/v1")), ("scope", scope(workspace)),
+        ("operation", text("READ_BRIEFING")), ("signal_sha256", text(signal)),
+    ]);
+    let stage = |packet: Value, flags: &mut Vec<String>| {
+        let bytes = ok(WireV1::canonical_wire(&packet, &limits()));
+        flags[7] = hex(RawDigest::of(&bytes).as_bytes());
+        std::fs::write(&file, bytes).unwrap();
+    };
+    let fields = |result: CliReply, exit, reason: &str, pin: &str| {
+        assert_eq!(result.exit_code, exit);
+        let Value::Object(fields) = ok(WireV1::parse_strict(&result.stdout_json.unwrap(), &limits()))
+            else { panic!("expected a structured competition result") };
+        assert!(matches!(&fields["reason"], Value::Text(value) if value == reason));
+        assert!(matches!(&fields["command_sha256"], Value::Text(value) if value == pin));
+        fields
+    };
+
+    assert_eq!(f.register().reason, "SCHEDULE_REGISTERED");
+    let producer = &f.users.producer.secret;
+    let run = |flags: &[String]| crate::observe_competition::execute(flags, producer);
+    stage(capture("other-workspace", &f.plan.request, None), &mut flags);
+    fields(ok(run(&flags)), 20, "SCOPE_MISMATCH", &flags[7]);
+    assert!(!competition.exists());
+    assert_no_capture(&f);
+
+    let Value::Object(mut forged) = capture(&workspace, &f.plan.request, None) else { unreachable!() };
+    forged.insert("receipt".into(), text("caller-invented"));
+    stage(Value::Object(forged), &mut flags);
+    assert!(matches!(run(&flags), Err(err) if matches!(err.code, FaultCode::Shape)));
+    assert_no_capture(&f);
+
+    stage(briefing(&workspace, &"01".repeat(32)), &mut flags);
+    assert!(run(&flags).is_err());
+    assert!(!competition.exists());
+
+    stage(capture(&workspace, &f.plan.request, None), &mut flags);
+    let correct = std::mem::replace(&mut flags[7], "00".repeat(32));
+    assert!(matches!(run(&flags), Err(err) if matches!(err.code, FaultCode::Conflict)));
+    flags[7] = correct;
+    assert_no_capture(&f);
+
+    // An unrelated database means N12 cannot accept a just-committed N09 receipt.
+    let mut unrelated = ok(SqliteSession::open(&competition));
+    ok(unrelated.execute("CREATE TABLE unrelated(id INTEGER PRIMARY KEY)", &[]));
+    drop(unrelated);
+    assert!(matches!(run(&flags), Err(err) if matches!(err.code, FaultCode::Unsupported)));
+    assert_eq!(integer(&mut f.observer(), "SELECT count(*) FROM monitor_captures"), 1);
+    std::fs::rename(&competition, f.directory.join("unrelated.sqlite3")).unwrap();
+    let original = fields(ok(run(&flags)), 0, "OBSERVATION_RECORDED", &flags[7]);
+    assert!(matches!(&original["capture_reason"], Value::Text(value) if value == "ALREADY_CAPTURED"));
+    assert!(matches!(&original["signal_sha256"], Value::Null));
+    let Value::Text(predecessor) = &original["capture_sha256"] else { panic!("expected the native capture pin") };
+    fields(ok(run(&flags)), 0, "OBSERVATION_REPLAYED", &flags[7]);
+
+    let changed = evidence("Pilot");
+    ok(revise(&mut f.db, &f.users, &mut f.mission, "02", &changed));
+    let due = ok(f.db.evaluate(producer, &f.mission.scope, "evidence.read")).evaluated_at;
+    let human = issue(&mut f.db, "human");
+    let correction = ok(approved_schedule(&mut f.db, &f.users, &human, &f.mission, "operator-competition-correction",
+        &due, &f.users.producer.expires_at, Some(&f.plan.request)));
+    assert_eq!(ok(f.db.monitor(producer, &f.mission.scope, Command::Register {
+        request: &correction.request, action: &correction.action,
+    })).reason, "SCHEDULE_REGISTERED");
+
+    stage(capture(&workspace, &correction.request, None), &mut flags);
+    assert!(matches!(run(&flags), Err(err) if matches!(err.code, FaultCode::Conflict)));
+    stage(capture(&workspace, &correction.request, Some(predecessor)), &mut flags);
+    let successor = fields(ok(run(&flags)), 0, "OBSERVATION_RECORDED", &flags[7]);
+    let Value::Text(signal) = &successor["signal_sha256"] else { panic!("expected the briefing signal pin") };
+    let successor_retry = fields(ok(run(&flags)), 0, "OBSERVATION_REPLAYED", &flags[7]);
+    assert!(matches!(&successor_retry["signal_sha256"], Value::Text(retried) if retried == signal));
+    assert_eq!(integer(&mut f.observer(), "SELECT count(*) FROM monitor_captures"), 2);
+
+    let retained = std::fs::read(&competition).unwrap();
+    stage(briefing("other-workspace", signal), &mut flags);
+    assert!(!fields(ok(run(&flags)), 20, "SCOPE_MISMATCH", &flags[7]).contains_key("briefing"));
+    stage(briefing(&workspace, &"00".repeat(32)), &mut flags);
+    fields(ok(run(&flags)), 20, "SIGNAL_NOT_FOUND", &flags[7]);
+    stage(briefing(&workspace, signal), &mut flags);
+    let observed = fields(ok(run(&flags)), 0, "BRIEFING_OBSERVED", &flags[7]);
+    let exact = ok(WireV1::canonical_wire(&observed["briefing"], &limits()));
+    assert_eq!(hex(RawDigest::of(&exact).as_bytes()), *signal);
+    assert!(std::str::from_utf8(&exact).unwrap().contains("Pilot"));
+    assert_eq!(std::fs::read(&competition).unwrap(), retained);
+
+    let observer = issue(&mut f.db, "observer");
+    let independent = ok(crate::observe_competition::execute(&flags, &observer.secret));
+    fields(independent, 0, "BRIEFING_OBSERVED", &flags[7]);
+    let denied = ok(crate::observe_competition::execute(&flags, &human.secret));
+    assert!(!fields(denied, 20, "PERMISSION_NOT_GRANTED", &flags[7]).contains_key("briefing"));
+    ok(f.db.revoke_session(&f.users.producer.session_id));
+    assert!(!fields(ok(run(&flags)), 20, "SESSION_REVOKED", &flags[7]).contains_key("briefing"));
 }
 
 #[test]
@@ -196,6 +317,53 @@ fn operator_schedule_checks_closed_pins_and_reopens_the_native_capture() {
     ok(f.db.revoke_session(&f.users.producer.session_id));
     assert_eq!(observed(ok(run(&args, &secret)), 20, "SESSION_REVOKED", &args[5]), None);
     assert_eq!(integer(&mut f.observer(), "SELECT count(*) FROM monitor_captures"), 1);
+}
+
+#[test]
+fn operator_bounded_read_observes_one_exact_capture_and_refuses_revoked_access() {
+    let mut fixture = fixture();
+    let file = fixture.directory.join("bounded-read.json");
+    let packet = |workspace: &str| object([
+        ("schema", text("syneqis-intake-schedule-command/v1")),
+        ("operation", text("TICK_BOUNDED_READ")),
+        ("scope", object([
+            ("source_system", text(fixture.mission.scope.source_system.as_str())),
+            ("tenant", text(fixture.mission.scope.tenant.as_str())),
+            ("workspace", text(workspace)),
+        ])),
+        ("request_sha256", text(&hex(fixture.plan.request.as_bytes()))),
+    ]);
+    let workspace = fixture.mission.scope.workspace.as_ref().unwrap().as_str().to_owned();
+    let request = ok(WireV1::canonical_wire(&packet(&workspace), &limits()));
+    let foreign = ok(WireV1::canonical_wire(&packet("foreign-lab"), &limits()));
+    let session = hex(fixture.users.producer.secret.as_bytes());
+    let database = fixture.path.clone();
+    let observe = |command: &[u8], code, reason| {
+        std::fs::write(&file, command).unwrap();
+        let args = ["--db".to_owned(), database.to_str().unwrap().to_owned(),
+                    "--command".to_owned(), file.to_str().unwrap().to_owned(),
+                    "--command-sha256".to_owned(), hex(RawDigest::of(command).as_bytes())];
+        let reply = ok(crate::intake_schedule::execute(&args, session.as_bytes()));
+        assert_eq!(reply.exit_code, code);
+        let Value::Object(mut fields) = ok(WireV1::parse_strict(&reply.stdout_json.unwrap(), &limits()))
+            else { panic!("expected a structured bounded observation") };
+        assert!(matches!(&fields["reason"], Value::Text(value) if value == reason));
+        fields.remove("read_observation").expect("bounded observation field")
+    };
+    assert!(matches!(observe(&request, 20, "SCHEDULE_NOT_FOUND"), Value::Null));
+    assert_eq!(fixture.register().reason, "SCHEDULE_REGISTERED");
+    assert!(matches!(observe(&foreign, 20, "SCOPE_MISMATCH"), Value::Null));
+    assert_no_capture(&fixture);
+    let first = observe(&request, 0, "CAPTURED");
+    let Value::Object(fields) = &first else { panic!("missing observed capture") };
+    let source = b"Synthetic retained observation for a scheduled local read.";
+    assert!(matches!(&fields["payload_sha256"], Value::Text(pin) if pin == &hex(RawDigest::of(source).as_bytes())));
+    assert!(matches!(fields["payload_bytes"], Value::Integer(len) if len as usize == source.len()));
+    let retry = observe(&request, 0, "ALREADY_CAPTURED");
+    assert_eq!(ok(WireV1::canonical_wire(&retry, &limits())), ok(WireV1::canonical_wire(&first, &limits())));
+    ok(fixture.db.revoke_session(&fixture.users.producer.session_id));
+    assert!(matches!(observe(&request, 20, "SESSION_REVOKED"), Value::Null));
+    assert_eq!(integer(&mut fixture.observer(), "SELECT count(*) FROM monitor_captures"), 1);
 }
 
 #[test]

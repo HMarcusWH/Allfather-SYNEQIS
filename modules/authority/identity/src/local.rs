@@ -50,6 +50,7 @@ const SUPPORTED: &[&str] = &[
     "valkyrie.read", "valkyrie.register", "valkyrie.administer_contract",
     "evidence.read", "evidence.submit", "evidence.annotate", "mission.read", "mission.create", "mission.activate",
     "evidence.recover",
+    "evidence.case.manage", "evidence.case.respond", "evidence.case.review",
     "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review", "hmwh.assess",
     "arbiter.read", "arbiter.evaluate", "policy_change.propose", "approval.request_local_record", "approval.consume_local_record", "approval.revoke_local_record", "approval.read", "approval.decide_exact_artifact",
     "decision.read", "decision.verify_integrity", "replay.read", "intake.register_local_schedule", "release.publish_local",

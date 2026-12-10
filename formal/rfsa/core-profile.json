@@ -1,0 +1,6 @@
+{
+  "schema": "syneqis-rfsa-core-profile/v1",
+  "authority": "F1-F4-owner-epoch-sample-v1",
+  "export": "F5-T04-three-revision-denominator-v1",
+  "coverage": "F6-installed-export-observer-v1"
+}

@@ -17,6 +17,10 @@ fn main() -> ExitCode {
     let result = match args.split_first() {
         Some((command, inputs)) if command == "compute" => run(inputs, false),
         Some((command, inputs)) if command == "verify" => run(inputs, true),
+        Some((command, inputs)) if command == "compute-domain" => run_domain(inputs, DomainOp::Compute),
+        Some((command, inputs)) if command == "verify-domain" => run_domain(inputs, DomainOp::Verify),
+        Some((command, inputs)) if command == "domain-action" => run_domain(inputs, DomainOp::Action),
+        Some((command, inputs)) if command == "observe-domain-decision" => run_domain(inputs, DomainOp::Observe),
         _ => Err(fault(FaultCode::BadArguments)),
     };
     match result {
@@ -68,6 +72,47 @@ fn run(inputs: &[std::ffi::OsString], verify: bool) -> Outcome<Vec<u8>> {
             let mut store = RecordStore::open(Path::new(assessment))?;
             receipt.retain(&mut store)?;
         }
+    }
+    Ok(receipt.as_bytes().to_vec())
+}
+
+enum DomainOp {
+    Compute,
+    Verify,
+    Action,
+    Observe,
+}
+
+fn run_domain(inputs: &[std::ffi::OsString], mode: DomainOp) -> Outcome<Vec<u8>> {
+    let [assessment, authority, governance, inbox, population, population_pin, arguments @ ..] = inputs else {
+        return Err(fault(FaultCode::BadArguments));
+    };
+    let (expected, replay) = match (&mode, arguments) {
+        (DomainOp::Compute, []) => (None, None),
+        (DomainOp::Verify | DomainOp::Action, [expected]) => (Some(read_pin(expected)?), None),
+        (DomainOp::Observe, [expected, sequence, tip]) => {
+            let sequence = sequence.to_str().and_then(|value| value.parse::<i64>().ok())
+                .filter(|value| *value > 0).ok_or_else(|| fault(FaultCode::BadArguments))?;
+            (Some(read_pin(expected)?), Some((sequence, read_pin(tip)?)))
+        }
+        _ => return Err(fault(FaultCode::BadArguments)),
+    };
+    let secret = read_secret()?;
+    let raw = load(Path::new(population))?;
+    let mut source = Assessment::open(Path::new(authority), Path::new(governance), Path::new(inbox))?;
+    let receipt = source.compute_domain(&secret, FrozenInput { bytes: &raw, sha256: read_pin(population_pin)? })?;
+    let assessment = Path::new(assessment);
+    if let Some(expected) = expected {
+        let mut store = RecordStore::open_existing(assessment)?;
+        if let Some((sequence, tip)) = replay {
+            return source.observe_domain_decision(&secret, &receipt, &mut store, expected, sequence, &tip);
+        }
+        receipt.verify(&mut store, expected)?;
+        if matches!(mode, DomainOp::Action) {
+            return receipt.decision_action();
+        }
+    } else {
+        receipt.retain(&mut RecordStore::open(assessment)?)?;
     }
     Ok(receipt.as_bytes().to_vec())
 }

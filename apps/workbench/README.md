@@ -111,3 +111,62 @@ bin/syneqis-workbench --views "$work/cases/views.json" --history "$work/workbenc
 Open the case, inspect the exact action bytes and digests, and preview **Approve** or **Deny**. The confirmation binds that decision to the exact pending request and scoped view. At confirmation, `syneqis-cli approval-case` rechecks the independent actor, request entry, and native decision state under the N06 writer lock. N06 verifies the recorded receipt before returning it. An identical approved or denied retry returns the original receipt while its state and authority remain current. The local synthetic append remains a separate native operation.
 
 Run the installed workflow with `SYNEQIS_BIN_DIR="$install/bin" python3 -B apps/workbench/test_approval.py` and the pinned Rust toolchain on the path.
+
+## Discover approvals and evidence in a selected scope
+
+The host can configure a queue against an existing authority store or discover
+registered I01 evidence in one exact audience. Both use `--governance-session-stdin`.
+Choose the store paths and scope values from the local installation.
+
+```json
+{
+  "version": 1,
+  "views": [
+    {
+      "id": "pending-approvals",
+      "title": "Pending approvals",
+      "model": "approval-queue",
+      "arguments": {
+        "database": "authority.sqlite",
+        "scope": {"source_system": "demo", "tenant": "synthetic", "workspace": "council-lab"}
+      }
+    },
+    {
+      "id": "evidence-cases",
+      "title": "Evidence cases",
+      "model": "evidence-discovery",
+      "arguments": {
+        "history": "governance.sqlite",
+        "authority": "authority.sqlite",
+        "inbox": "inbox.sqlite",
+        "source-system": "demo",
+        "tenant": "synthetic",
+        "workspace": "council-lab",
+        "audience": "review-full"
+      }
+    }
+  ]
+}
+```
+
+The approval queue uses the current independent approval permission in the
+native store. It presents pending requests in pages of eight. Open one to
+verify the exact action, proposal citations, request SHA-256, and ledger
+entry. The selected case uses the same preview and confirmation as a fixed
+approval view. The approved local effect still uses the separate native
+consumption command. The queue checks request ledger positions through 2,048.
+
+The evidence view pages through current registered heads in the configured
+I01 scope and audience. It displays the selected receipt SHA-256. Opening a
+case performs a fresh native read and verifies that the discovery link still
+names the current receipt. Open the list again if a successor changes that
+receipt. The same signed review and challenge forms apply after discovery.
+
+For a direct native queue read, pass a `syneqis-approval-queue/v1` JSON request
+to `syneqis-cli approval-queue --db DB` over standard input. It includes the
+current hexadecimal `session`, exact `scope`, and either `operation` set to
+`LIST` with numeric `after` and `limit`, or `CASE` with `request_sha256`.
+The installed I01 service similarly accepts the `DISCOVER` action with no
+`case_id` and with a null or previously returned `after` case ID and numeric
+`limit`. These discovery operations return native case metadata under the
+same authority required to open the corresponding case.

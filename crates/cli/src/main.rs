@@ -29,6 +29,7 @@ mod approval_case;
 mod operator_decision;
 mod intake_demo;
 mod intake_schedule;
+mod observe_competition;
 mod release_demo;
 
 pub struct CliV1;
@@ -202,11 +203,13 @@ impl ApiA35A356E7C04 for CliV1 {
         let result = match argv.split_first().map(|(verb, args)| (verb.as_str(), args)) {
             Some(("intake-demo", args)) => intake_demo::run(args),
             Some(("intake-schedule", args)) => intake_schedule::run(args),
+            Some(("observe-competition", args)) => observe_competition::run(args),
             Some(("release-demo", args)) => release_demo::run(args),
             Some(("release-version-demo", args)) => release_demo::run_versioned(args),
             Some(("briefing-release-demo", args)) => release_demo::run_briefing(args),
             Some(("approval-demo", args)) => approval_demo::run(args),
             Some(("approval-case", args)) => approval_case::run(args),
+            Some(("approval-queue", args)) => approval_case::queue(args),
             Some(("operator-decision", args)) => operator_decision::run(args),
             Some(("approval-pending-demo", args)) => approval_demo::pending(args),
             Some(("adjudication-demo", args)) => adjudication_demo::run(args),

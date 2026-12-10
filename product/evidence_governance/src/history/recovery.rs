@@ -53,7 +53,7 @@ pub struct RecoveryResult {
     pub authority_position: i64,
 }
 
-fn absent(path: &Path) -> Outcome<()> {
+pub(crate) fn absent(path: &Path) -> Outcome<()> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(fault(FaultCode::Io)),
@@ -61,7 +61,7 @@ fn absent(path: &Path) -> Outcome<()> {
     }
 }
 
-fn closed(path: &Path) -> Outcome<()> {
+pub(crate) fn closed(path: &Path) -> Outcome<()> {
     for suffix in SIDECARS {
         let mut sidecar = path.as_os_str().to_owned();
         sidecar.push(suffix);
@@ -70,7 +70,7 @@ fn closed(path: &Path) -> Outcome<()> {
     Ok(())
 }
 
-fn pinned(path: &Path, expected: RawDigest) -> Outcome<Vec<u8>> {
+pub(crate) fn pinned(path: &Path, expected: RawDigest) -> Outcome<Vec<u8>> {
     closed(path)?;
     let before = file_id(path)?;
     // O_NOFOLLOW | O_NONBLOCK prevents following a replacement symlink or
@@ -101,10 +101,10 @@ fn pinned(path: &Path, expected: RawDigest) -> Outcome<Vec<u8>> {
     Ok(buffer)
 }
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new(parent: &Path) -> Outcome<Self> {
+    pub(crate) fn new(parent: &Path) -> Outcome<Self> {
         let id = OperatorId::new_v4().map_err(|_| fault(FaultCode::Io))?;
         let path = parent.join(format!(".syneqis-custody-{}", id.as_str()));
         fs::DirBuilder::new().mode(0o700).create(&path).map_err(|_| fault(FaultCode::Io))?;
@@ -118,7 +118,7 @@ impl Drop for Scratch {
     }
 }
 
-fn check_evaluation(
+pub(crate) fn check_evaluation(
     db: &mut SqliteSession, scope: &ProductScope, position: i64, permission: &str, actor: &str,
     generation: i64, policy: &[u8], time: &str, exact_time: bool,
 ) -> Outcome<()> {

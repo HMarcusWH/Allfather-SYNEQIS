@@ -14,3 +14,15 @@ syneqis-experiment-replay --db "$DB" --plan "$PLAN" \
 The `fixtures` list can be empty or contain up to 128 bindings. Each binding names a `dimension` (`R02-MCM`, `R02-RACR`, `R02-AEC` or `R02-OOL`), fixture `id`, planned `trial`, N21 `case`, and `lane` (`baseline` or `candidate`). Record `input_sha256` and `source_sha256` from the reviewer-controlled capture. Set `stdout_sha256` to the exact observed stdout pin, or null for a selected probe whose output was unavailable. The replay reconciles that pin with the N21 case, including a failed observation's original bytes. Keep the source, inputs and capture procedure with the plan. These declarations describe the scope of the supplied fixture.
 
 The report lists each dimension as `OBSERVED`, `UNOBSERVED`, `NOT_SELECTED` or `FIXTURE_BINDING_FAILED`. A pinned observation can have a failed N21 case status. An unplanned dimension carries no observation claim. Exit 0 means the fixed plan and all trial bindings replayed, including historically rejected trials. Exit 10 preserves verified rows and reports an unavailable trial or fixture binding mismatch. Invalid plans exit 20. This replay covers synthetic archival evidence. Experimental execution, resource closure and policy adoption retain their separate evidence.
+
+## Replay an executed fixture trial
+
+Use `syneqis-evolution run-fixtures` to run a fixed local comparison and retain
+the result, including resource-limit and invalid-input observations. Put the
+returned record digest in the independently retained experiment plan as for an
+imported trial. The R04 replay asks the installed N21 verifier to recompute the
+fixture observations and verify the original comparison. The report retains
+each executed trial's observations and limits alongside its outcome. Selected
+fixture bindings on an executed trial also check the retained runner and input
+digests. An execution with no bound analytical dimensions reports those
+dimensions as `NOT_SELECTED`.

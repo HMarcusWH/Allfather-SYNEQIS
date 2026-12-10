@@ -91,7 +91,8 @@ against an independently retained sequence and SHA-256.
 | Work | Entry point | Input |
 | --- | --- | --- |
 | Evidence review, challenge and exact approval | `syneqis-workbench`, `syneqis-evidence-governance`, `syneqis-cli approval-case` | Native recipient receipt or pending approval, exact history and host-operated N03 session |
-| Competition and outcome feedback | `syneqis-competition`, `syneqis-feedback` | Scoped local observations and the matching decision or effect snapshot |
+| Audit cases, findings and assigned tasks | `syneqis-evidence-governance cases`, `syneqis-assurance-views` | Current scoped evidence, immutable case predecessors and explicit retained view cuts |
+| Competition and outcome feedback | `syneqis-cli observe-competition`, `syneqis-feedback` | Scoped approved captures, exact source precedence and the matching decision or effect snapshot |
 | Temporal views and entity relationships | `syneqis-history`, `syneqis-eom` | Native evidence history, exact prefix and UTC window |
 | Fit and consent-aware outreach preparation | `syneqis-cli qualify-prospect`, `syneqis-cli prepare-outreach` | Pinned offer and signal records or a current consent cut and candidate text |
 | Audience-specific intelligence preview | `syneqis-intelligence-distribution` | Pinned local publication and its checked approvals and recipient observations |

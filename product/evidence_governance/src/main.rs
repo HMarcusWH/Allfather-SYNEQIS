@@ -20,6 +20,8 @@ const REPLY_SCHEMA: &str = "syneqis-i01-local-reply/v1";
 const INPUT_BYTES: u64 = 65_536;
 type Fields = BTreeMap<String, Value>;
 
+mod cases_cli;
+
 fn main() -> ExitCode {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     let reply = match arguments.as_slice() {
@@ -27,9 +29,18 @@ fn main() -> ExitCode {
         [operation, history, authority, inbox, archive] if operation == "recover" => {
             run_recovery(Path::new(history), Path::new(authority), Path::new(inbox), Path::new(archive))
         }
+        [operation, work, history, authority, inbox] if operation == "cases" => {
+            cases_cli::run(Path::new(work), Path::new(history), Path::new(authority), Path::new(inbox))
+        }
+        [operation, work, history, authority, inbox, archive, evidence_archive] if operation == "recover-cases" => {
+            cases_cli::recover(Path::new(work), Path::new(history), Path::new(authority), Path::new(inbox),
+                Path::new(archive), Path::new(evidence_archive))
+        }
         _ => {
             eprintln!("Usage: syneqis-evidence-governance HISTORY_DB AUTHORITY_DB INBOX_DB < REQUEST.json");
             eprintln!("       syneqis-evidence-governance recover NEW_HISTORY_DB AUTHORITY_DB INBOX_DB ARCHIVED_HISTORY < RECOVERY.json");
+            eprintln!("       syneqis-evidence-governance cases WORK_DB HISTORY_DB AUTHORITY_DB INBOX_DB < CASE_REQUEST.json");
+            eprintln!("       syneqis-evidence-governance recover-cases NEW_WORK_DB HISTORY_DB AUTHORITY_DB INBOX_DB ARCHIVED_WORK ARCHIVED_I01 < CASE_RECOVERY.json");
             return ExitCode::from(2);
         }
     };
@@ -90,11 +101,33 @@ fn run(history: &Path, authority: &Path, inbox: &Path) -> Outcome<Value> {
         return Err(error(FaultCode::Unsupported));
     }
     let action_name = string(fields, "action")?;
-    let case = string(fields, "case_id")?;
     let audience = Audience::parse(string(fields, "audience")?)?;
     let secret = SessionSecret::from_bytes(*RawDigest::from_hex(string(fields, "session")?)?.as_bytes());
     let scope = scope(value(fields, "scope")?)?;
     let mut service = Governance::open(history, authority, inbox)?;
+    if action_name == "DISCOVER" {
+        exact_count(fields, 7)?;
+        let after = match value(fields, "after")? {
+            Value::Null => None,
+            Value::Text(value) => Some(value.as_str()),
+            _ => return Err(error(FaultCode::Shape)),
+        };
+        let limit = u32::try_from(integer(value(fields, "limit")?)?).map_err(|_| error(FaultCode::Limit))?;
+        let page = service.discover(&secret, &scope, audience, after, limit)?;
+        let cases = page.heads.into_iter().map(|(case, head)| {
+            let expired = head.expired_at(&page.evaluated_at);
+            object([
+                ("case_id", text(&case)), ("position", Value::Integer(head.position)),
+                ("state", text(state(&head))), ("revision", text(head.evidence.revision.as_str())),
+                ("receipt_sha256", text(&hex(head.evidence.receipt_digest))),
+                ("evidence_status", text(&head.evidence.evidence_status)),
+                ("expired", Value::Bool(expired)),
+            ])
+        }).collect();
+        return Ok(object([("cases", Value::Array(cases)),
+                          ("after", page.after.map(Value::Text).unwrap_or(Value::Null))]));
+    }
+    let case = string(fields, "case_id")?;
     match action_name {
         "INSPECT" => {
             exact_count(fields, 6)?;
@@ -195,13 +228,17 @@ fn scope(value: &Value) -> Outcome<ProductScope> {
     })
 }
 
-fn event(event: Event) -> Outcome<Value> {
-    let state = match event.state {
+fn state(event: &Event) -> &'static str {
+    match event.state {
         State::PendingReview => "PENDING_REVIEW",
         State::Challenged => "CHALLENGED",
         State::Reviewed => "REVIEWED",
         State::Withdrawn => "WITHDRAWN",
-    };
+    }
+}
+
+fn event(event: Event) -> Outcome<Value> {
+    let state = state(&event);
     let evidence = event.evidence;
     let subject = WireV1::parse_strict(&evidence.subject, &Limits::hard())?;
     let receipt = WireV1::parse_strict(&evidence.exact_receipt, &Limits::hard())?;

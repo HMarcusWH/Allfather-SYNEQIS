@@ -22,6 +22,7 @@
     "syneqis-cli": {
       "path": "crates/cli",
       "requires": [
+        "syneqis-competition",
         "syneqis-configuration",
         "syneqis-export",
         "syneqis-history",
@@ -203,6 +204,7 @@
     "libsyneqis_verifier.rlib",
     "libsyneqis_wire.rlib",
     "syneqis-assessment",
+    "syneqis-assurance-views",
     "syneqis-cli",
     "syneqis-competition",
     "syneqis-configuration",
@@ -234,6 +236,7 @@
     "bin/syneqis-re2-check": "math/encabulator/verify_affine.py",
     "bin/syneqis-release-check": "modules/release/check_release.py",
     "bin/syneqis-rfsa-local-effect": "formal/rfsa/local_effect.py",
+    "bin/syneqis-rfsa-core": "formal/rfsa/core_witness.py",
     "bin/syneqis-software-queue": "analysis/artificial-life/simulate.py",
     "bin/syneqis-strategy-compare": "analysis/strategic-core/compare.py",
     "bin/syneqis-tpt": "analysis/transition-path/finite_chain.py",
@@ -263,6 +266,7 @@
     "share/syneqis/competition/README.md": "modules/intelligence/competition/README.md",
     "share/syneqis/configuration/README.md": "modules/governance/configuration/README.md",
     "share/syneqis/evidence-governance/README.md": "product/evidence_governance/README.md",
+    "share/syneqis/evidence-governance/assurance-views.md": "product/evidence_governance/assurance-views.md",
     "share/syneqis/encabulator/affine/goal.json": "math/encabulator/examples/affine/goal.json",
     "share/syneqis/encabulator/affine/policy.json": "math/encabulator/examples/affine/policy.json",
     "share/syneqis/encabulator/affine/proof.json": "math/encabulator/examples/affine/proof.json",
@@ -273,10 +277,12 @@
     "share/syneqis/entity-operating-model/README.md": "analysis/entity-operating-model/README.md",
     "share/syneqis/exchange/README.md": "product/exchange/recurring/README.md",
     "share/syneqis/evolution/README.md": "modules/evolution/README.md",
+    "share/syneqis/evolution/fixture_runner.py": "modules/evolution/fixture_runner.py",
     "share/syneqis/experiments/README.md": "research/experiments/README.md",
     "share/syneqis/feedback/README.md": "modules/intelligence/feedback/README.md",
     "share/syneqis/feedback/outcomes.json": "modules/intelligence/feedback/fixtures/outcomes.json",
     "share/syneqis/history/README.md": "modules/history/README.md",
+    "share/syneqis/intake/README.md": "modules/intake/monitoring/README.md",
     "share/syneqis/intelligence-distribution/README.md": "modules/intelligence/distribution/README.md",
     "share/syneqis/outreach/README.md": "modules/intelligence/outreach/README.md",
     "share/syneqis/ops/install_audit.py": "ops/product/install_audit.py",
@@ -306,6 +312,7 @@
     "share/syneqis/research/opica/README.md": "research/opica/README.md",
     "share/syneqis/rfsa/README.md": "formal/rfsa/README.md",
     "share/syneqis/rfsa/local-effect-model.json": "formal/rfsa/local-effect-model.json",
+    "share/syneqis/rfsa/core-profile.json": "formal/rfsa/core-profile.json",
     "share/syneqis/START-HERE.md": "docs/installed-development-build.md"
   }
 }

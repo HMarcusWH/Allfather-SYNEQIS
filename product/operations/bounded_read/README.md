@@ -1,5 +1,9 @@
 # Bounded local read replay
 
+After the owner registers a consumed one-shot intake action for an exact retained evidence revision, use its normal operator command with `operation` set to `TICK_BOUNDED_READ`. The command uses the authority database, the detached command SHA-256, and the current scoped operator session on standard input. The command shape is documented in the installed `share/syneqis/intake/README.md`.
+
+The read observes the native captured bytes and receipt inside the authorized writer transaction. The response has the source byte count, source SHA-256 and exact capture receipt SHA-256. A successful retry returns the original observation. A refused, expired or pending request supplies a null observation. Each request remains bounded to the single approved revision in the local record store.
+
 Run the following against a staged development installation using the retained installation manifest digest.
 
 ~~~sh

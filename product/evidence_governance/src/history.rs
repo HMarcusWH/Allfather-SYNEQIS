@@ -88,7 +88,7 @@ const SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
-const EVENT: &str = "position,predecessor,command_id,action,reason,actor,evaluated_at,
+pub(crate) const EVENT: &str = "position,predecessor,command_id,action,reason,actor,evaluated_at,
     authority_position,audience_authority_position,policy_generation,policy_digest,revision,
     subject,intent_id,binding_id,exact_receipt,receipt_digest,evidence_status,intake_state,
     expires_at,submitter,state,disposition";
@@ -264,6 +264,21 @@ impl History {
         rows.into_iter().map(decode).collect()
     }
 
+    pub fn heads(&mut self, scope: &[u8], audience: Audience, after: &str, limit: u32) -> Outcome<Vec<(String, Event)>> {
+        self.verify_inputs()?;
+        let query = format!("SELECT case_id,{EVENT} FROM governance_events e WHERE e.scope=?1 AND e.audience=?2
+            AND e.case_id>?3 AND NOT EXISTS (SELECT 1 FROM governance_events next WHERE next.predecessor=e.position)
+            ORDER BY e.case_id LIMIT ?4");
+        let rows = self.db.execute(&query, &[blob(scope), text(audience.as_str()), text(after), number(i64::from(limit))])?;
+        self.verify_inputs()?;
+        rows.into_iter().map(|row| {
+            let mut cells = row.into_iter();
+            let Some(SqlValue::Text(case)) = cells.next() else { return Err(fault(FaultCode::Storage)); };
+            syneqis_wire::Id::try_from_text(&case)?;
+            Ok((case, decode(cells.collect())?))
+        }).collect()
+    }
+
     pub fn append(&mut self, row: Row<'_, '_>) -> Outcome<i64> {
         if matches!(row.command.action, super::Action::Register(_) | super::Action::Supersede(_))
             && !self.db.execute(
@@ -313,7 +328,7 @@ impl History {
     }
 }
 
-fn schema_version(db: &mut SqliteSession) -> Outcome<i64> {
+pub(crate) fn schema_version(db: &mut SqliteSession) -> Outcome<i64> {
     let owner = pragma(db, "PRAGMA application_id")?;
     let version = pragma(db, "PRAGMA user_version")?;
     let objects = db.execute(

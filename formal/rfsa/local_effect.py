@@ -142,6 +142,9 @@ def fixed_point(rules):
             transitions += 1
             if after.effects > 1:
                 reason = "MULTIPLE_EFFECTS"
+            elif (after.phase == "APPROVED" and state.phase != "APPROVED"
+                  and (state.phase != "APPROVAL_REQUESTED" or action != "APPROVE" or not state.evidence_current)):
+                reason = "INVALID_APPROVAL_TRANSITION"
             elif after.effects > state.effects and (state.phase != "APPROVED" or not state.evidence_current or action != "CONSUME"):
                 reason = "WRITE_WITHOUT_EXACT_CURRENT_APPROVAL"
             elif (after.effects == 1) != (after.phase == "LOCAL_RECORD_WRITTEN"):

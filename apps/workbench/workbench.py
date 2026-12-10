@@ -31,11 +31,14 @@ if not (ASSETS / "workbench.css").is_file():
     ASSETS = SCRIPT.parent.parent / "share/syneqis/workbench"
     sys.path.insert(0, str(ASSETS))
 CSS = ASSETS / "workbench.css"
-from approval import APPROVAL_ACTIONS, Approval, ApprovalView
-from governance import ACTIONS, DISPOSITIONS, Governance, GovernanceView, Refusal
+from approval import APPROVAL_ACTIONS, Approval, ApprovalQueueView, ApprovalView
+from governance import ACTIONS, CASE_ID, DISPOSITIONS, EvidenceDiscoveryView, Governance, GovernanceView, Refusal
 
 MAX_FORM = 8192
 CASE_MODELS = {"governance": "Governed evidence case", "approval": "Synthetic approval case"}
+DISCOVERY_MODELS = {"approval-queue": "Pending approvals", "evidence-discovery": "Governed evidence"}
+DISCOVERY_ROUTE = r"find/([a-z][a-z0-9-]{0,62})"
+DISCOVERY_SELECTOR = r"([0-9a-f]{2,256}(?:-[0-9a-f]{64})?)"
 READ_MODELS = {
     "record": ("Native record", "syneqis-cli", "record-inspect", ("db", "identity"), ("db", "identity")),
     "access": (
@@ -103,6 +106,10 @@ class View:
             return GovernanceView.load(view_id, title, raw, directory)
         if model == "approval":
             return ApprovalView.load(view_id, title, raw, directory)
+        if model == "approval-queue":
+            return ApprovalQueueView.load(view_id, title, raw, directory)
+        if model == "evidence-discovery":
+            return EvidenceDiscoveryView.load(view_id, title, raw, directory)
         _, program, verb, flags, paths = READ_MODELS[model]
         if set(arguments) != set(flags):
             raise ValueError(f"View {view_id} must supply the exact native arguments.")
@@ -253,6 +260,11 @@ def page(prefix, title, body):
 def dashboard(prefix, views, history):
     items = []
     for view in views.values():
+        if view.model in DISCOVERY_MODELS:
+            label = DISCOVERY_MODELS[view.model]
+            items.append(f'''<li><div><h3>{escape(view.title)}</h3><span>{label}</span></div>
+<a href="{prefix}/find/{view.id}">Open {label.lower()}</a></li>''')
+            continue
         if view.model in CASE_MODELS:
             items.append(f'''<li><div><h3>{escape(view.title)}</h3><span>{CASE_MODELS[view.model]}</span></div>
 <a href="{prefix}/case/{view.id}">Open case</a></li>''')
@@ -300,11 +312,41 @@ def facts(fields):
                              for label, value in fields) + "</dl>"
 
 
+def case_target(prefix, view):
+    return f"{prefix}/{view.route or f'case/{view.id}'}"
+
+
+def discovery_page(prefix, view, rows, after):
+    base = f"{prefix}/find/{view.id}"
+    entries = []
+    for row in rows:
+        if view.model == "approval-queue":
+            label = row["proposal_id"]
+            selector = row["request_sha256"]
+            detail = f"Expires at {row['case']['expires_at']}"
+            state = "Pending"
+        else:
+            label = row["case_id"]
+            selector = f"{label.encode('ascii').hex()}-{row['receipt_sha256']}"
+            detail = f"Revision {row['revision']} · {row['receipt_sha256']}"
+            state = row["state"].replace("_", " ").capitalize() + (" · Expired" if row["expired"] else "")
+        entries.append(f'''<li><div><a href="{base}/case/{selector}">{escape(label)}</a>
+<p>{escape(detail)}</p></div><span>{escape(state)}</span></li>''')
+    heading = facts((("Scope", " / ".join(view.scope[key] for key in ("source_system", "tenant", "workspace"))),))
+    if view.model == "evidence-discovery":
+        heading += facts((("Audience", view.audience),))
+    page_rows = f'<ul>{"".join(entries)}</ul>' if entries else '<p class="empty">No matching cases on this page.</p>'
+    cursor = after if isinstance(after, int) else after.encode("ascii").hex() if after is not None else None
+    more = f'<p><a href="{base}?after={cursor}">Next page</a></p>' if cursor is not None else ""
+    return page(prefix, view.title, f'''{heading}<section><h2>{DISCOVERY_MODELS[view.model]}</h2>
+{page_rows}{more}</section>''')
+
+
 def case_page(prefix, view, current, events, governance):
     head = current["head"]
     if head is None:
         return page(prefix, view.title, "<p>Native I01 has no registered revision for this case.</p>")
-    case = f"{prefix}/case/{view.id}"
+    case = case_target(prefix, view)
     evidence = head["evidence"]
     scope = " / ".join(view.scope.values())
     state = head["state"].replace("_", " ").capitalize()
@@ -352,7 +394,7 @@ def case_page(prefix, view, current, events, governance):
 
 def confirmation_page(prefix, view, command, governance):
     basis = command["basis"]
-    case = f"{prefix}/case/{view.id}"
+    case = case_target(prefix, view)
     details = facts((
         ("Case", view.case_id), ("Audience", view.audience),
         ("Action", ACTIONS[command["action"]]), ("Disposition", DISPOSITIONS.get(command["details"], "—")),
@@ -372,7 +414,7 @@ def result_page(prefix, view, event, replay):
         ("Receipt SHA-256", event["evidence"]["receipt_sha256"]),
     ))
     return page(prefix, "Existing action read back" if replay else "Evidence action recorded",
-                f'{details}<p><a href="{prefix}/case/{view.id}">Return to case</a></p>')
+                f'{details}<p><a href="{case_target(prefix, view)}">Return to case</a></p>')
 
 
 def approval_artifact(view, adapter):
@@ -383,7 +425,12 @@ def approval_artifact(view, adapter):
         ("Action SHA-256", view.binding["action_sha256"]), ("Request SHA-256", view.binding["request_sha256"]),
     ))
     representation, raw = adapter.action_text(view)
-    return f'{details}<details open><summary>Exact action bytes · {representation}</summary><pre>{escape(raw)}</pre></details>'
+    citations = ""
+    if view.citations:
+        citations = "<section><h2>Exact proposal citations</h2>" + facts(
+            (f"{reference} · {version}", evidence) for reference, version, evidence in view.citations
+        ) + "</section>"
+    return f'{details}<details open><summary>Exact action bytes · {representation}</summary><pre>{escape(raw)}</pre></details>{citations}'
 
 
 def approval_page(prefix, view, case, adapter):
@@ -395,7 +442,8 @@ def approval_page(prefix, view, case, adapter):
     actions = ""
     if case["state"] == "APPROVAL_REQUESTED" and not case["expired"]:
         basis = escape(adapter.sign(adapter.basis(view, case)))
-        actions = "".join(f'''<form method="post" action="{prefix}/case/{view.id}/prepare">
+        target = case_target(prefix, view)
+        actions = "".join(f'''<form method="post" action="{target}/prepare">
 <input type="hidden" name="basis" value="{basis}"><input type="hidden" name="action" value="{action}">
 <button>Preview {label.lower()}</button></form>''' for action, label in APPROVAL_ACTIONS.items())
     receipt = escape(json.dumps(case["entry"], indent=2, sort_keys=True))
@@ -406,7 +454,7 @@ def approval_page(prefix, view, case, adapter):
 def approval_confirmation(prefix, view, command, adapter):
     action = APPROVAL_ACTIONS[command["action"]]
     basis = command["basis"]
-    target = f"{prefix}/case/{view.id}"
+    target = case_target(prefix, view)
     details = facts((("Decision", action), ("Request ledger sequence", basis["sequence"]),
                      ("Request ledger SHA-256", basis["request_entry_sha256"])))
     token = escape(adapter.sign(command))
@@ -423,7 +471,7 @@ def approval_result(prefix, view, case, reason):
         ("Verified ledger SHA-256", case["entry_sha256"]),
     ))
     title = "Existing decision read back" if reason == "ALREADY_RECORDED" else "Approval decision recorded"
-    return page(prefix, title, f'{details}<p><a href="{prefix}/case/{view.id}">Return to case</a></p>')
+    return page(prefix, title, f'{details}<p><a href="{case_target(prefix, view)}">Return to case</a></p>')
 
 
 class Workbench(ThreadingHTTPServer):
@@ -478,6 +526,12 @@ class Handler(BaseHTTPRequestHandler):
         case = re.fullmatch(r"case/([a-z][a-z0-9-]{0,62})(?:\?after=([0-9]{1,18}))?", route)
         if case is not None:
             return self.get_case(case[1], int(case[2] or 0))
+        case = re.fullmatch(DISCOVERY_ROUTE + "/case/" + DISCOVERY_SELECTOR + r"(?:\?after=([0-9]{1,18}))?", route)
+        if case is not None:
+            return self.get_case(case[1], int(case[3] or 0), case[2])
+        discovery = re.fullmatch(DISCOVERY_ROUTE + r"(?:\?after=([0-9a-f]{1,256}))?", route)
+        if discovery is not None:
+            return self.get_discovery(discovery[1], discovery[2])
         match = re.fullmatch(r"(history|evidence)/([1-9][0-9]{0,17})", route)
         if match is None:
             self.problem(404, "Workbench view not found.")
@@ -502,12 +556,53 @@ class Handler(BaseHTTPRequestHandler):
             raise Refusal(404, "Workbench case not found.")
         return view
 
-    def get_case(self, view_id, after):
+    def discovery_view(self, view_id):
+        view = self.server.views.get(view_id)
+        if view is None or view.model not in DISCOVERY_MODELS:
+            raise Refusal(404, "Workbench discovery view not found.")
+        return view
+
+    @staticmethod
+    def decode_case(value):
         try:
-            view = self.case_view(view_id)
+            decoded = bytes.fromhex(value).decode("ascii")
+        except (UnicodeError, ValueError) as error:
+            raise Refusal(404, "Evidence case not found.") from error
+        if not CASE_ID.fullmatch(decoded):
+            raise Refusal(404, "Evidence case not found.")
+        return decoded
+
+    def get_discovery(self, view_id, cursor):
+        try:
+            view = self.discovery_view(view_id)
+            if view.model == "approval-queue":
+                if cursor is not None and (not re.fullmatch(r"[0-9]{1,4}", cursor) or int(cursor) > 2048):
+                    raise Refusal(404, "Approval queue page not found.")
+                rows, next_page = self.server.approval.queue(view, "LIST", after=int(cursor or 0), limit=8)
+            else:
+                after = self.decode_case(cursor) if cursor is not None else None
+                rows, next_page = self.server.governance.discover(view, after)
+            self.send(200, discovery_page(self.server.prefix, view, rows, next_page))
+        except Refusal as error:
+            self.problem(error.status, str(error))
+
+    def selected_case(self, view_id, selector):
+        if selector is None:
+            return self.case_view(view_id), None
+        view = self.discovery_view(view_id)
+        if view.model == "approval-queue" and HEX.fullmatch(selector):
+            return self.server.approval.queue(view, "CASE", request_sha256=selector)
+        if view.model == "evidence-discovery" and "-" in selector:
+            case, receipt = selector.split("-", 1)
+            return view.selected(self.decode_case(case), receipt), None
+        raise Refusal(404, "Workbench case not found.")
+
+    def get_case(self, view_id, after, selector=None):
+        try:
+            view, discovered = self.selected_case(view_id, selector)
             if view.model == "approval":
                 approval = self.server.approval
-                current, _ = approval.call(view, "INSPECT")
+                current = discovered if discovered is not None else approval.call(view, "INSPECT")[0]
                 self.send(200, approval_page(self.server.prefix, view, current, approval), form_page=True)
                 return
             governance = self.server.governance
@@ -531,9 +626,11 @@ class Handler(BaseHTTPRequestHandler):
             raise Refusal(400, "Duplicate action form field.")
         return dict(fields)
 
-    def post_case(self, view_id, step):
+    def post_case(self, view_id, step, selector=None):
         try:
-            view = self.case_view(view_id)
+            if selector is not None and self.headers.get("Origin") != f"http://{self.server.host}":
+                raise Refusal(403, "Case request refused.")
+            view, _ = self.selected_case(view_id, selector)
             if view.model == "approval":
                 if self.headers.get("Origin") != f"http://{self.server.host}":
                     raise Refusal(403, "Approval request refused.")
@@ -591,12 +688,15 @@ class Handler(BaseHTTPRequestHandler):
         case = re.fullmatch(r"case/([a-z][a-z0-9-]{0,62})/(prepare|confirm)", route)
         if case is not None:
             return self.post_case(case[1], case[2])
+        case = re.fullmatch(DISCOVERY_ROUTE + "/case/" + DISCOVERY_SELECTOR + r"/(prepare|confirm)", route)
+        if case is not None:
+            return self.post_case(case[1], case[3], case[2])
         if self.headers.get("Content-Length", "0") != "0":
             self.problem(403, "Inspection request refused.")
             return
         match = re.fullmatch(r"observe/([a-z][a-z0-9-]{0,62})", route)
         view = self.server.views.get(match[1]) if match is not None else None
-        if view is None or view.model in CASE_MODELS:
+        if view is None or view.model in CASE_MODELS or view.model in DISCOVERY_MODELS:
             self.problem(404, "Workbench view not found.")
             return
         try:
@@ -629,7 +729,7 @@ def main():
         views = load_views(args.views.resolve(), args.bin_dir.resolve())
         governance, approval = None, None
         models = {view.model for view in views.values()}
-        if models.intersection(CASE_MODELS):
+        if models.intersection(CASE_MODELS) or models.intersection(DISCOVERY_MODELS):
             if not args.governance_session_stdin:
                 raise ValueError("Governed views require --governance-session-stdin.")
             if sys.stdin.isatty():
@@ -638,9 +738,9 @@ def main():
                 session = sys.stdin.buffer.readline(66).decode("ascii").removesuffix("\n")
             if not HEX.fullmatch(session):
                 raise ValueError("Expected one current N03 session credential.")
-            if "governance" in models:
+            if models.intersection({"governance", "evidence-discovery"}):
                 governance = Governance(resolved_file("syneqis-evidence-governance", args.bin_dir.resolve()), session)
-            if "approval" in models:
+            if models.intersection({"approval", "approval-queue"}):
                 approval = Approval(resolved_file("syneqis-cli", args.bin_dir.resolve()), session)
         initialize_history(args.history)
         with Workbench(args.port, views, args.history, governance, approval) as server:

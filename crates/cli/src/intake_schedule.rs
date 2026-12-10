@@ -17,7 +17,9 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
             ("usage", text("syneqis-cli intake-schedule --db DB --command FILE --command-sha256 HEX")),
             ("session", text("Read the current operator session as lowercase hex from stdin.")),
             ("schema", text("syneqis-intake-schedule-command/v1")),
-            ("operations", Value::Array(["REGISTER", "TICK", "TICK_OCCURRENCE"].into_iter().map(text).collect())),
+            ("operations", Value::Array([
+                "REGISTER", "TICK", "TICK_OCCURRENCE", "TICK_BOUNDED_READ",
+            ].into_iter().map(text).collect())),
         ]));
     }
     execute(args, io::stdin().lock())
@@ -60,7 +62,7 @@ pub(super) fn execute(args: &[String], session_input: impl Read) -> Outcome<CliR
             action = RawDigest::from_hex(string(&input, "action_sha256")?)?;
             Command::Register { request: &request, action: &action }
         }
-        "TICK" if input.len() == 4 => Command::Tick { request: &request },
+        "TICK" | "TICK_BOUNDED_READ" if input.len() == 4 => Command::Tick { request: &request },
         "TICK_OCCURRENCE" if input.len() == 5 => {
             let Some(Value::Integer(number)) = input.get("occurrence") else {
                 return Err(fault(FaultCode::Shape));
@@ -76,11 +78,17 @@ pub(super) fn execute(args: &[String], session_input: impl Read) -> Outcome<CliR
     let secret = std::str::from_utf8(&secret).map_err(|_| fault(FaultCode::Encoding))?;
     let secret = RawDigest::from_hex(secret.strip_suffix('\n').unwrap_or(secret))?;
     let session = SessionSecret::from_bytes(*secret.as_bytes());
-    let finding = LocalAuthority::open(db)?.monitor(&session, &scope, command)?;
+    let bounded_read = operation == "TICK_BOUNDED_READ";
+    let mut authority = LocalAuthority::open(db)?;
+    let (finding, capture) = if bounded_read {
+        authority.monitor_with_capture(&session, &scope, command)?
+    } else {
+        (authority.monitor(&session, &scope, command)?, None)
+    };
 
     let accepted = matches!(finding.reason.as_str(), "SCHEDULE_REGISTERED" | "ALREADY_REGISTERED"
         | "CAPTURED" | "ALREADY_CAPTURED" | "NOT_DUE" | "SCHEDULE_EXPIRED" | "OCCURRENCE_EXPIRED");
-    let mut reply = success(object([
+    let Value::Object(mut result) = object([
         ("schema", text("syneqis-intake-schedule-result/v1")),
         ("operation", text(operation)),
         ("command_sha256", text(&hex(pin.as_bytes()))),
@@ -88,7 +96,16 @@ pub(super) fn execute(args: &[String], session_input: impl Read) -> Outcome<CliR
         ("authority_position", Value::Integer(finding.authority_position)),
         ("reason", Value::Text(finding.reason)),
         ("capture_sha256", finding.capture_sha256.map(|digest| text(&hex(digest.as_bytes()))).unwrap_or(Value::Null)),
-    ]))?;
+    ]) else { unreachable!("result is an object") };
+    if bounded_read {
+        let observation = capture.map(|item| object([
+            ("payload_sha256", text(&hex(RawDigest::of(&item.payload).as_bytes()))),
+            ("payload_bytes", Value::Integer(item.payload.len() as i64)),
+            ("receipt_sha256", text(&hex(RawDigest::of(&item.receipt).as_bytes()))),
+        ])).unwrap_or(Value::Null);
+        result.insert("read_observation".to_owned(), observation);
+    }
+    let mut reply = success(Value::Object(result))?;
     if !accepted {
         reply.exit_code = 20;
     }

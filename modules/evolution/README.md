@@ -37,4 +37,46 @@ syneqis-evolution replay --db "$DB" --trial "$TRIAL" \
   --record-sha256 "$RETAINED_RECORD_SHA256"
 ```
 
-Replay checks the exact stored revision and recomputes the comparison from its original inputs. When running `evaluate.py` from a source checkout, supply `--cli <path-to-installed-syneqis-cli>` before the subcommand. Use local synthetic fixtures. This bounded comparison covers the fixed decision and evidence trail. Candidate execution and resource closure have separate N21/R04 evidence.
+Replay checks the exact stored revision and recomputes the comparison from its original inputs. When running the capture-import commands in `evaluate.py` from a source checkout, supply `--cli <path-to-installed-syneqis-cli>` before the subcommand. Use local synthetic fixtures.
+
+## Run a bounded fixture locally
+
+The installed runner evaluates the same pinned comparison directly with
+allowlisted arithmetic and keeps its observations in the native revision store.
+Retain the comparison and execution plan digests independently. The execution
+plan schema is `syneqis-evolution-fixture-plan/v1`, with `comparison_sha256`
+and `lanes`. The lanes are `baseline` and `candidate`. Each lane names its
+comparison `revision` and supplies a `probes` object containing exactly the
+comparison's probe names. Both labels bind the inputs to the comparison. The
+runner executes the installed fixture implementation on both lanes.
+
+Each probe contains a versioned `method`, its `arguments`, and `max_steps` from
+0 through 64. `integer-mean-v1` takes a `values` vector and returns `total`,
+`count` and a reduced `numerator` and `denominator`. `integer-dot-product-v1`
+takes equally sized `left` and `right` vectors and returns `value`. Vectors
+have one through 64 signed integers in the range from −1,000,000 to 1,000,000.
+One step counts one value or paired product. Both lanes run independently.
+
+```sh
+syneqis-evolution run-fixtures --db "$DB" --trial "$TRIAL" \
+  --plan "$PLAN" --plan-sha256 "$PLAN_SHA256" \
+  --execution "$EXECUTION" --execution-sha256 "$EXECUTION_SHA256"
+```
+
+The comparison can select paths such as `["result","numerator"]`. Outputs
+have exit 0 for `COMPLETED`, 20 for mathematical input outside the fixture
+domain, and 75 for `STEP_LIMIT`. A limit rejection performs no partial
+calculation. A successful command retains the trial whether its fixed
+comparison passed or failed. Malformed or unpinned plans refuse before writing.
+There are at most 16 probes, and each original plan and lane's encoded
+observations have the existing 8,192-byte limit.
+
+The record binds its original plans, lane observations, fixture source digest,
+per-probe input and output pins and resource outcome. An exact retry returns
+the same native record. Reusing the trial identifier with changed bytes conflicts.
+Use the corresponding installed runner to replay an executed trial.
+Replay recomputes both lanes and compares the output and comparison with the
+retained record. Add `--include-execution` to the replay command to expose the
+observed fixture statements. The fixed comparison result is trial evidence.
+Independent qualification, arbitrary revision execution and policy adoption
+retain separate evidence.

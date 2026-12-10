@@ -1,18 +1,20 @@
 //! Reproducible product-local assessment of frozen evidence populations.
 #![forbid(unsafe_code)]
 
+mod domains;
 mod population;
 mod reconciliation;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use population::{Population, ReviewLink};
 use syneqis_evidence_governance::{Event, Governance, State};
-use syneqis_identity::local::{LocalAuthority, SessionSecret};
-use syneqis_kernel::RawDigest;
+use syneqis_identity::local::{Evaluation, LocalAuthority, SessionSecret};
+use syneqis_kernel::{ProductScope, RawDigest};
 use syneqis_recipient::governed_review::{Audience, Disposition};
 use syneqis_storage::records::{ImportRecord, RecordStore};
+use syneqis_storage::SqliteSession;
 use syneqis_wire::{
     ApiC3938B54D1E7, Fault, FaultCode, Limits, NativeRef, Outcome, Timestamp, Value,
     WireRead, WireV1,
@@ -37,15 +39,27 @@ impl FrozenInput<'_> {
 pub struct Assessment {
     authority: LocalAuthority,
     governance: Governance,
+    history_path: PathBuf,
 }
 
 impl Assessment {
     pub fn open(authority: &Path, governance: &Path, inbox: &Path) -> Outcome<Self> {
-        let governance = Governance::open(governance, authority, inbox)?;
+        let service = Governance::open(governance, authority, inbox)?;
         Ok(Self {
             authority: LocalAuthority::open(authority)?,
-            governance,
+            governance: service,
+            history_path: governance.canonicalize().map_err(|_| fault(FaultCode::Io))?,
         })
+    }
+
+    fn reserve_history_cut(&self) -> Outcome<SqliteSession> {
+        let mut history = SqliteSession::open(&self.history_path)?;
+        // Use the writer's I01-before-N03 order. A writer that already obtained
+        // its action timestamp must finish before the cut can be observed. New
+        // writers wait without obtaining their N03 timestamp. The reservation
+        // makes no history writes and drops on every return path.
+        history.execute("BEGIN IMMEDIATE", &[])?;
+        Ok(history)
     }
 
     /// Recompute a descriptive evidence-coverage metric over one frozen cut.
@@ -58,22 +72,8 @@ impl Assessment {
     ) -> Outcome<AssessmentReceipt> {
         let input = Population::parse(&population.parse()?)?;
         let report_value = report.parse()?;
-        let read = self.authority.evaluate(session, &input.scope, "evidence.read")?;
-        let audience_permission = match input.audience {
-            Audience::Full => "recipient.review.full",
-            Audience::Limited => "recipient.review.limited",
-        };
-        let audience = self.authority.evaluate(session, &input.scope, audience_permission)?;
-        if !read.may_request()
-            || !audience.may_request()
-            || read.actor != audience.actor
-            || read.policy_digest != audience.policy_digest
-            || read.generation != audience.generation
-            || read.scope != input.scope
-            || audience.scope != input.scope
-        {
-            return Err(fault(FaultCode::Scope));
-        }
+        let _history_cut = self.reserve_history_cut()?;
+        let read = self.authorize(session, &input.scope, input.audience)?;
         if input.end.as_str() > read.evaluated_at.as_str() {
             return Err(fault(FaultCode::InconsistentCut));
         }
@@ -85,7 +85,7 @@ impl Assessment {
             let evidence = control
                 .review
                 .as_ref()
-                .map(|link| self.review(session, &input, link))
+                .map(|link| self.review(session, &input.scope, input.audience, &input.end, link))
                 .transpose()?;
             let status = match (&control.applicable, &evidence) {
                 (false, _) => "EXCLUDED",
@@ -136,15 +136,38 @@ impl Assessment {
         })
     }
 
+    fn authorize(
+        &mut self, session: &SessionSecret, scope: &ProductScope, audience: Audience,
+    ) -> Outcome<Evaluation> {
+        let read = self.authority.evaluate(session, scope, "evidence.read")?;
+        let permission = match audience {
+            Audience::Full => "recipient.review.full",
+            Audience::Limited => "recipient.review.limited",
+        };
+        let audience = self.authority.evaluate(session, scope, permission)?;
+        if !read.may_request()
+            || !audience.may_request()
+            || read.actor != audience.actor
+            || read.policy_digest != audience.policy_digest
+            || read.generation != audience.generation
+            || read.scope != *scope
+            || audience.scope != *scope
+        {
+            return Err(fault(FaultCode::Scope));
+        }
+        Ok(read)
+    }
+
     fn review(
         &mut self,
         session: &SessionSecret,
-        population: &Population,
+        scope: &ProductScope,
+        audience: Audience,
+        end: &Timestamp,
         link: &ReviewLink,
     ) -> Outcome<Event> {
         let mut events = self.governance.history(
-            session, &population.scope, population.audience, &link.case_id,
-            link.position - 1, 2,
+            session, scope, audience, &link.case_id, link.position - 1, 2,
         )?.into_iter();
         let event = events.next().ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;
         if event.position != link.position || event.evidence.receipt_digest != link.receipt {
@@ -153,12 +176,100 @@ impl Assessment {
         if event.evidence.binding_id != link.predicate {
             return Err(fault(FaultCode::Identity));
         }
-        if event.evaluated_at.as_str() >= population.end.as_str()
-            || events.next().is_some_and(|next| next.evaluated_at.as_str() < population.end.as_str())
+        if event.evaluated_at.as_str() >= end.as_str()
+            || events.next().is_some_and(|next| next.evaluated_at.as_str() < end.as_str())
         {
             return Err(fault(FaultCode::InconsistentCut));
         }
         Ok(event)
+    }
+
+    /// Recompute a local domain assessment from its exact requested population.
+    pub fn compute_domain(
+        &mut self, session: &SessionSecret, population: FrozenInput<'_>,
+    ) -> Outcome<DomainReceipt> {
+        let value = population.parse()?;
+        let input = domains::Population::parse(&value)?;
+        let _history_cut = self.reserve_history_cut()?;
+        let read = self.authorize(session, &input.scope, input.audience)?;
+        if input.cut.end.as_str() > read.evaluated_at.as_str() {
+            return Err(fault(FaultCode::InconsistentCut));
+        }
+
+        let mut rows = Vec::new();
+        let mut states = BTreeMap::<&str, i64>::new();
+        for (subject, member) in &input.members {
+            let mut observed = Vec::new();
+            let mut evidence = BTreeMap::new();
+            for (role, citation) in &member.evidence {
+                let event = self.review(session, &input.scope, input.audience, &input.cut.end, citation)?;
+                let status = evidence_status(&event, &input.cut.end);
+                evidence.insert(role.as_str(), status);
+                observed.push(object([
+                    ("role", text(role)), ("case", text(&citation.case_id)),
+                    ("status", text(status)), ("provenance", provenance(&event)?),
+                ]));
+            }
+            let outcome = input.domain.assess(member.facts, &input.cut, &evidence)?;
+            *states.entry(outcome.state).or_default() += 1;
+            rows.push(object([
+                ("subject", text(subject)), ("state", text(outcome.state)),
+                ("details", outcome.details), ("evidence", Value::Array(observed)),
+            ]));
+        }
+        let identity = input.scope.record_ref(
+            "EVIDENCE", &format!("i02-domain:{}:{}", input.domain.ip(), input.id), &input.revision,
+            &Limits::hard(),
+        )?;
+        let basis = input.scope.record_ref(
+            "EVIDENCE", &format!("i02-basis:{}:{}", input.domain.ip(), input.id), &input.revision,
+            &Limits::hard(),
+        )?;
+        let content = object([
+            ("schema", text("syneqis-assessment-domain-receipt/v1")),
+            ("identity", identity_json(&identity)?), ("basis", identity_json(&basis)?),
+            ("integration", text(input.domain.ip())), ("grain", text(input.domain.grain())),
+            ("audience", text(input.audience.as_str())), ("catalogue_edition", text(&input.edition)),
+            ("window_start", text(input.cut.start.as_str())), ("window_end", text(input.cut.end.as_str())),
+            ("population_sha256", text(&hex(population.sha256))),
+            ("population_count", Value::Integer(input.members.len() as i64)),
+            ("counts_by_state", Value::Object(states.into_iter().map(|(state, n)| (state.to_owned(), Value::Integer(n))).collect())),
+            ("members", Value::Array(rows)), ("native_assessment", text("NOT_ASSESSED")),
+        ]);
+        Ok(DomainReceipt {
+            receipt: AssessmentReceipt { identity, bytes: WireV1::canonical_wire(&content, &Limits::hard())? },
+            basis,
+            raw: population.bytes.to_vec(),
+            scope: input.scope,
+        })
+    }
+
+    /// Observe the existing approved local record pinned to this assessment.
+    /// The caller verifies the exact retained receipt before this readback.
+    pub fn observe_domain_decision(
+        &mut self, session: &SessionSecret, receipt: &DomainReceipt, store: &mut RecordStore,
+        expected: RawDigest, sequence: i64, tip: &RawDigest,
+    ) -> Outcome<Vec<u8>> {
+        receipt.verify(store, expected)?;
+        let history = self.authority.verify_decision_history(session, &receipt.scope, sequence, tip)?;
+        let raw = history.entry.filter(|_| history.reason == "VERIFIED")
+            .ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;
+        let entry = WireV1::parse_strict(&raw, &Limits::hard())?;
+        let fields = fields(&entry, 12)?;
+        let action = RawDigest::of(&receipt.decision_action()?);
+        if string(fields, "event")? != "LOCAL_RECORD_WRITTEN" {
+            return Err(fault(FaultCode::InvalidTransition));
+        }
+        if RawDigest::from_hex(string(fields, "effect_sha256")?)? != action {
+            return Err(fault(FaultCode::Identity));
+        }
+        WireV1::canonical_wire(&object([
+            ("schema", text("syneqis-assessment-domain-decision-observation/v1")),
+            ("identity", identity_json(&receipt.receipt.identity)?),
+            ("assessment_sha256", text(&hex(expected))), ("action_sha256", text(&hex(action))),
+            ("ledger_entry_sha256", text(&hex(*tip))), ("entry", entry),
+            ("native_assessment", text("NOT_ASSESSED")),
+        ]), &Limits::hard())
     }
 }
 
@@ -166,6 +277,54 @@ impl Assessment {
 pub struct AssessmentReceipt {
     identity: NativeRef,
     bytes: Vec<u8>,
+}
+
+/// A checked assessment and the exact source population it interpreted.
+pub struct DomainReceipt {
+    receipt: AssessmentReceipt,
+    basis: NativeRef,
+    raw: Vec<u8>,
+    scope: ProductScope,
+}
+
+impl DomainReceipt {
+    pub fn as_bytes(&self) -> &[u8] {
+        self.receipt.as_bytes()
+    }
+
+    pub fn sha256(&self) -> RawDigest {
+        self.receipt.sha256()
+    }
+
+    pub fn retain(&self, store: &mut RecordStore) -> Outcome<()> {
+        store.import(&[
+            ImportRecord { reference: self.basis.canonical_wire_bytes(), payload: &self.raw },
+            ImportRecord { reference: self.receipt.identity.canonical_wire_bytes(), payload: self.as_bytes() },
+        ], &Limits::hard())?;
+        Ok(())
+    }
+
+    pub fn verify(&self, store: &mut RecordStore, expected: RawDigest) -> Outcome<()> {
+        self.receipt.verify(store, expected)?;
+        let basis = store.get(&self.basis)?.ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;
+        if basis.reference != self.basis.canonical_wire_bytes() || basis.payload != self.raw {
+            return Err(fault(FaultCode::InconsistentCut));
+        }
+        Ok(())
+    }
+
+    /// Canonical local action bytes for the normal N04/N06 review path.
+    pub fn decision_action(&self) -> Outcome<Vec<u8>> {
+        WireV1::canonical_wire(&object([
+            ("schema", text("syneqis-assessment-domain-local-action/v1")),
+            ("identity", identity_json(&self.receipt.identity)?),
+            ("assessment_sha256", text(&hex(self.sha256()))),
+        ]), &Limits::hard())
+    }
+}
+
+fn identity_json(identity: &NativeRef) -> Outcome<Value> {
+    WireV1::parse_strict(identity.canonical_wire_bytes(), &Limits::hard())
 }
 
 impl AssessmentReceipt {

@@ -12,12 +12,25 @@ import re
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
+
+
+def fixture_module():
+    here = Path(__file__).resolve().parent
+    sys.dont_write_bytecode = True
+    if here.name == "bin":
+        sys.path.insert(0, str(here.parent / "share/syneqis/evolution"))
+    import fixture_runner
+
+    return fixture_runner
 
 
 PLAN_SCHEMA = "syneqis-evolution-comparison/v1"
 OBSERVATION_SCHEMA = "syneqis-evolution-observations/v1"
 TRIAL_SCHEMA = "syneqis-evolution-trial/v1"
+EXECUTION_SCHEMA = "syneqis-evolution-fixture-plan/v1"
+EXECUTED_TRIAL_SCHEMA = "syneqis-evolution-executed-trial/v1"
 MAX_INPUT = 8192
 MAX_TRIAL = 65536
 INPUTS = ("plan", "baseline", "candidate")
@@ -179,6 +192,41 @@ def compare(raw):
     return plan, result
 
 
+def capture_fixtures(comparison, execution):
+    runner = fixture_module()
+    plan = plan_for(comparison)
+    plan_pin = sha256(comparison)
+    request = parse(execution)
+    fields(request, "schema comparison_sha256 lanes", "fixture execution plan")
+    require(request["schema"] == EXECUTION_SCHEMA and request["comparison_sha256"] == plan_pin,
+            "Fixture execution names a different comparison")
+    fields(request["lanes"], "baseline candidate", "fixture lanes")
+    allowed = {case["probe"] for case in plan["cases"]}
+    require(len(allowed) <= runner.MAX_PROBES, "Fixture run exceeds the probe bound")
+    outcomes = {}
+    raw = {"plan": comparison}
+    for lane, definition in request["lanes"].items():
+        fields(definition, "revision probes", "fixture lane")
+        revision = plan[lane + "_revision"]
+        require(definition["revision"] == revision, "Fixture lane names a different revision")
+        probes = definition["probes"]
+        require(isinstance(probes, dict) and probes.keys() == allowed, "Fixture probe inventory differs from the comparison")
+        captured = {}
+        outcomes[lane] = {}
+        for probe, spec in probes.items():
+            fields(spec, "method arguments max_steps", "fixture specification")
+            exit_code, outcome = runner.observe(spec["method"], spec["arguments"], spec["max_steps"])
+            output = canonical(outcome)
+            captured[probe] = {"exit_code": exit_code, "stdout": encode_bytes(output)}
+            outcomes[lane][probe] = {"exit_code": exit_code, "input_sha256": sha256(canonical(spec)),
+                                     "stdout_sha256": sha256(output), **outcome}
+        raw[lane] = canonical({"schema": OBSERVATION_SCHEMA, "plan_sha256": plan_pin,
+                               "revision": revision, "observations": captured})
+        require(len(raw[lane]) <= MAX_INPUT, "Fixture observations exceed the native input bound")
+    return raw, {"plan_sha256": sha256(execution), "runner_sha256": runner.source_digest(), "lanes": outcomes,
+                 "cases": {case["id"]: case["probe"] for case in plan["cases"]}}
+
+
 def reference(tenant, workspace, trial):
     return {"source_system": "syneqis-evolution", "tenant": identifier(tenant), "workspace": identifier(workspace),
             "kind": "EVIDENCE", "native_id": identifier(trial), "version": "1"}
@@ -193,19 +241,37 @@ def cli(binary, verb, *flags):
 
 def evaluate(args):
     raw = {name: pinned_file(getattr(args, name), getattr(args, name + "_sha256")) for name in INPUTS}
+    return retain(args, raw)
+
+
+def run_fixtures(args):
+    require(args.cli == Path(__file__).resolve().with_name("syneqis-cli"),
+            "Fixture runs require the installed sibling native record CLI")
+    comparison = pinned_file(args.plan, args.plan_sha256)
+    execution = pinned_file(args.execution, args.execution_sha256)
+    raw, observed = capture_fixtures(comparison, execution)
+    return retain(args, raw, execution, observed)
+
+
+def retain(args, raw, execution=None, observed=None):
     plan, score = compare(raw)
     identity = reference(plan["tenant"], plan["workspace"], args.trial)
     trial = {"schema": TRIAL_SCHEMA, "identity": identity, "inputs": {name: encode_bytes(data) for name, data in raw.items()},
              "comparison": score}
+    if execution is not None:
+        trial.update(schema=EXECUTED_TRIAL_SCHEMA, execution_plan=encode_bytes(execution), execution=observed)
     record = canonical(trial)
     require(len(record) <= MAX_TRIAL, "Trial exceeds the native record bound")
     with tempfile.TemporaryDirectory(prefix="syneqis-evolution-") as temporary:
         selector, payload = Path(temporary) / "identity.json", Path(temporary) / "trial.json"
         selector.write_bytes(canonical(identity))
         payload.write_bytes(record)
-        observed = cli(args.cli, "record-import", "--db", args.db, "--identity", selector, "--payload", payload)
-        require(observed in ({"inserted": 1, "existing": 0}, {"inserted": 0, "existing": 1}), "Unexpected trial import result")
-    return {"record_sha256": sha256(record), "identity": identity, "storage": observed, "comparison": score}
+        stored = cli(args.cli, "record-import", "--db", args.db, "--identity", selector, "--payload", payload)
+        require(stored in ({"inserted": 1, "existing": 0}, {"inserted": 0, "existing": 1}), "Unexpected trial import result")
+    result = {"record_sha256": sha256(record), "identity": identity, "storage": stored, "comparison": score}
+    if execution is not None:
+        result["execution"] = trial["execution"]
+    return result
 
 
 def replay(args):
@@ -224,13 +290,24 @@ def replay(args):
     require(row is not None and row[0] == selector and len(row[1]) <= MAX_TRIAL and sha256(row[1]) == args.record_sha256,
             "Stored trial bytes or identity differ")
     trial = parse(row[1])
-    fields(trial, "schema identity inputs comparison", "trial")
-    require(trial["schema"] == TRIAL_SCHEMA and trial["identity"] == identity, "Trial record has another identity or schema")
+    require(isinstance(trial, dict), "Invalid stored trial")
+    executed = trial.get("schema") == EXECUTED_TRIAL_SCHEMA
+    fields(trial, "schema identity inputs comparison" + (" execution_plan execution" if executed else ""), "trial")
+    require(trial["schema"] in (TRIAL_SCHEMA, EXECUTED_TRIAL_SCHEMA) and trial["identity"] == identity,
+            "Trial record has another identity or schema")
     fields(trial["inputs"], "plan baseline candidate", "trial input")
-    plan, score = compare({name: decode_bytes(trial["inputs"][name]) for name in INPUTS})
+    raw = {name: decode_bytes(trial["inputs"][name]) for name in INPUTS}
+    if executed:
+        observed_raw, execution = capture_fixtures(raw["plan"], decode_bytes(trial["execution_plan"]))
+        require(observed_raw == raw and execution == trial["execution"],
+                "Fixture execution differs from the durable observation or runner")
+    plan, score = compare(raw)
     require(plan["tenant"] == args.tenant and plan["workspace"] == args.workspace and score == trial["comparison"],
             "Replay differs from the durable comparison or scope")
-    return {"record_sha256": args.record_sha256, "identity": identity, "comparison": score}
+    result = {"record_sha256": args.record_sha256, "identity": identity, "comparison": score}
+    if executed and args.include_execution:
+        result["execution"] = execution
+    return result
 
 
 def main():
@@ -239,22 +316,28 @@ def main():
                         help="installed syneqis-cli when running the evaluator from source")
     commands = parser.add_subparsers(dest="command", required=True)
     first = commands.add_parser("evaluate", help="compare observations and append a retained synthetic trial")
+    runner = commands.add_parser("run-fixtures", help="run and retain allowlisted deterministic local fixtures")
     reader = commands.add_parser("replay", help="read and rerun a committed comparison offline")
-    for command in (first, reader):
+    for command in (first, runner, reader):
         command.add_argument("--db", required=True, type=Path)
         command.add_argument("--trial", required=True, type=identifier)
     for name in INPUTS:
         first.add_argument("--" + name, required=True, type=Path)
         first.add_argument("--" + name + "-sha256", required=True, type=digest)
+    for name in ("plan", "execution"):
+        runner.add_argument("--" + name, required=True, type=Path)
+        runner.add_argument("--" + name + "-sha256", required=True, type=digest)
     reader.add_argument("--tenant", required=True, type=identifier)
     reader.add_argument("--workspace", required=True, type=identifier)
     reader.add_argument("--record-sha256", required=True, type=digest)
+    reader.add_argument("--include-execution", action="store_true", help="report exact recomputed local fixture execution")
     first.set_defaults(run=evaluate)
+    runner.set_defaults(run=run_fixtures)
     reader.set_defaults(run=replay)
     args = parser.parse_args()
     try:
         result = args.run(args)
-    except (OSError, ValueError, RecursionError, sqlite3.Error, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RecursionError, ImportError, sqlite3.Error, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(result, sort_keys=True))
 

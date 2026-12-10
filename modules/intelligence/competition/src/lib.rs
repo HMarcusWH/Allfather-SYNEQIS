@@ -128,7 +128,7 @@ fn one_integer(db: &mut SqliteSession, query: &str) -> Outcome<i64> {
     }
 }
 
-fn admit(db: &mut SqliteSession, scope: &[u8]) -> Outcome<()> {
+fn admit(db: &mut SqliteSession, scope: &[u8], initialize: bool) -> Outcome<()> {
     let app = one_integer(db, "PRAGMA application_id")?;
     let version = one_integer(db, "PRAGMA user_version")?;
     let schema = db.execute(
@@ -136,7 +136,7 @@ fn admit(db: &mut SqliteSession, scope: &[u8]) -> Outcome<()> {
          ORDER BY name LIMIT ?",
         &[SqlValue::Integer(SCHEMA.len() as i64 + 1)],
     )?;
-    if app == 0 && version == 0 && schema.is_empty() {
+    if initialize && app == 0 && version == 0 && schema.is_empty() {
         for (_, sql) in SCHEMA {
             db.execute(sql, &[])?;
         }
@@ -228,7 +228,15 @@ impl CompetitionStore {
     pub fn open(path: &Path, scope: ProductScope) -> Outcome<Self> {
         let scope_wire = scope_bytes(&scope)?;
         let mut db = SqliteSession::open(path)?;
-        transaction(&mut db, "BEGIN IMMEDIATE", |db| admit(db, &scope_wire))?;
+        transaction(&mut db, "BEGIN IMMEDIATE", |db| admit(db, &scope_wire, true))?;
+        Ok(Self { db, scope })
+    }
+
+    /// Validate an existing bound store without creating or changing it.
+    pub fn open_read_only(path: &Path, scope: ProductScope) -> Outcome<Self> {
+        let scope_wire = scope_bytes(&scope)?;
+        let mut db = SqliteSession::open_read_only(path)?;
+        transaction(&mut db, "BEGIN", |db| admit(db, &scope_wire, false))?;
         Ok(Self { db, scope })
     }
 
