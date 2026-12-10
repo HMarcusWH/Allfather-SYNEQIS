@@ -40,6 +40,52 @@ The recurring example reports an expired window, a captured window and a later w
 
 The staged `share/syneqis` guides describe the local evidence governance and exchange commands and the browser workbench. Use the same native receipt and history pins for the CLI and workbench.
 
+## Provision local operator authority
+
+The host owner installs a reviewed `syneqis-m02-local-policy/v1` projection in
+an owner-controlled directory. Retain the expected raw policy SHA-256 separately.
+
+```sh
+bin/syneqis-cli authority-local install-policy --db "$work/authority.sqlite" \
+  --policy "$policy_file" --policy-sha256 "$policy_sha256" --expected-generation new
+bin/syneqis-cli authority-local issue-session --db "$work/authority.sqlite" \
+  --operator "$operator_id" --ttl-seconds 300 --credential-out "$work/operator.session"
+```
+
+A later policy install supplies the current numeric generation instead of `new`.
+Session issuance writes the secret only to a fresh mode-0600 file and returns the
+session identity and expiry. Supply that file over standard input to operator
+commands. The host owner can use `authority-local revoke-session --db DB
+--session-id ID` to revoke the session. A scoped `authority-local check-session`
+records one current decision for `--source-system`, `--tenant`, `--workspace`, and
+`--permission` with the credential on standard input. A later operation
+evaluates its own authority again.
+
+An arbiter policy revision uses `authority-local arbiter-head` to read the
+current scoped predecessor. The host owner passes its revision and SHA-256 and
+the approved proposal digest to `authority-local activate-arbiter-policy`.
+Activation uses the native immutable proposal and history checks.
+
+## Run a scoped decision on owner-provisioned state
+
+`syneqis-cli operator-decision --help` lists the native operations. The request
+uses `syneqis-operator-decision/v1` with an `operation`, exact `scope`, and the
+operation's `arguments`. Supply the independently expected request SHA-256, the
+current host-issued session over standard input, and `--payload FILE` for an
+operation with an exact external payload.
+
+```sh
+bin/syneqis-cli operator-decision --db "$work/authority.sqlite" \
+  --request "$request" --request-sha256 "$request_sha256" < "$session_file"
+```
+
+This command uses the same native mission, registry, evidence, proposal,
+council, arbiter, approval request, consumption and history operations. Require
+an independent approver to decide the pinned approval with `approval-case`
+or the local workbench. Consumption uses the exact action and request with a
+current authorized producer. `VERIFY_HISTORY` checks the resulting ledger cut
+against an independently retained sequence and SHA-256.
+
 ## Use the local development workflows
 
 | Work | Entry point | Input |
@@ -55,6 +101,15 @@ The staged `share/syneqis` guides describe the local evidence governance and exc
 | Record upgrade and authority recovery | `syneqis-native-record-upgrade`, `syneqis-authority-recovery` | Audited installs and an exact record or authority cut |
 
 Each workflow guide under `share/syneqis` describes the accepted inputs and where to recover its evidence. This build uses local profiles and synthetic fixtures. Partner input and output contracts, partner-native acceptance and deployment use their own evidence.
+
+Run the browser checks from the matching source checkout with Python Playwright and
+a local Chromium executable. They use the actual workbench and native binaries from
+the installation and generate their own disposable evidence and approval cases.
+
+```sh
+SYNEQIS_BIN_DIR="$install/bin" SYNEQIS_CHROMIUM_BINARY="$chromium" \
+  python3 -B apps/workbench/test_browser.py
+```
 
 ## Exercise a versioned agent contract
 

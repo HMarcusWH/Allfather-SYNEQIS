@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod history;
+pub use history::recovery::{recover, RecoveryRequest, RecoveryResult};
 
 use std::path::{Path, PathBuf};
 
@@ -160,7 +161,7 @@ impl State {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Evidence {
     pub revision: ReleaseVersion,
     pub subject: Vec<u8>,

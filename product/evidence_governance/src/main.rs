@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use syneqis_evidence_governance::{Action, Command, Event, Governance, Intake, State};
+use syneqis_evidence_governance::{recover, Action, Command, Event, Governance, Intake, RecoveryRequest, State};
 use syneqis_identity::local::SessionSecret;
 use syneqis_kernel::{ProductScope, RawDigest, SourceSystemId, TenantId, WorkspaceId};
 use syneqis_recipient::{
@@ -22,11 +22,17 @@ type Fields = BTreeMap<String, Value>;
 
 fn main() -> ExitCode {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let [history, authority, inbox] = arguments.as_slice() else {
-        eprintln!("Usage: syneqis-evidence-governance HISTORY_DB AUTHORITY_DB INBOX_DB < REQUEST.json");
-        return ExitCode::from(2);
+    let reply = match arguments.as_slice() {
+        [history, authority, inbox] => run(Path::new(history), Path::new(authority), Path::new(inbox)),
+        [operation, history, authority, inbox, archive] if operation == "recover" => {
+            run_recovery(Path::new(history), Path::new(authority), Path::new(inbox), Path::new(archive))
+        }
+        _ => {
+            eprintln!("Usage: syneqis-evidence-governance HISTORY_DB AUTHORITY_DB INBOX_DB < REQUEST.json");
+            eprintln!("       syneqis-evidence-governance recover NEW_HISTORY_DB AUTHORITY_DB INBOX_DB ARCHIVED_HISTORY < RECOVERY.json");
+            return ExitCode::from(2);
+        }
     };
-    let reply = run(Path::new(history), Path::new(authority), Path::new(inbox));
     let (result, code) = match reply {
         Ok(value) => (value, 0),
         Err(error) => (object([("error", text(fault_name(error.code)))]), 20),
@@ -44,7 +50,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(history: &Path, authority: &Path, inbox: &Path) -> Outcome<Value> {
+fn read_request() -> Outcome<Value> {
     let mut bytes = Vec::new();
     io::stdin()
         .take(INPUT_BYTES + 1)
@@ -53,7 +59,32 @@ fn run(history: &Path, authority: &Path, inbox: &Path) -> Outcome<Value> {
     if bytes.len() as u64 > INPUT_BYTES {
         return Err(error(FaultCode::Limit));
     }
-    let payload = WireV1::parse_strict(&bytes, &Limits::hard())?;
+    WireV1::parse_strict(&bytes, &Limits::hard())
+}
+
+fn run_recovery(history: &Path, authority: &Path, inbox: &Path, archive: &Path) -> Outcome<Value> {
+    let payload = read_request()?;
+    let fields = fields(&payload)?;
+    exact_count(fields, 6)?;
+    if string(fields, "schema")? != "syneqis-i01-custody-recovery/v1" {
+        return Err(error(FaultCode::Unsupported));
+    }
+    let digest = |field| RawDigest::from_hex(string(fields, field)?);
+    let secret = SessionSecret::from_bytes(*digest("session")?.as_bytes());
+    let scope = scope(value(fields, "scope")?)?;
+    let result = recover(history, authority, inbox, archive, &RecoveryRequest {
+        secret: &secret, scope: &scope, archive_sha256: digest("archive_sha256")?,
+        authority_sha256: digest("authority_sha256")?, inbox_sha256: digest("inbox_sha256")?,
+    })?;
+    Ok(object([
+        ("restored_events", Value::Integer(result.restored_events)),
+        ("custody_transfer", Value::Integer(result.transfer)),
+        ("authority_position", Value::Integer(result.authority_position)),
+    ]))
+}
+
+fn run(history: &Path, authority: &Path, inbox: &Path) -> Outcome<Value> {
+    let payload = read_request()?;
     let fields = fields(&payload)?;
     if string(fields, "schema")? != REQUEST_SCHEMA {
         return Err(error(FaultCode::Unsupported));

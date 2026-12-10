@@ -100,7 +100,7 @@ class GovernedWorkbench(unittest.TestCase):
 
     @contextmanager
     def server(self, secret):
-        process = subprocess.Popen([sys.executable, "-B", str(HERE / "workbench.py"), "--bin-dir", str(BIN),
+        process = subprocess.Popen([sys.executable, "-B", str(BIN / "syneqis-workbench"), "--bin-dir", str(BIN),
                                     "--views", str(self.config), "--history", str(self.work / "readbacks.sqlite"),
                                     "--governance-session-stdin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)

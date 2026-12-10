@@ -49,6 +49,7 @@ const CLOCK_FENCE_SQL: &str = "SELECT max(at) FROM (SELECT max(installed_at) AS 
 const SUPPORTED: &[&str] = &[
     "valkyrie.read", "valkyrie.register", "valkyrie.administer_contract",
     "evidence.read", "evidence.submit", "evidence.annotate", "mission.read", "mission.create", "mission.activate",
+    "evidence.recover",
     "proposal.read", "proposal.submit", "hmwh.read", "hmwh.initiate_review", "hmwh.assess",
     "arbiter.read", "arbiter.evaluate", "policy_change.propose", "approval.request_local_record", "approval.consume_local_record", "approval.revoke_local_record", "approval.read", "approval.decide_exact_artifact",
     "decision.read", "decision.verify_integrity", "replay.read", "intake.register_local_schedule", "release.publish_local",
@@ -197,6 +198,12 @@ fn v9_schema() -> Schema {
     schema
 }
 
+fn v10_schema() -> Schema {
+    let mut schema = v9_schema();
+    schema.extend(release::briefing::schema());
+    schema
+}
+
 fn admit(db: &mut SqliteSession) -> Outcome<()> {
     let version = number(db, "PRAGMA user_version")?;
     match (number(db, "PRAGMA application_id")?, version) {
@@ -217,6 +224,7 @@ fn admit(db: &mut SqliteSession) -> Outcome<()> {
         (APP_ID, 7) => verify_schema(db, v7_schema())?,
         (APP_ID, 8) => verify_schema(db, v8_schema())?,
         (APP_ID, 9) => return verify_schema(db, v9_schema()),
+        (APP_ID, 10) => return verify_schema(db, v10_schema()),
         _ => return Err(fault(FaultCode::Unsupported)),
     }
     if version < 3 {
@@ -423,10 +431,15 @@ impl LocalAuthority {
     ) -> Outcome<Vec<(adaptation::Selection, String)>> {
         let mut db = SqliteSession::open_read_only(path)?;
         db.execute("BEGIN", &[])?;
-        if number(&mut db, "PRAGMA application_id")? != APP_ID || number(&mut db, "PRAGMA user_version")? != 9 {
+        if number(&mut db, "PRAGMA application_id")? != APP_ID {
             return Err(fault(FaultCode::Unsupported));
         }
-        verify_schema(&mut db, v9_schema())?;
+        let schema = match number(&mut db, "PRAGMA user_version")? {
+            9 => v9_schema(),
+            10 => v10_schema(),
+            _ => return Err(fault(FaultCode::Unsupported)),
+        };
+        verify_schema(&mut db, schema)?;
         if &required_policy(&mut db)?.scope != scope { return Err(fault(FaultCode::Scope)); }
         syneqis_decision_records::verify_recovery_tip(&mut db, scope, sequence, tip)?;
         let selections = syneqis_adaptation::verify_recovery_history(&mut db, scope, slot, head)?;
@@ -578,6 +591,19 @@ impl LocalAuthority {
             let p = required_policy(db)?;
             let (now,_) = clock(db, 0)?;
             evaluate_at(db, &p, secret, scope, permission, &now)
+        })
+    }
+
+    /// Validate the detached pre-evaluation cut while holding this store's
+    /// writer reservation, then record the scoped custody authorization.
+    pub fn authorize_evidence_recovery(
+        &mut self, secret: &SessionSecret, scope: &ProductScope, verify_cut: impl FnOnce() -> Outcome<()>,
+    ) -> Outcome<Evaluation> {
+        self.tx(|db| {
+            verify_cut()?;
+            let policy = required_policy(db)?;
+            let (now, _) = clock(db, 0)?;
+            evaluate_at(db, &policy, secret, scope, "evidence.recover", &now)
         })
     }
 }

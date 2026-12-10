@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use syneqis_evidence_governance::{Action, Command, Governance, Intake, State, WriteResult};
+use syneqis_evidence_governance::{recover, Action, Command, Governance, Intake, RecoveryRequest, State, WriteResult};
 use syneqis_identity::local::{
     recipient_review::fixture_scope, IssuedSession, LocalAuthority, SessionSecret,
 };
@@ -362,4 +362,128 @@ fn simultaneous_retries_use_the_same_event_and_revocation_cannot_replay_it() {
     assert_ne!(first.replay, second.replay);
     f.revoke(&f.submitter);
     refused(f.apply(&mut f.open(), &f.submitter, a, &register), FaultCode::Scope);
+}
+
+fn pin(path: &Path) -> RawDigest {
+    RawDigest::of(&std::fs::read(path).unwrap())
+}
+
+fn closed_copy(source: &Path, target: &Path) {
+    std::fs::copy(source, target).unwrap();
+    let mut store = ok(SqliteSession::open(target));
+    assert_eq!(ok(store.execute("PRAGMA journal_mode=DELETE", &[])), vec![vec![SqlValue::Text("delete".to_owned())]]);
+}
+
+fn renewed_authority(source: &Path, target: &Path, generation: i64) -> (IssuedSession, IssuedSession) {
+    closed_copy(source, target);
+    let policy = std::str::from_utf8(include_bytes!("fixtures/authority.json")).unwrap().replace(
+        r#""role_permissions":["#,
+        r#""role_permissions":[{"permission_key":"evidence.recover","role_id":"full-role"},"#,
+    );
+    let mut store = ok(LocalAuthority::open(target));
+    ok(store.install_policy(Some(generation), policy.as_bytes(), &RawDigest::of(policy.as_bytes())));
+    let mut issue = |actor| ok(store.issue_session(&ok(OperatorId::parse(actor)), 300));
+    (issue("reviewer"), issue("limited-reviewer"))
+}
+
+#[test]
+fn portable_custody_preserves_exact_events_and_requires_fresh_scoped_authority() {
+    let f = Fixture::new();
+    let a = Audience::Full;
+    let mut original = f.open();
+    let registered = ok(f.apply(&mut original, &f.submitter, a, &command(
+        "submit", None, Action::Register(f.intake(a, ReleaseVersion::V1)),
+    )));
+    let reviewed = ok(f.apply(&mut original, &f.reviewer, a, &command(
+        "review", Some(registered.position), Action::Review(Disposition::SupportedScoped),
+    )));
+    let challenged = ok(f.apply(&mut original, &f.reviewer, a, &command(
+        "challenge", Some(reviewed.position), Action::Challenge,
+    )));
+    drop(original);
+    let (_, original_json) = f.cli(&f.reviewer.secret, a, "HISTORY", r#","after":0,"limit":8"#);
+
+    let archive_pin = pin(&f.history);
+    let authority = f.root.join("new-authority.sqlite3");
+    let inbox = f.root.join("new-inbox.sqlite3");
+    let history = f.root.join("recovered.sqlite3");
+    closed_copy(&f.inbox, &inbox);
+    let (reviewer, limited) = renewed_authority(&f.authority, &authority, 1);
+    refused(Governance::open(&f.history, &authority, &inbox), FaultCode::Identity);
+
+    let request = |session| RecoveryRequest {
+        scope: &f.scope, secret: session, archive_sha256: archive_pin,
+        authority_sha256: pin(&authority), inbox_sha256: pin(&inbox),
+    };
+    let bad = RawDigest::of(b"substituted pin");
+    for substituted in [
+        RecoveryRequest { archive_sha256: bad, ..request(&reviewer.secret) },
+        RecoveryRequest { authority_sha256: bad, ..request(&reviewer.secret) },
+        RecoveryRequest { inbox_sha256: bad, ..request(&reviewer.secret) },
+    ] {
+        refused(recover(&history, &authority, &inbox, &f.history, &substituted), FaultCode::Identity);
+        assert!(!history.exists());
+    }
+    refused(recover(&history, &authority, &inbox, &f.history, &request(&limited.secret)), FaultCode::Scope);
+    let wrong = ProductScope { workspace: Some(ok(WorkspaceId::parse("lab-foreign"))), ..f.scope.clone() };
+    refused(recover(&history, &authority, &inbox, &f.history,
+        &RecoveryRequest { scope: &wrong, ..request(&reviewer.secret) }), FaultCode::Scope);
+    refused(recover(&history, &authority, &inbox, &f.history, &request(&f.reviewer.secret)), FaultCode::Scope);
+    assert!(!history.exists());
+
+    let unrelated = Fixture::new();
+    let unrelated_authority = f.root.join("unrelated-authority.sqlite3");
+    let (unrelated_reviewer, _) = renewed_authority(&unrelated.authority, &unrelated_authority, 1);
+    refused(recover(&history, &unrelated_authority, &inbox, &f.history,
+        &RecoveryRequest { authority_sha256: pin(&unrelated_authority), ..request(&unrelated_reviewer.secret) }),
+        FaultCode::InconsistentCut);
+    assert!(!history.exists());
+
+    let exact = request(&reviewer.secret);
+    let input = format!(r#"{{"schema":"syneqis-i01-custody-recovery/v1","session":"{}","scope":{{"source_system":"fixture-source","tenant":"tenant-a","workspace":"lab-b"}},"archive_sha256":"{}","authority_sha256":"{}","inbox_sha256":"{}"}}"#,
+        hex(reviewer.secret.as_bytes()), hex(exact.archive_sha256.as_bytes()), hex(exact.authority_sha256.as_bytes()),
+        hex(exact.inbox_sha256.as_bytes()));
+    let mut child = Process::new(env!("CARGO_BIN_EXE_syneqis-evidence-governance"))
+        .arg("recover").args([&history, &authority, &inbox, &f.history])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let body = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{body}");
+    assert!(body.contains(r#""custody_transfer":1,"restored_events":3"#));
+    assert!(!body.contains(&hex(reviewer.secret.as_bytes())));
+    assert_eq!(pin(&f.history), archive_pin);
+
+    let original_rows = |db: &Path| {
+        ok(ok(SqliteSession::open_read_only(db)).execute("SELECT * FROM governance_events ORDER BY position", &[]))
+    };
+    assert_eq!(original_rows(&history), original_rows(&f.history));
+    let mut relocated = ok(Governance::open(&history, &authority, &inbox));
+    let events = ok(relocated.history(&reviewer.secret, &f.scope, a, "case-a", 0, 8));
+    assert_eq!(events.iter().map(|event| event.position).collect::<Vec<_>>(), [1, 2, 3]);
+    let followup = ok(relocated.apply(&reviewer.secret, &f.scope, a, &command(
+        "fresh-review", Some(challenged.position), Action::Review(Disposition::SupportedScoped),
+    )));
+    assert_eq!(followup.position, 4);
+    drop(relocated);
+    assert_eq!(f.cli(&f.reviewer.secret, a, "HISTORY", r#","after":0,"limit":8"#).1, original_json);
+    refused(recover(&history, &authority, &inbox, &f.history, &request(&reviewer.secret)), FaultCode::Conflict);
+
+    let second_authority = f.root.join("second-authority.sqlite3");
+    let (reviewer, _) = renewed_authority(&authority, &second_authority, 2);
+    let second_inbox = f.root.join("second-inbox.sqlite3");
+    closed_copy(&inbox, &second_inbox);
+    let second_history = f.root.join("second-history.sqlite3");
+    let repeated = ok(recover(&second_history, &second_authority, &second_inbox, &history, &RecoveryRequest {
+        secret: &reviewer.secret, scope: &f.scope, archive_sha256: pin(&history),
+        authority_sha256: pin(&second_authority), inbox_sha256: pin(&second_inbox),
+    }));
+    assert_eq!((repeated.transfer, repeated.restored_events), (2, 4));
+    assert_eq!(original_rows(&second_history), original_rows(&history));
+    let mut second = ok(SqliteSession::open(&second_history));
+    assert_eq!(ok(second.execute("SELECT sequence,event_count FROM governance_custody ORDER BY sequence", &[])), vec![
+        vec![SqlValue::Integer(1), SqlValue::Integer(3)], vec![SqlValue::Integer(2), SqlValue::Integer(4)],
+    ]);
+    assert!(second.execute("UPDATE governance_custody SET event_count=0 WHERE sequence=1", &[]).is_err());
+    assert!(second.execute("DELETE FROM governance_custody WHERE sequence=1", &[]).is_err());
 }

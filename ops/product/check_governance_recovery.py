@@ -198,6 +198,50 @@ def semantic(events):
             for event in events]
 
 
+def portable_transfer(cli, governance, cuts, root, original, original_pin):
+    root.mkdir(mode=0o700)
+    stores = {name: root / filename for name, filename in STORES.items()}
+    for name in ("p05", "authority"):
+        backup(cuts[name][0], stores[name])
+    policy_path = root / "recovery-policy.json"
+    policy = json.loads((FIXTURES / "authority.json").read_bytes())
+    policy["role_permissions"].append({"role_id": "full-role", "permission_key": "evidence.recover"})
+    policy_bytes = canonical(policy)
+    policy_path.write_bytes(policy_bytes)
+    owner = [cli, "authority-local"]
+    database = ["--db", stores["authority"]]
+    installed = json.loads(process([*owner, "install-policy", *database, "--policy", policy_path,
+                                    "--policy-sha256", sha(policy_bytes), "--expected-generation", "1"]))
+    require(installed["generation"] == 2, "Authority restore did not invalidate the former policy generation")
+    credential = root / "reviewer.session"
+    process([*owner, "issue-session", *database, "--operator", "reviewer", "--ttl-seconds", "300",
+             "--credential-out", credential])
+    secret = credential.read_text(encoding="ascii").strip()
+    archive_path, archive_pin, _ = cuts["i01"]
+    pins = {"archive_sha256": archive_pin, "authority_sha256": closed_database_digest(stores["authority"]),
+            "inbox_sha256": closed_database_digest(stores["p05"])}
+    request = {"schema": "syneqis-i01-custody-recovery/v1", "scope": SCOPE, "session": secret, **pins}
+    command = [governance, "recover", stores["i01"], stores["authority"], stores["p05"], archive_path]
+    denied = json.loads(process(command, data=canonical({**request, "archive_sha256": "0" * 64}), code=20))
+    require(denied["result"]["error"] == "IDENTITY" and not stores["i01"].exists(),
+            "Substituted archive pin published a new binding")
+    request["authority_sha256"] = closed_database_digest(stores["authority"])
+    supplied = process(command, data=canonical(request))
+    require(secret.encode("ascii") not in supplied, "Custody response exposed a test credential")
+    recovery = json.loads(supplied)["result"]
+    require(recovery["custody_transfer"] == 1 and recovery["restored_events"] == len(original),
+            "Portable recovery changed the event count or transfer sequence")
+    history = read_history(governance, stores, secret)
+    require(history == original and independent_history(history, stores) == original_pin,
+            "Exact original event bytes or authorization positions changed during transfer")
+    reviewed = service(governance, stores, secret, "REVIEW", command_id="review-after-transfer",
+                       predecessor=history[-1]["position"], reason="Check operations after exact recovery",
+                       details="SUPPORTED_SCOPED")
+    require(not reviewed["replay"] and reviewed["event_position"] == history[-1]["position"] + 1,
+            "Normal evidence operations did not continue from the restored head")
+    return recovery
+
+
 def witness(install, manifest_pin, rustc):
     identity = audit_release(install, manifest_pin)
     cli = install / "bin/syneqis-cli"
@@ -267,6 +311,7 @@ def witness(install, manifest_pin, rustc):
         require(semantic(replayed) == semantic(original) and replayed_pin != original_pin,
                 "Fresh custody did not reproduce evidence semantics with distinct authority")
         require(logical_cut(restored["i01"]) == cuts["i01"][2], "Fresh replay touched archived history")
+        transferred = portable_transfer(cli, governance, cuts, root / "portable", original, original_pin)
         require(all(closed_database_digest(item[0]) == item[1] for item in cuts.values()),
                 "Recovery changed the retained backups")
         audit_release(install, manifest_pin)
@@ -278,6 +323,7 @@ def witness(install, manifest_pin, rustc):
             "receipt_sha256": RECEIPT_PINS, "history_events": len(original),
             "p05_restored_intake": "EXISTING_SAME_RECEIPTS", "original_i01": "NATIVE_HISTORY_PRESERVED",
             "relocated_i01": "NATIVE_CUSTODY_REFUSAL", "fresh_i01": "SYNTHETIC_SEMANTIC_REPLAY",
+            "portable_i01": transferred,
             "scope": "LOCAL_SYNTHETIC_RECOVERY_WITNESS",
         }
 

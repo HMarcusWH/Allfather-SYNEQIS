@@ -386,6 +386,9 @@ def check(install, tmp):
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     subprocess.run([sys.executable, "-B", workbench_test.with_name("test_approval.py")], check=True, timeout=180,
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
+    if os.environ.get("SYNEQIS_CHROMIUM_BINARY"):
+        subprocess.run([sys.executable, "-B", workbench_test.with_name("test_browser.py")], check=True, timeout=180,
+                       env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     install_manifest = hashlib.sha256((install / "install-manifest.json").read_bytes()).hexdigest()
     bounded = json.loads(run(binaries / "syneqis-bounded-read-replay", "--install", install,
                              "--manifest-sha256", install_manifest, "--out", tmp / "bounded-read"))
@@ -420,6 +423,10 @@ def check(install, tmp):
     run(binaries / "syneqis-feedback", "--out", tmp / "feedback")
     observe_rfsa(install, tmp / "rfsa")
     source = Path(__file__).resolve().parents[1]
+    from check_operator_authority import observe_operator_authority
+    observe_operator_authority(cli, tmp / "local-authority-operator")
+    subprocess.run([sys.executable, "-B", source / "tools/check_operator_decision.py", cli],
+                   check=True, timeout=180)
     subprocess.run([sys.executable, "-B", source / "ops/product/test_authority_recovery.py", install],
                    check=True, timeout=180)
     subprocess.run([sys.executable, "-B", source / "ops/product/check_governance_recovery.py",

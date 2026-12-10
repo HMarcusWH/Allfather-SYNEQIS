@@ -13,6 +13,8 @@ use syneqis_wire::{FaultCode, FromCheckedWire, Limits, Outcome, Receipt, Timesta
 
 use super::{fault, hex, Command, Event, Evidence, State};
 
+pub mod recovery;
+
 const APPLICATION: i64 = 0x53594756;
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -166,20 +168,8 @@ impl History {
     }
 
     fn admit(&mut self) -> Outcome<()> {
-        let owner = pragma(&mut self.db, "PRAGMA application_id")?;
-        let version = pragma(&mut self.db, "PRAGMA user_version")?;
-        let objects = self.db.execute(
-            "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name",
-            &[],
-        )?;
-        let mut schema = SCHEMA.to_vec();
-        schema.sort_unstable_by_key(|(name, _)| *name);
-        let expected = schema
-            .into_iter()
-            .map(|(name, statement)| vec![text(name), text(statement)])
-            .collect::<Vec<_>>();
-        match (owner, version) {
-            (0, 0) if objects.is_empty() => {
+        match schema_version(&mut self.db)? {
+            0 => {
                 for (_, statement) in SCHEMA {
                     self.db.execute(statement, &[])?;
                 }
@@ -190,7 +180,7 @@ impl History {
                     &self.inputs,
                 )?;
             }
-            (APPLICATION, 1) if objects == expected => (),
+            1 | 2 => (),
             _ => return Err(fault(FaultCode::Unsupported)),
         }
         if self.db.execute(INPUT_QUERY, &[])? != vec![self.inputs.clone()] {
@@ -321,6 +311,34 @@ impl History {
             &values,
         )?)
     }
+}
+
+fn schema_version(db: &mut SqliteSession) -> Outcome<i64> {
+    let owner = pragma(db, "PRAGMA application_id")?;
+    let version = pragma(db, "PRAGMA user_version")?;
+    let objects = db.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' ORDER BY name",
+        &[],
+    )?;
+    if owner == 0 && version == 0 && objects.is_empty() {
+        return Ok(0);
+    }
+    if owner != APPLICATION || !matches!(version, 1 | 2) {
+        return Err(fault(FaultCode::Unsupported));
+    }
+    let mut schema = SCHEMA.to_vec();
+    if version == 2 {
+        schema.extend_from_slice(recovery::SCHEMA);
+    }
+    schema.sort_unstable_by_key(|(name, _)| *name);
+    let expected = schema.into_iter().map(|(name, sql)| vec![text(name), text(sql)]).collect::<Vec<_>>();
+    if objects != expected {
+        return Err(fault(FaultCode::Unsupported));
+    }
+    if version == 2 && db.execute("SELECT sequence FROM governance_custody ORDER BY sequence DESC LIMIT 1", &[])?.is_empty() {
+        return Err(fault(FaultCode::InconsistentCut));
+    }
+    Ok(version)
 }
 
 fn text(value: &str) -> SqlValue {

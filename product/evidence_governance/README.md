@@ -24,7 +24,19 @@ Changes also require a caller-supplied `command_id`, a `predecessor` event posit
 | `REVIEW` | The disposition string `SUPPORTED_SCOPED`, `GAP` or `REVIEW_REQUIRED` |
 | `CHALLENGE`, `REOPEN`, `WITHDRAW` | JSON null |
 
-The CLI emits a versioned JSON response and returns exit 20 when it refuses a request. The product workbench can use the typed Rust service directly. A database restore that changes its bound input identities requires a product-owned recovery procedure.
+The CLI emits a versioned JSON response and returns exit 20 when it refuses a request. The product workbench can use the typed Rust service directly.
+
+## Restore a local custody cut
+
+Quiesce the three stores and take coordinated single-file SQLite backups that include committed WAL pages. Close them in rollback journal mode. Retain the archived history separately and place the recovered P05 inbox and N03 authority store at their final host-owned paths. The N03 copy must retain the history's exact authority evaluation rows. For an authority restore, the owner establishes a new local policy generation to invalidate archived sessions and issues a current session to a principal with `evidence.recover` in the exact workspace. Keep independently checked SHA-256 pins for the closed archived history and the two prepared companion files. Keep writes paused during the transfer.
+
+```sh
+syneqis-evidence-governance recover NEW_HISTORY_DB AUTHORITY_DB INBOX_DB ARCHIVED_HISTORY < RECOVERY.json
+```
+
+The recovery request has exactly six fields. Set `schema` to `syneqis-i01-custody-recovery/v1` and supply `session` and `scope` as for the normal executable. Supply the detached pins in `archive_sha256`, `authority_sha256`, and `inbox_sha256`. `NEW_HISTORY_DB` is a fresh path under a trusted local directory. Recovery takes one scope and supports closed inputs up to 64 MiB per file, 20,000 history events and 256 successive custody transfers.
+
+Recovery checks the native command digests, P05 evidence receipts, state transitions and original N03 authorization observations. It preserves event bytes and positions and appends a custody record with the three supplied pins, former input identities and current recovery evaluation. Earlier custody records stay intact. The result gives `restored_events`, `custody_transfer` and `authority_position`. The published history accepts normal operations against the recovered pair using their current N03 permissions. The archive retains its original path and inode binding. An existing destination is refused. N03 records the fresh evaluation even if a later archive consistency check fails, so a retry uses the updated authority cut pin.
 
 ## Replay
 

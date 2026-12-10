@@ -9,7 +9,7 @@ use syneqis_identity::local::registry::AgentState;
 use syneqis_identity::local::{Governed, IssuedSession, LocalAuthority};
 use syneqis_kernel::{MissionId, OperatorId, ProductScope, RawDigest, ValkyrieId, WorkspaceId};
 use syneqis_storage::{SqlValue, SqliteSession};
-use syneqis_wire::{ApiC3938B54D1E7, FaultCode, Outcome, Value, WireV1};
+use syneqis_wire::{ApiC3938B54D1E7, CliReply, FaultCode, Outcome, Value, WireV1};
 
 fn ok<T>(r: Outcome<T>) -> T {
     r.unwrap_or_else(|_| panic!("unexpected product error"))
@@ -115,6 +115,87 @@ fn assert_no_capture(f: &Fixture) {
         integer(&mut f.observer(), "SELECT count(*) FROM monitor_captures"),
         0
     );
+}
+
+#[test]
+fn operator_schedule_checks_closed_pins_and_reopens_the_native_capture() {
+    let mut f = fixture();
+    let path = f.directory.join("command.json");
+    let mut args = vec![
+        "--db".to_owned(),
+        f.path.to_str().unwrap().to_owned(),
+        "--command".to_owned(),
+        path.to_str().unwrap().to_owned(),
+        "--command-sha256".to_owned(),
+        "00".repeat(32),
+    ];
+    let secret = hex(f.users.producer.secret.as_bytes());
+    let scope = |workspace| object([
+        ("source_system", text(f.mission.scope.source_system.as_str())),
+        ("tenant", text(f.mission.scope.tenant.as_str())),
+        ("workspace", text(workspace)),
+    ]);
+    let command = |workspace, authorization: Option<&str>| {
+        let Value::Object(mut fields) = object([
+            ("schema", text("syneqis-intake-schedule-command/v1")),
+            ("scope", scope(workspace)),
+            ("operation", text(if authorization.is_some() { "REGISTER" } else { "TICK" })),
+            ("request_sha256", text(&hex(f.plan.request.as_bytes()))),
+        ]) else { unreachable!() };
+        if let Some(action) = authorization {
+            fields.insert("action_sha256".to_owned(), text(action));
+        }
+        Value::Object(fields)
+    };
+    let stage = |packet, args: &mut Vec<String>| {
+        let bytes = ok(WireV1::canonical_wire(&packet, &limits()));
+        args[5] = hex(RawDigest::of(&bytes).as_bytes());
+        std::fs::write(&path, bytes).unwrap();
+    };
+    let run = |args: &[String], credential: &str| crate::intake_schedule::execute(args, credential.as_bytes());
+    let observed = |reply: CliReply, code, reason, pin: &str| {
+        assert_eq!(reply.exit_code, code);
+        let Value::Object(fields) = ok(WireV1::parse_strict(&reply.stdout_json.unwrap(), &limits()))
+        else { panic!("expected a structured scheduler finding") };
+        assert!(matches!(&fields["reason"], Value::Text(value) if value == reason));
+        assert!(matches!(&fields["command_sha256"], Value::Text(value) if value == pin));
+        match fields.get("capture_sha256") {
+            Some(Value::Text(digest)) => Some(digest.clone()),
+            Some(Value::Null) => None,
+            _ => panic!("expected a capture digest or null"),
+        }
+    };
+    let workspace = f.mission.scope.workspace.as_ref().unwrap().as_str();
+    let action = hex(f.plan.action.as_bytes());
+
+    stage(command(workspace, None), &mut args);
+    assert_eq!(observed(ok(run(&args, &secret)), 20, "SCHEDULE_NOT_FOUND", &args[5]), None);
+    stage(command("other-workspace", Some(&action)), &mut args);
+    assert_eq!(observed(ok(run(&args, &secret)), 20, "SCOPE_MISMATCH", &args[5]), None);
+    stage(command(workspace, Some(&"ab".repeat(32))), &mut args);
+    assert_eq!(observed(ok(run(&args, &secret)), 20, "ACTION_PIN_MISMATCH", &args[5]), None);
+    assert_no_capture(&f);
+
+    let Value::Object(mut unsupported) = command(workspace, Some(&action)) else { unreachable!() };
+    unsupported.insert("transport".to_owned(), text("external"));
+    stage(Value::Object(unsupported), &mut args);
+    assert!(matches!(run(&args, &secret), Err(error) if matches!(error.code, FaultCode::Shape)));
+
+    stage(command(workspace, Some(&action)), &mut args);
+    let original_pin = std::mem::replace(&mut args[5], "00".repeat(32));
+    assert!(matches!(run(&args, &secret), Err(error) if matches!(error.code, FaultCode::Conflict)));
+    args[5] = original_pin;
+    assert_eq!(integer(&mut f.observer(), "SELECT count(*) FROM monitor_schedules"), 0);
+    assert_eq!(observed(ok(run(&args, &secret)), 0, "SCHEDULE_REGISTERED", &args[5]), None);
+    assert_eq!(observed(ok(run(&args, &secret)), 0, "ALREADY_REGISTERED", &args[5]), None);
+
+    stage(command(workspace, None), &mut args);
+    let first = observed(ok(run(&args, &secret)), 0, "CAPTURED", &args[5]).unwrap();
+    let retry = observed(ok(run(&args, &secret)), 0, "ALREADY_CAPTURED", &args[5]);
+    assert_eq!(retry, Some(first));
+    ok(f.db.revoke_session(&f.users.producer.session_id));
+    assert_eq!(observed(ok(run(&args, &secret)), 20, "SESSION_REVOKED", &args[5]), None);
+    assert_eq!(integer(&mut f.observer(), "SELECT count(*) FROM monitor_captures"), 1);
 }
 
 #[test]

@@ -8,7 +8,8 @@ import sqlite3
 import tempfile
 import unittest
 
-from feedback import EVENT_KEYS, SCOPE, Basis, FeedbackStore, Refused, bind, canon, fixture, sha
+from feedback import (EVENT_KEYS, FULL, HISTORICAL_ACTIVATION, LIMITED, PUBLISHED, SCOPE, Basis,
+                      FeedbackStore, Refused, bind, canon, fixture, observe_release, sha)
 
 
 class Feedback(unittest.TestCase):
@@ -30,15 +31,20 @@ class Feedback(unittest.TestCase):
     def test_exact_native_scope_and_advisory_history(self):
         self.assertEqual(self.output["feedback_records"], 4)
         self.assertEqual(self.output["latest"]["counts"], self.frozen["expected"][-1])
-        self.assertEqual(self.output["release_approval"], "UNOBSERVED")
-        self.assertEqual(self.output["reliance"], "UNOBSERVED")
+        self.assertEqual(self.output["release_approval"], PUBLISHED)
+        self.assertEqual(self.output["reliance"], HISTORICAL_ACTIVATION)
+        release = json.loads((self.path / "release-observation.json").read_bytes())
         for scenario, effect_count in [("written", 1), ("denied", 0)]:
             basis = json.loads(self.basis(scenario).body)
             self.assertEqual(basis["effect_count"], effect_count)
             self.assertEqual(basis["report_sha256"], self.output["report_sha256"])
             self.assertEqual(len(set(basis["capture_sha256"])), 2)
-            self.assertEqual(basis["release_approval"]["state"], "UNOBSERVED")
-            self.assertEqual(basis["reliance"]["state"], "UNOBSERVED")
+            self.assertEqual(basis["release_approval"]["state"], PUBLISHED if effect_count else "UNOBSERVED")
+            self.assertEqual(basis["reliance"]["state"], HISTORICAL_ACTIVATION if effect_count else "UNOBSERVED")
+            self.assertEqual(basis.get("release_observation"), release if effect_count else None)
+        self.assertEqual(release["snapshot_sha256"], self.output["decision_snapshot_sha256"])
+        self.assertEqual(release["recipient"]["activation"]["position"], release["recipient"]["cut"])
+        self.assertGreater(release["recipient"]["withdrawal"]["position"], release["recipient"]["cut"])
         for index, counts in enumerate(self.frozen["expected"], 1):
             report = self.store.report(index)
             self.assertEqual(report, (self.path / f"report-{index}.json").read_bytes())
@@ -52,6 +58,67 @@ class Feedback(unittest.TestCase):
                 db.execute("DELETE FROM feedback_events")
         snapshot_pin = sha((self.path / "decision" / "authority.sqlite3").read_bytes())
         self.assertEqual(snapshot_pin, self.output["decision_snapshot_sha256"])
+
+    def test_pinned_publication_cut_and_disclosure(self):
+        native = json.loads((self.path / "native-release.json").read_bytes())
+        effect = json.loads(self.basis("written").effect)
+        report = self.basis("written").report
+        release = self.path / "decision" / "release"
+        snapshot = self.path / "decision" / "authority.sqlite3"
+        pin = self.output["decision_snapshot_sha256"]
+
+        def replay(witness=native, content=report):
+            return observe_release(snapshot, pin, release, witness, effect, content, SCOPE)
+
+        expected = json.loads((self.path / "release-observation.json").read_bytes())
+        self.assertEqual(replay(), expected)
+        with self.assertRaisesRegex(Refused, "publication receipt pin mismatch"):
+            replay(dict(native, publication_sha256="f" * 64))
+        with self.assertRaisesRegex(Refused, "historical activation position"):
+            replay(dict(native, recipient=dict(native["recipient"], cut=native["recipient"]["withdrawal"]["position"])))
+        with self.assertRaisesRegex(Refused, "exact approved briefing"):
+            replay(content=canon(dict(json.loads(report), competitor="substituted")))
+        with self.assertRaisesRegex(Refused, "authority snapshot pin mismatch"):
+            invalid = "e" * 64
+            observe_release(snapshot, invalid, release, native, dict(effect, snapshot_sha256=invalid), report, SCOPE)
+
+        full = release / FULL / "briefing.json"
+        limited = release / LIMITED / "briefing.json"
+        withheld = limited.read_bytes()
+        try:
+            limited.write_bytes(report)
+            with self.assertRaisesRegex(Refused, "exceeded disclosure"):
+                replay()
+            limited.write_bytes(withheld)
+            full.write_bytes(withheld)
+            with self.assertRaisesRegex(Refused, "projection bytes changed"):
+                replay()
+        finally:
+            full.write_bytes(report)
+            limited.write_bytes(withheld)
+        self.assertEqual(replay(), expected)
+
+    def test_cannot_attach_publication_to_denied_case(self):
+        denied = self.basis("denied")
+        observed = json.loads((self.path / "release-observation.json").read_bytes())
+        with self.assertRaisesRegex(Refused, "does not bind this decision"):
+            bind(denied.effect, sha(denied.effect), denied.report, sha(denied.report), SCOPE, observed)
+
+    def test_existing_unobserved_basis_replays_without_migration(self):
+        written = self.basis("written")
+        legacy = bind(written.effect, sha(written.effect), written.report, sha(written.report), SCOPE)
+        body = json.loads(legacy.body)
+        self.assertNotIn("release_observation", body)
+        self.assertEqual(body["release_approval"]["state"], "UNOBSERVED")
+        self.assertEqual(body["reliance"]["state"], "UNOBSERVED")
+        path = self.path / "legacy-feedback.sqlite3"
+        draft = FeedbackStore(path, SCOPE, self.frozen["window"])
+        event = {key: self.frozen["events"][0][key] for key in EVENT_KEYS}
+        self.assertEqual(draft.append(legacy, event)["position"], 1)
+        reopened = FeedbackStore(path, SCOPE, self.frozen["window"])
+        self.assertEqual(reopened.report(1), draft.report(1))
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
 
     def test_refuses_substituted_report_and_wrong_scope(self):
         basis = self.basis("written")
