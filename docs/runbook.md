@@ -1,10 +1,10 @@
 # SYNEQIS local handoff
 
-This release covers synthetic T01 and T04 producer cases and the R-017 review fixture. Keep the producer database, recipient inbox, exporter output and independently owned verification inputs in their designated locations. Obtain the engineering packet, reviewed build identity and adopted filesystems from the coordinator.
+This source-side runbook covers the original D0 synthetic T01 and T04 producer cases and the R-017 review fixture. For the packaged standalone workflows, begin with [Run the standalone SYNEQIS build](installed-development-build.md). Keep the producer database, recipient inbox, exporter output and independently owned verification inputs in their designated locations. Obtain the engineering packet, reviewed build identity and adopted filesystems from the coordinator.
 
 ## Build the two executables
 
-From the product checkout, use the locked Rust/Cargo 1.85.1 x86_64 GNU/Linux toolchain. Keep the verifier in a separate process. The CLI's four direct libraries are source, export, recipient and wire. The verifier links only its own library and wire.
+From the product checkout, use the locked Rust/Cargo 1.85.1 x86-64 GNU/Linux toolchain. Run the verifier as a separate process. The verifier executable links only its own library and wire. The CLI uses the [versioned product workspace](../build/product-workspace-v1.json).
 
 ```sh
 cargo build --release --offline --frozen --target x86_64-unknown-linux-gnu -p syneqis-verifier --bin syneqis-verifier

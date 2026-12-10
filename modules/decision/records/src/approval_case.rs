@@ -53,7 +53,7 @@ pub fn discover_cases(
         JOIN record_ledger l ON l.request_digest=r.request_digest AND l.event='APPROVAL_REQUESTED'
         WHERE m.source_system=?1 AND m.tenant=?2 AND m.workspace=?3";
     let (filter, maximum, exact) = match query {
-        QueueQuery::Pending { after, limit } if (0..=2_048).contains(&after) && (1..=8).contains(&limit) => {
+        QueueQuery::Pending { after, limit } if after >= 0 && (1..=8).contains(&limit) => {
             args.extend([n(after), t(now), t(actor.as_str()), n(i64::from(limit) + 1)]);
             ("AND l.seq>?5 AND r.expires_at>?6 AND r.actor<>?7
               AND NOT EXISTS (SELECT 1 FROM record_decisions d WHERE d.request_digest=r.request_digest)
@@ -74,19 +74,13 @@ pub fn discover_cases(
             SqlValue::Text(verdict), SqlValue::Text(action), SqlValue::Text(request), SqlValue::Blob(bytes)] =
             <[SqlValue; 7]>::try_from(row).map_err(|_| storage())?
         else { return Err(storage()); };
-        if !(1..=2_048).contains(&seq) { return Err(fault(FaultCode::Limit)); }
+        if seq <= 0 { return Err(storage()); }
         after = Some(seq);
         let proposal_id = ProposalId::parse(&proposal_id)?;
         let proposal = RawDigest::from_hex(&proposal)?;
         let verdict = RawDigest::from_hex(&verdict)?;
         let action = RawDigest::from_hex(&action)?;
         let request = RawDigest::from_hex(&request)?;
-        if exact {
-            let ledger = db.execute("SELECT MAX(seq) FROM record_ledger WHERE request_digest=?1", &[pin(&request)])?;
-            if !matches!(ledger.first().map(Vec::as_slice), Some([SqlValue::Integer(seq)]) if (1..=2_048).contains(seq)) {
-                return Err(fault(FaultCode::Limit));
-            }
-        }
         let artifact = Action {
             proposal: PinnedProposal { id: &proposal_id, digest: &proposal },
             verdict: &verdict,
@@ -98,9 +92,7 @@ pub fn discover_cases(
             Err(reason) if reason == "APPROVER_NOT_INDEPENDENT" => continue,
             Err(_) => return Err(storage()),
         };
-        if (!exact && (case.state != "APPROVAL_REQUESTED" || case.expired || case.sequence != seq))
-            || case.sequence > 2_048
-        {
+        if !exact && (case.state != "APPROVAL_REQUESTED" || case.expired || case.sequence != seq) {
             return Err(fault(FaultCode::InconsistentCut));
         }
         let evidence = if exact {

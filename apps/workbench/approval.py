@@ -19,6 +19,7 @@ PINS = {"proposal_sha256", "verdict_sha256", "action_sha256", "request_sha256"}
 SCOPE = {"source_system", "tenant", "workspace"}
 HEX = re.compile(r"[0-9a-f]{64}")
 MAX_ACTION_BYTES = 65536
+MAX_LEDGER_POSITION = 9_007_199_254_740_991
 
 
 @dataclass(frozen=True)
@@ -132,7 +133,8 @@ class Approval(NativeSession):
                     raise Refusal(404, "No matching independent approval case was found.")
                 raise Refusal(403, "Native N06 refused the current actor or scope.")
             if (reply.returncode != 0 or data["reason"] != "OBSERVED" or not isinstance(rows, list) or len(rows) > 8
-                    or (after is not None and (type(after) is not int or not fields.get("after", 0) < after <= 2048))):
+                    or (after is not None and (type(after) is not int
+                                               or not fields.get("after", 0) < after <= MAX_LEDGER_POSITION))):
                 raise ValueError("Unexpected N06 queue status")
             for row in rows:
                 if (any(not HEX.fullmatch(row[key]) for key in PINS)

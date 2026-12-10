@@ -20,3 +20,9 @@ checks its full inventory against the build receipt before recording the archive
 SHA-256. The output retains command logs, the source/build receipt and the
 extracted-install observation. This development evidence is available without
 earlier service deployments, partner credentials or partner data.
+
+Promote an audited release with a pull request from `develop` to `main`.
+Check that the protected merge has the exact tested source tree. Build the
+published archive at the merged `main` revision so its install manifest names
+the public release commit. Retain the archive checksum and the verification
+receipt together.

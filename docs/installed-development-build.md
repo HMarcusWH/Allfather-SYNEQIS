@@ -1,6 +1,12 @@
-# Run the SYNEQIS development build
+# Run the standalone SYNEQIS build
 
-Unpack the distribution in a local directory and run the commands below from its root. The tested host is x86-64 GNU/Linux with `/usr/bin/python3`, the Python SQLite module and a mounted `/proc`. Use an empty working directory for sample data.
+Check the archive against the SHA-256 supplied with the release, then unpack it into an empty directory under your control. Run the installed examples below from the extracted `syneqis-product/` root. Keep the sample data outside that tree.
+
+For workflow guides that use bare command names, add the installation's `bin/` directory to your current shell with `export PATH="$PWD/bin:$PATH"`.
+
+Use x86-64 GNU/Linux with glibc 2.39 or later, a mounted `/proc`, and `/usr/bin/python3` 3.11 or later with its standard SQLite module. Use a local filesystem supporting SQLite locking and Linux `renameat2` with no replacement for publishing. The exact development archive was exercised on glibc 2.41 with Python 3.13 and SQLite 3.46. Rust and a source checkout are needed for the source-side replay instructions, while the installed commands below run from the archive.
+
+You can check the runtime Python installation with `/usr/bin/python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'`. Find the source commit, tree and installed file digests in `install-manifest.json`, the release scope in `share/syneqis/RELEASE-NOTES.md`, and the operator verification commands in `share/syneqis/ops/README.md`.
 
 ## Import and inspect a native revision
 
@@ -22,12 +28,13 @@ The first import reports one insertion. The retry reports one existing revision.
 The checkpoint pins the complete ordered record history, including original reference and payload bytes. Retain its digest independently alongside the checkpointed database.
 
 ```sh
-bin/syneqis-cli record-checkpoint --db "$work/records.sqlite"
+bin/syneqis-cli record-checkpoint --db "$work/records.sqlite" > "$work/checkpoint.json"
+checkpoint_pin=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["checkpoint_digest"]["hex"])' < "$work/checkpoint.json")
 bin/syneqis-cli record-restore --db "$work/restored.sqlite" \
   --source "$work/records.sqlite" --checkpoint-sha256 "$checkpoint_pin"
 ```
 
-Set `checkpoint_pin` to the retained checkpoint digest. Restore accepts an empty destination or an exact prefix of that history. It verifies the source read-only and appends the remaining revisions in one transaction. Repeating the restore reuses the saved rows. A different prefix, an altered pin or aliased database files cause refusal.
+The example takes the pin from its own synthetic checkpoint. For an operator recovery, supply the independently retained checkpoint digest. Restore accepts an empty destination or an exact prefix of that history. It verifies the source read-only and appends the remaining revisions in one transaction. Repeating the restore reuses the saved rows. A different prefix, an altered pin or aliased database files cause refusal.
 
 ## Run the recurring intake and tenant configuration examples
 
@@ -43,7 +50,10 @@ The staged `share/syneqis` guides describe the local evidence governance and exc
 ## Provision local operator authority
 
 The host owner installs a reviewed `syneqis-m02-local-policy/v1` projection in
-an owner-controlled directory. Retain the expected raw policy SHA-256 separately.
+an owner-controlled directory. Set `policy_file` to that policy, `policy_sha256`
+to the independently retained SHA-256 of its raw bytes, and `operator_id` to
+the operator named in it. For the self-contained synthetic workflow, use the
+versioned agent contract and approval examples later in this guide.
 
 ```sh
 bin/syneqis-cli authority-local install-policy --db "$work/authority.sqlite" \
@@ -103,9 +113,12 @@ against an independently retained sequence and SHA-256.
 
 Each workflow guide under `share/syneqis` describes the accepted inputs and where to recover its evidence. This build uses local profiles and synthetic fixtures. Partner input and output contracts, partner-native acceptance and deployment use their own evidence.
 
-Run the browser checks from the matching source checkout with Python Playwright and
-a local Chromium executable. They use the actual workbench and native binaries from
-the installation and generate their own disposable evidence and approval cases.
+Run the browser checks from the matching source checkout with Python Playwright,
+a local Chromium executable and the Rust compiler build recorded in the release
+receipt on `PATH`. Set `install` to the absolute extracted installation path
+and `chromium` to the executable.
+The tests use the installed workbench and native binaries and generate their own
+disposable evidence and approval cases.
 
 ```sh
 SYNEQIS_BIN_DIR="$install/bin" SYNEQIS_CHROMIUM_BINARY="$chromium" \
@@ -160,7 +173,7 @@ This returns a historical match for the reviewer role. The same check with an un
 
 ## Check a finite research submission
 
-The example generator takes the installed research-result schema and constructs a finite count case. Its two pins are for this synthetic exercise. An independently controlled checker supplies pins for an actual review.
+The example generator takes the installed research-result schema and constructs a finite count case. Run this section when `schemas/v1/research-result.schema.json` is present. The standard hosted archive can be staged without the schema set. The two generated pins are for this synthetic exercise. An independently controlled checker supplies pins for an actual review.
 
 ```sh
 python3 share/syneqis/examples/finite_count.py schemas/v1/research-result.schema.json "$work/count" > "$work/count-pins"
@@ -290,7 +303,7 @@ The original and retried capture share one digest. A second approved revision re
 bin/syneqis-cli release-demo --out "$work/audience-release" > "$work/release-report.json"
 ```
 
-The native decision record binds the fixed source cut and both distinct audience manifests. A separate authenticated release reservation and publication receipt are stored in the schema-7 owner database; identical retry returns the original receipt. The owner-side checker now also requires the pinned original source cut and the publication receipt SHA-256. The `release/review-full` and `release/review-limited` subdirectories contain separately scoped packages, policies and expected sets. The limited audience receives one request with two fields withheld, while the full audience receives three records. The owner-side `bin/syneqis-release-check --help` describes its independent snapshot, request and ledger pins. Do not distribute the private owner directory or treat a local observation as recipient acknowledgement. See `share/syneqis/release/README.md`.
+The native decision record binds the fixed source cut and both distinct audience manifests. The schema-7 owner database stores the release reservation and publication receipt. An identical retry returns the original receipt. The owner-side checker also requires the pinned original source cut and the publication receipt SHA-256. The `release/review-full` and `release/review-limited` subdirectories under the output directory contain separately scoped packages, policies and expected sets. The limited audience receives one request with two fields withheld, while the full audience receives three records. Run `bin/syneqis-release-check --help` for the independent source and ledger pins. Keep the owner directory private and use the separate recipient route for acknowledgement. See `share/syneqis/release/README.md`.
 
 ## Exercise the bounded N10 reliance lifecycle
 
@@ -298,6 +311,6 @@ The installed replay invokes the explicit two-version reliance witness
 after the independently observed versioned producer and recipient
 slices. The observer prepares its own pinned policy and inputs using
 the actual separately verified receipts and P05 acknowledgement route.
-`n10-reliance-demo` is not a general production service: it exercises
-the fixed full-audience fixture, not native partner qualification.
-See [N10 release and reliance contracts](../modules/release/README.md).
+`n10-reliance-demo` exercises the fixed full-audience fixture. Native partner
+qualification requires its own records. See `share/syneqis/release/README.md` in
+the archive or `modules/release/README.md` in the source checkout.

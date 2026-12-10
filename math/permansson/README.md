@@ -2,14 +2,16 @@
 
 The installed `syneqis-permansson` command computes the maximum probability of staying in a designated set of joint strategic and world states for a requested number of consecutive transitions. The controller observes the current state, time and residence monitor. Each action uses the submitted world transition probabilities and the strategic update conditional on that world outcome. The model's baseline action law must be stochastic and supported on feasible actions. Optimization can select any feasible action, including one with zero baseline mass.
 
-Run the installed solver and checker with Python 3.11 or later. In a source checkout, use `python3 math/permansson/residence.py` in place of `syneqis-permansson`.
+Run the installed solver and checker with Python 3.11 or later from the installation root. Use a separate directory for the generated receipt.
 
 ```sh
-syneqis-permansson solve request.json > receipt.json
-syneqis-permansson check request.json receipt.json
+work=$(mktemp -d)
+request=share/syneqis/permansson/residence.json
+bin/syneqis-permansson solve "$request" > "$work/receipt.json"
+bin/syneqis-permansson check "$request" "$work/receipt.json"
 ```
 
-The shipped synthetic request has two strategic states and two possible observation windows. Starting from the first joint state, sampling reaches the window with probability 2/3 and becomes ready there with conditional probability 3/4. The exact optimum is 1/2. Waiting gives 1/6. The solver emits values at every observation time and monitor state, the first maximizing action in inventory order and the complete set of ties. The checker independently recomposes action scores from the supplied witness, checks every Bellman inequality and equality, and verifies the initial projection and receipt identity. Any tied optimal action is valid when the full tie set is supplied. [Example request](examples/residence.json)
+The shipped synthetic request has two strategic states and two possible observation windows. Starting from the first joint state, sampling reaches the window with probability 2/3 and becomes ready there with conditional probability 3/4. The exact optimum is 1/2. Waiting gives 1/6. The solver emits values at every observation time and monitor state, the first maximizing action in inventory order and the complete set of ties. The checker independently recomposes action scores from the supplied witness, checks every Bellman inequality and equality, and verifies the initial projection and receipt identity. Any tied optimal action is valid when the full tie set is supplied.
 
 ## Inputs and scope
 
@@ -22,6 +24,10 @@ This profile accepts at most six labels per model dimension, eight joint states,
 ## Source and verification
 
 The behavioral reference is PermanssonLean at `70569629d99427e3dab4c7d737dbb02d37603e0d`. Within `apps/permansson/application-successor/src/permansson_app`, `finite_world.py` defines the model and `engines/monitors.py` defines observation timing. `engines/residence.py` and `receipts/residence.py` define the solver and numeric witness contract. The mathematical correspondence is documented in `PermanssonResearch/ApplicationBridge/ResidenceReceipt.lean`. This in-tree Python implementation uses only the standard library. [Pinned donor](https://github.com/HMarcusWH/PermanssonLean/tree/70569629d99427e3dab4c7d737dbb02d37603e0d)
+
+From the matching source checkout, use `python3 math/permansson/residence.py`
+in place of the installed executable and `math/permansson/examples/residence.json`
+as the request.
 
 ```sh
 python3 -B -m unittest discover -s math/permansson -p 'test_*.py'

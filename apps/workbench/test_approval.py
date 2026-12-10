@@ -124,6 +124,8 @@ class ApprovalWorkbench(unittest.TestCase):
                 self.assertNotIn(case["action_sha256"], queue)
             self.assertEqual(self.request(address, "find/foreign")[0], 403)
             self.assertEqual(self.request(address, "find/queue?scope=foreign")[0], 404)
+            self.assertEqual(self.request(address, "find/queue?after=2049")[0], 200)
+            self.assertEqual(self.request(address, "find/queue?after=9007199254740992")[0], 404)
             path = f"find/queue/case/{selected['request_sha256']}"
             self.assertEqual(self.request(address, path.replace("/queue/", "/foreign/"))[0], 403)
             self.assertEqual(self.request(address, "find/queue/case/" + "0" * 64)[0], 404)

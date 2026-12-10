@@ -37,22 +37,43 @@ def checked_source(revision):
         raise ValueError("Use a clean checkout of the exact source revision.")
 
 
-def pack(output, short):
-    archive = output / f"SYNEQIS-development-{short}-linux-x86_64.tar.gz"
-    pending = archive.with_suffix(".pending")
-    environment = {**os.environ, "LC_ALL": "C"}
-    with (output / "archive.log").open("wb") as diagnostics, pending.open("xb") as stream:
+def pack(output, archive, environment):
+    with (output / "archive.log").open("wb") as diagnostics, archive.open("xb") as stream:
         arguments = ["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner",
                      "-C", output, "-cf", "-", "syneqis-product"]
         with subprocess.Popen(arguments, cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=diagnostics) as source:
             with source.stdout:
-                subprocess.run(["gzip", "-n"], env=environment, stdin=source.stdout, stdout=stream,
+                subprocess.run(["gzip", "-n", "-6"], env=environment, stdin=source.stdout, stdout=stream,
                                stderr=diagnostics, check=True)
             status = source.wait()
             if status:
                 raise subprocess.CalledProcessError(status, arguments)
-    pending.rename(archive)
-    return archive
+
+
+def verify_and_publish(output, staged, receipt, revision, wire_args):
+    archive = output / f"SYNEQIS-development-{revision[:8]}-linux-x86_64.tar.gz"
+    environment = {**os.environ, "LC_ALL": "C"}
+    for key in ("GZIP", "TAR_OPTIONS"):
+        environment.pop(key, None)
+    with tempfile.TemporaryDirectory(prefix=".syneqis-archive-", dir=output) as directory:
+        pending = Path(directory) / archive.name
+        extracted = Path(directory) / "extracted"
+        extracted.mkdir()
+        pack(output, pending, environment)
+        command(output / "extraction.log", ["tar", "--same-permissions", "--no-same-owner", "-xzf",
+                                           pending, "-C", extracted], environment=environment)
+        command(output / "recovery.log", [sys.executable, "-B", "ops/product/check_install.py",
+                                          "--revision", revision, "--receipt", receipt,
+                                          "--install", extracted / staged.name, "--replay", *wire_args],
+                output=output / "install-observation.json")
+        checked_source(revision)
+        with pending.open("rb") as bytes_file:
+            archive_pin = hashlib.file_digest(bytes_file, "sha256").hexdigest()
+        checksum = Path(directory) / "archive.sha256"
+        checksum.write_text(f"{archive_pin}  {archive.name}\n", encoding="ascii")
+        checksum.rename(output / checksum.name)
+        pending.rename(archive)
+    return archive, archive_pin
 
 
 def build(revision, output, wire):
@@ -85,16 +106,7 @@ def build(revision, output, wire):
     staged_receipt = staged / receipt.name
     shutil.copyfile(receipt, staged_receipt)
     staged_receipt.chmod(0o644)
-    archive = pack(output, revision[:8])
-    with tempfile.TemporaryDirectory(prefix=".syneqis-archive-", dir=output) as directory:
-        command(output / "extraction.log", ["tar", "-xzf", archive, "-C", directory])
-        command(output / "recovery.log", [*python, "ops/product/check_install.py", "--revision", revision,
-                                          "--receipt", receipt, "--install", Path(directory) / staged.name, "--replay",
-                                          *wire_args], output=output / "install-observation.json")
-    checked_source(revision)
-    with archive.open("rb") as bytes_file:
-        archive_pin = hashlib.file_digest(bytes_file, "sha256").hexdigest()
-    (output / "archive.sha256").write_text(f"{archive_pin}  {archive.name}\n", encoding="ascii")
+    archive, archive_pin = verify_and_publish(output, staged, receipt, revision, wire_args)
     print(json.dumps({"revision": revision, "archive": str(archive), "sha256": archive_pin}, sort_keys=True))
 
 

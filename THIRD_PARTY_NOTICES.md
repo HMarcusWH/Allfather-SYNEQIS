@@ -2,7 +2,7 @@
 
 ## Encabulator finite examples
 
-The deterministic affine proof, goal and policy examples come from the Apache-2.0 Riemann Encabulator project. Its license, original notice and source revision accompany the product checker in [math/encabulator](math/encabulator/README.md).
+The deterministic affine proof, goal and policy examples come from the Apache-2.0 Riemann Encabulator project. The upstream license, notice and source revision are in `share/syneqis/encabulator/` in the archive and `math/encabulator/` in the source checkout.
 
 ## Historical D0 declaration projection
 

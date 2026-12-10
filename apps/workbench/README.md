@@ -46,7 +46,7 @@ Each view specifies an `id`, `title`, `model`, and `arguments`. View IDs contain
 
 The `access` view displays the historical finding and opens evidence only for a matching read. For `effect`, use the retained standalone SQLite snapshot and native request and ledger pins. The browser invokes the same read as the operator's CLI. Proposal approvals and recipient review actions use their native product entry points.
 
-Run the browser workflow tests against an installation with `SYNEQIS_BIN_DIR="$install/bin" python3 -B apps/workbench/test_workbench.py`.
+From the matching source checkout, run the installed HTTP workflow tests with `SYNEQIS_BIN_DIR="$install/bin" python3 -B apps/workbench/test_workbench.py`. For the browser tests, use `apps/workbench/test_browser.py` with Playwright, the pinned Rust compiler and `SYNEQIS_CHROMIUM_BINARY` set to the local Chromium executable.
 
 ## Review or challenge a registered evidence case
 
@@ -89,7 +89,7 @@ The governing action affects the local I01 case history. Native partner review, 
 
 An `approval` view opens one pending N06 request in its existing local authority store. Its arguments are `database`, `action`, `scope`, `proposal_id`, `proposal_sha256`, `verdict_sha256`, `action_sha256`, and `request_sha256`. The two file paths are relative to the view configuration or absolute. The scope object contains `source_system`, `tenant`, and `workspace`. Take the IDs and SHA-256 values from the original native proposal, verdict, action bytes, and approval request. Obtain a current independent human session from the local N03 authority owner for that workspace.
 
-For a fresh synthetic store, the installed fixture prints ready-to-use arguments for three pending cases. Provision the independent N03 session separately.
+For a fresh synthetic store, the installed fixture prints ready-to-use arguments for three pending cases. The fixture policy already names `human` as the independent reviewer. The following example issues a short session into a private file and supplies that file over standard input. For an existing store, use the session supplied by its authority owner.
 
 ```sh
 work=$(mktemp -d)
@@ -105,7 +105,10 @@ views = [{"id": name, "title": f"Review {name}", "model": "approval", "arguments
          for name, arguments in pending.items()]
 (root / "cases" / "views.json").write_text(json.dumps({"version": 1, "views": views}), encoding="utf-8")
 PY
-bin/syneqis-workbench --views "$work/cases/views.json" --history "$work/workbench.sqlite" --governance-session-stdin
+bin/syneqis-cli authority-local issue-session --db "$work/cases/authority.sqlite3" \
+  --operator human --ttl-seconds 300 --credential-out "$work/reviewer.session"
+bin/syneqis-workbench --views "$work/cases/views.json" --history "$work/workbench.sqlite" \
+  --governance-session-stdin < "$work/reviewer.session"
 ```
 
 Open the case, inspect the exact action bytes and digests, and preview **Approve** or **Deny**. The confirmation binds that decision to the exact pending request and scoped view. At confirmation, `syneqis-cli approval-case` rechecks the independent actor, request entry, and native decision state under the N06 writer lock. N06 verifies the recorded receipt before returning it. An identical approved or denied retry returns the original receipt while its state and authority remain current. The local synthetic append remains a separate native operation.
@@ -154,7 +157,8 @@ native store. It presents pending requests in pages of eight. Open one to
 verify the exact action, proposal citations, request SHA-256, and ledger
 entry. The selected case uses the same preview and confirmation as a fixed
 approval view. The approved local effect still uses the separate native
-consumption command. The queue checks request ledger positions through 2,048.
+consumption command. The queue advances by exact request position in the
+decision ledger and verifies the recorded history for every returned case.
 
 The evidence view pages through current registered heads in the configured
 I01 scope and audience. It displays the selected receipt SHA-256. Opening a

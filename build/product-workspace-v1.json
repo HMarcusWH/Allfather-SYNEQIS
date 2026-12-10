@@ -313,6 +313,7 @@
     "share/syneqis/rfsa/README.md": "formal/rfsa/README.md",
     "share/syneqis/rfsa/local-effect-model.json": "formal/rfsa/local-effect-model.json",
     "share/syneqis/rfsa/core-profile.json": "formal/rfsa/core-profile.json",
+    "share/syneqis/RELEASE-NOTES.md": "release/full-product/RELEASE-NOTES.md",
     "share/syneqis/START-HERE.md": "docs/installed-development-build.md"
   }
 }

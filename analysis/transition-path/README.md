@@ -8,11 +8,14 @@ The stationary formulation and synthetic exact support must be present in the pi
 
 ## Replay
 
+Run the published fixture from the installation root.
+
 ```sh
-syneqis-tpt --request reflecting-four-state.json \
+bin/syneqis-tpt --request share/syneqis/transition-path/examples/reflecting-four-state.json \
   --request-sha256 4f83cf60e4504bb34383770bf6de4363f46a88694347091fdeb7cd2e6344cca6
+python3 -B share/syneqis/transition-path/replay.py "$PWD/bin/syneqis-tpt"
 ```
 
 The example has uniformly stationary mass and neighboring moves of one half along a four-state reflecting line. The forward committor is `[0, 1/3, 2/3, 1]`. Across the middle edge the gross flows are `1/18` and `1/72`, so the net flow is `1/24`. The source and target boundary totals both equal `1/24` per model step.
 
-Run `python3 -B analysis/transition-path/replay.py` from the source checkout or pass the absolute path of the installed executable. Exit 0 records an exact finite calculation, exit 10 records NA, and exit 20 refuses invalid bytes, inputs or domain conditions. The check covers the worked example, reverse direction, unsupported model regime and support, absent law, overlapping boundaries, changed stationary law, reducibility, normalization and input substitution. Independent product qualification and wider model or parameter support remain separate.
+From the matching source checkout, use `python3 -B analysis/transition-path/replay.py`. Exit 0 records an exact finite calculation, exit 10 records NA, and exit 20 refuses invalid bytes, inputs or domain conditions. The check covers the worked example, reverse direction, unsupported model regime and support, absent law, overlapping boundaries, changed stationary law, reducibility, normalization and input substitution. Independent product qualification and wider model or parameter support remain separate.

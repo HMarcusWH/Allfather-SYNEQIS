@@ -113,7 +113,7 @@ pub fn verify(
 
 /// Reuse the normal ledger verifier on a detached, owner-held recovery copy.
 pub fn verify_recovery_tip(db: &mut SqliteSession, scope: &ProductScope, sequence: i64, tip: &RawDigest) -> Outcome<()> {
-    if !(1..=2_048).contains(&sequence) { return Err(fault(FaultCode::Limit)); }
+    if sequence <= 0 { return Err(fault(FaultCode::Limit)); }
     let rows = db.execute("SELECT MAX(seq) FROM record_ledger", &[])?;
     if rows.first().map(Vec::as_slice) != Some(&[n(sequence)]) { return Err(fault(FaultCode::Conflict)); }
     if verify_prefix(db, scope, sequence, tip)?.0 != "VERIFIED" { return Err(fault(FaultCode::Conflict)); }

@@ -324,6 +324,8 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adjudication_demo::Reviewed;
+    use syneqis_identity::local::approval::{CaseOperation, QueueQuery};
 
     #[test]
     fn scoped_configuration_selects_and_restores_exact_versions_after_restart() {
@@ -336,4 +338,79 @@ mod tests {
         cleanup.expect("remove adaptation fixture");
     }
 
+    #[test]
+    fn scoped_approval_and_recovery_follow_an_existing_long_ledger() {
+        const NOTE: &[u8] = b"A synthetic record to fill the decision ledger.";
+        fn observe<T>(result: Outcome<T>, message: &str) -> T {
+            result.unwrap_or_else(|fault| match fault.code {
+                FaultCode::Limit => panic!("{message}: LIMIT"),
+                _ => panic!("{message}: unexpected fault"),
+            })
+        }
+        fn artifact<'a>(reviewed: &'a Reviewed, note_pin: &'a RawDigest) -> Action<'a> {
+            Action {
+                proposal: PinnedProposal { id: &reviewed.id, digest: &reviewed.proposal_pin },
+                verdict: &reviewed.verdict_pin, bytes: NOTE, digest: note_pin,
+            }
+        }
+        let id = OperatorId::new_v4().expect("test identity");
+        let directory = std::env::temp_dir().join(format!("syneqis-ledger-{}", id.as_str()));
+        let setup = ["--out".to_owned(), directory.to_str().unwrap().to_owned()];
+        let data = observe(input(&setup), "test fixture input");
+        let mut demo = observe(Demo::open(&data, &directory, "synthetic"), "open fixture");
+        let candidate = observe(
+            demo.stage("01", "services", b"Prepare a local services note.",
+                br#"{"backend":"fixture","model":"small-local"}"#, true),
+            "stage test configuration",
+        );
+        let selection = observe(
+            demo.apply("activate-v1", &candidate, None, None, "ACTIVATED"),
+            "activate test configuration",
+        ).digest.unwrap();
+        let scope = demo.mission.scope.clone();
+        let note_pin = RawDigest::of(NOTE);
+        let request = |demo: &mut Demo, name: &str| {
+            let reviewed = observe(review(&mut demo.authority, &demo.users, &demo.mission,
+                (name, NOTE, "Independent review of a synthetic ledger entry."), Recommendation::ProceedToReview),
+                "record council and arbiter review");
+            let result = observe(demo.authority.approval(&demo.users.producer.secret, &scope, Command::Request {
+                action: artifact(&reviewed, &note_pin), ttl_seconds: 900,
+            }), "request approval");
+            assert_eq!(result.reason, "APPROVAL_REQUESTED");
+            (reviewed, result.request_digest.unwrap(), result.entry_digest.unwrap(), result.sequence.unwrap())
+        };
+        for index in 0..1_022 {
+            let (reviewed, request_pin, _, _) = request(&mut demo, &format!("archived-{index}"));
+            let result = observe(demo.authority.approval(&demo.human.secret, &scope, Command::Deny {
+                action: artifact(&reviewed, &note_pin), request: &request_pin,
+            }), "deny archived request");
+            assert_eq!(result.reason, "DENIED");
+        }
+        let (reviewed, boundary_request, boundary_entry, boundary) = request(&mut demo, "ledger-boundary");
+        let (_, later_request, _, later) = request(&mut demo, "ledger-after-boundary");
+        assert_eq!((boundary, later), (2_048, 2_049));
+        let first = demo.authority.approval_queue(&demo.human.secret, &scope, QueueQuery::Pending { after: 2_047, limit: 1 });
+        let next = demo.authority.approval_queue(&demo.human.secret, &scope, QueueQuery::Pending { after: boundary, limit: 1 });
+        let approved = observe(demo.authority.approval_case(&demo.human.secret, &scope, artifact(&reviewed, &note_pin), &boundary_request,
+            CaseOperation::Approve { request_entry: &boundary_entry }), "approve boundary request").case.unwrap();
+        assert_eq!((approved.sequence, approved.state.as_str()), (2_050, "APPROVED"));
+        let read_back = demo.authority.approval_queue(&demo.human.secret, &scope, QueueQuery::Case(&boundary_request));
+        drop(demo.authority);
+        let recovered = LocalAuthority::verify_recovery_copy(&demo.path, &scope, SLOT, selection, approved.sequence, &approved.entry_digest);
+        let changed_tip = LocalAuthority::verify_recovery_copy(
+            &demo.path, &scope, SLOT, selection, approved.sequence, &RawDigest::of(b"changed ledger tip"),
+        );
+        std::fs::remove_dir_all(&directory).expect("remove long ledger fixture");
+
+        let first = observe(first, "list at former bound").1.unwrap();
+        assert_eq!(first.after, Some(boundary));
+        assert_eq!(first.cases[0].request, boundary_request);
+        let next = observe(next, "paginate beyond former bound").1.unwrap();
+        assert_eq!(next.after, None);
+        assert_eq!(next.cases[0].request, later_request);
+        let read_back = observe(read_back, "read exact decision beyond former bound").1.unwrap();
+        assert_eq!(read_back.cases[0].case.entry_digest, approved.entry_digest);
+        assert_eq!(observe(recovered, "verify full pinned recovery copy")[0].0.digest, selection);
+        assert!(matches!(changed_tip, Err(error) if matches!(error.code, FaultCode::Conflict)));
+    }
 }

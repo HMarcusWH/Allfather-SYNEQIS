@@ -31,7 +31,9 @@ if not (ASSETS / "workbench.css").is_file():
     ASSETS = SCRIPT.parent.parent / "share/syneqis/workbench"
     sys.path.insert(0, str(ASSETS))
 CSS = ASSETS / "workbench.css"
-from approval import APPROVAL_ACTIONS, Approval, ApprovalQueueView, ApprovalView
+from approval import (
+    APPROVAL_ACTIONS, MAX_LEDGER_POSITION, Approval, ApprovalQueueView, ApprovalView,
+)
 from governance import ACTIONS, CASE_ID, DISPOSITIONS, EvidenceDiscoveryView, Governance, GovernanceView, Refusal
 
 MAX_FORM = 8192
@@ -576,7 +578,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             view = self.discovery_view(view_id)
             if view.model == "approval-queue":
-                if cursor is not None and (not re.fullmatch(r"[0-9]{1,4}", cursor) or int(cursor) > 2048):
+                if cursor is not None and (not re.fullmatch(r"[0-9]{1,16}", cursor)
+                                           or int(cursor) > MAX_LEDGER_POSITION):
                     raise Refusal(404, "Approval queue page not found.")
                 rows, next_page = self.server.approval.queue(view, "LIST", after=int(cursor or 0), limit=8)
             else:

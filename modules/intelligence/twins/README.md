@@ -1,9 +1,11 @@
 # Local entity and relationship read model
 
-The read model uses an exact [history](../../history/README.md) prefix and UTC
+The read model uses an exact history prefix and UTC
 window. It projects the visible organization and relationship heads just before
 the end of the window, with their original revision identities and payload
 pins. A revision learned later affects only a cut that includes its position.
+See `share/syneqis/history/README.md` in the archive or `modules/history/README.md`
+in the source checkout for the checkpoint command.
 
 An organization supplies `type: "organization"`, an exact `identity_key`
 and a bounded display `label`. A directed relationship supplies
