@@ -6,6 +6,7 @@ rust-version = "1.85.1"
 publish = false
 
 [dependencies]
+syneqis-competition = { path = "../../modules/intelligence/competition" }
 syneqis-configuration = { path = "../../modules/governance/configuration" }
 syneqis-history = { path = "../../modules/history" }
 syneqis-outreach = { path = "../../modules/intelligence/outreach" }

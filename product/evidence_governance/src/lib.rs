@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod history;
+mod cases;
+pub use cases::{recover_cases, CaseRecoveryRequest, CaseWork};
+pub use history::recovery::{recover, RecoveryRequest, RecoveryResult};
 
 use std::path::{Path, PathBuf};
 
@@ -160,7 +163,7 @@ impl State {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Evidence {
     pub revision: ReleaseVersion,
     pub subject: Vec<u8>,
@@ -209,6 +212,12 @@ pub struct CaseView {
     pub head: Event,
     pub evaluated_at: Timestamp,
     pub expired: bool,
+}
+
+pub struct Discovery {
+    pub evaluated_at: Timestamp,
+    pub heads: Vec<(String, Event)>,
+    pub after: Option<String>,
 }
 
 fn review_permission(audience: Audience) -> &'static str {
@@ -316,6 +325,25 @@ impl Governance {
             head,
             evaluated_at,
         }))
+    }
+
+    /// Discover a bounded page of case heads with the same scope and audience
+    /// authority as a direct read. The caller must open a case to retrieve its receipt.
+    pub fn discover(
+        &mut self, secret: &SessionSecret, scope: &ProductScope, audience: Audience,
+        after: Option<&str>, limit: u32,
+    ) -> Outcome<Discovery> {
+        if !(1..=8).contains(&limit) { return Err(fault(FaultCode::BadArguments)); }
+        if let Some(after) = after { Id::try_from_text(after)?; }
+        let key = scope_key(scope)?;
+        let cut = evaluate(&mut self.authority, secret, scope, audience, "evidence.read")?;
+        let evaluated_at = Timestamp::try_from_text(&cut.action().evaluated_at)?;
+        let mut heads = self.history.heads(&key, audience, after.unwrap_or(""), limit + 1)?;
+        let after = if heads.len() > limit as usize {
+            heads.pop();
+            heads.last().map(|(id, _)| id.clone())
+        } else { None };
+        Ok(Discovery { evaluated_at, heads, after })
     }
 
     /// The caller can continue after the last returned position.

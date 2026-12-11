@@ -8,13 +8,16 @@ Following a breach, each higher-fidelity fixture check must fit the remaining bu
 
 ## Replay
 
+Run the published fixture from the installation root.
+
 ```sh
-syneqis-racr --request relock.json \
+bin/syneqis-racr --request share/syneqis/racr/examples/relock.json \
   --request-sha256 490c6e3043821e848aeb3ca920a8425130aaed4621755eb2b6c214b2f0a62347
+python3 -B share/syneqis/racr/replay.py "$PWD/bin/syneqis-racr"
 ```
 
 The other example, `tolerance-equality.json`, has SHA-256 `eed387f6068b02c95701ffedf7be6f36dfb950e67a244490036d6d0952ea5b10`. Supply the pin from outside the request. The program emits one deterministic JSON audit to standard output. Exit 0 denotes a certified stop or eligible branch candidate. Exit 10 preserves an abstention or refinement receipt. Exit 20 denotes a refused input.
 
-Run `python3 -B analysis/racr/replay.py` from the source checkout or pass the absolute path of the installed executable as the first argument. The checker uses hand-derived expected path values and independent controls for budget, threshold, provenance, unsafe points, localization and missing re-lock.
+From the matching source checkout, use `python3 -B analysis/racr/replay.py`. The checker uses hand-derived expected path values and independent controls for budget, threshold, provenance, unsafe points, localization and missing re-lock.
 
 This slice establishes exact arithmetic and routing predicates for the selected synthetic model. It does not show general controller quality, certify domain-provided fidelity or thresholds, or establish production qualification.

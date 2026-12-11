@@ -1,5 +1,27 @@
 # N10: bounded audience-scoped release
 
+## Local competition briefing
+
+The briefing profile accepts the exact canonical N12 report for the fixed
+synthetic council workspace. Its separately approved action binds both audience
+outputs. The full audience receives the original bytes. The limited audience
+receives a fixed scope-only withholding record. Approval, reservation and
+publication retain distinct native history.
+
+`syneqis-cli briefing-release-demo --out DIR --evidence REPORT --evidence-sha256 PIN`
+exercises this profile against the exact report produced by the local competition
+fixture. A recipient distinct from the requester and signer reviews the actual
+full projection, activates scoped reliance and separately withdraws it. Each
+transition has its own N03 permission and append-only event. The first valid
+recipient review adds the v10 briefing event table to the existing v9 authority
+store under the same writer transaction. The old approval checkpoint is checked
+again after reopening. The N16 observer independently binds the approved action,
+published bytes and recipient history to the closed snapshot. It reports the
+historical activation cut and the later withdrawal.
+
+The remainder of this guide describes the existing T04 receipt profiles, which
+keep their own fixed inventory and trust conditions.
+
 This first native slice uses the existing public D0 T04 synthetic producer. The
 exact source cut from producer release `n10-fixture` is pinned and retained as
 N04 evidence in the same source-system, tenant and workspace. No arbitrary

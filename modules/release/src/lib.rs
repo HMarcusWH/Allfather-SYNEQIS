@@ -92,23 +92,33 @@ struct Audience {
     expected: ExpectedSet,
     bundle: PreparedBundle,
 }
+enum Projection {
+    Bundles(Vec<Audience>),
+    Briefing { full: Vec<u8>, limited: Vec<u8> },
+}
 pub struct Plan {
     action: Vec<u8>,
-    audiences: Vec<Audience>,
+    projection: Projection,
 }
 impl Plan {
     pub fn action_bytes(&self) -> &[u8] { &self.action }
-    fn groups(&self) -> Vec<(&str,&PreparedBundle,&DisclosurePolicy,&ExpectedSet)> {
-        self.audiences.iter().map(|a| (a.name,&a.bundle,&a.policy,&a.expected)).collect()
+    fn groups(audiences: &[Audience]) -> Vec<(&str,&PreparedBundle,&DisclosurePolicy,&ExpectedSet)> {
+        audiences.iter().map(|a| (a.name,&a.bundle,&a.policy,&a.expected)).collect()
     }
     /// Low-level local I/O primitive, not an authority interface. Native callers
     /// use LocalAuthority::release to reserve, revalidate and confirm publication.
     pub fn materialize_local(&self, out: &Path) -> Outcome<()> {
-        PreparedBundle::publish_group(out,&self.groups())
+        match &self.projection {
+            Projection::Bundles(audiences) => PreparedBundle::publish_group(out, &Self::groups(audiences)),
+            Projection::Briefing { full, limited } => ExportV1::publish_briefing_projections(out, full, limited),
+        }
     }
     /// Confirm only the exact prepared files, including sidecars and directories.
     pub fn confirm_local(&self, out: &Path) -> Outcome<bool> {
-        PreparedBundle::confirm_group(out,&self.groups())
+        match &self.projection {
+            Projection::Bundles(audiences) => PreparedBundle::confirm_group(out, &Self::groups(audiences)),
+            Projection::Briefing { full, limited } => ExportV1::confirm_briefing_projections(out, full, limited),
+        }
     }
 }
 /// Exact predecessor commitments for a corrected release. Data only;
@@ -192,8 +202,11 @@ fn prepare(scope:&ProductScope,cut:&[u8],predecessor:Option<&ReleasePredecessor>
             ("publication_sha256",text(&hex(prior.publication.as_bytes()))),
         ]));
     }
-    Ok(Plan { action:wire(&Value::Object(action))?,audiences })
+    Ok(Plan { action:wire(&Value::Object(action))?, projection: Projection::Bundles(audiences) })
 }
+
+mod briefing;
+pub use briefing::prepare_briefing;
 
 #[cfg(test)]
 mod tests {

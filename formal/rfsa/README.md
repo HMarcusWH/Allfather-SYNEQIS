@@ -33,3 +33,25 @@ The command binds the installed CLI and independent `syneqis-effect-check` to th
 | `wrong_workspace` | The approval exists in the bound workspace and the attempted consume in the other workspace has zero effects. |
 
 The report covers the finite model and these five implementation observations. Production authority, concurrency refinement, storage and host assumptions, other effect sinks and the other RFSA obligations retain their own evidence.
+
+## Replay additional standalone core obligations
+
+Run the installed witness with a retained installation manifest commitment and this profile's retained digest. It verifies the CLI and the separate verifier against the installation manifest and runs both on disposable synthetic data.
+
+```sh
+syneqis-rfsa-core \
+  --install-manifest-sha256 "$INSTALL_MANIFEST_SHA256" --revision "$REVISION" \
+  --profile "$INSTALL/share/syneqis/rfsa/core-profile.json" \
+  --profile-sha256 "$PROFILE_SHA256"
+```
+
+| Obligation | Bounded evidence | Remaining dependency |
+|---|---|---|
+| F1 authority conservation | Finite owner-epoch exploration and seven native authority evaluations. A read grant leaves a second permission unavailable. A new owner policy and newly issued session enable the additional permission only in the same scope. The native audit records retain the original decisions. | The checked model fixes the meaning of its two permissions. Full mediation, unchanged semantics across application capabilities, and real credential custody require their own correspondence. |
+| F2 admission before invocation | The local-effect witness checks an independently approved synthetic record write and the same request's substitution and denial controls. | Each additional callback path needs a mediation and invocation-order argument. |
+| F3 one durable claim | The local-effect witness checks one exact record effect and reuse of its original ledger position on retry. | Other stores, concurrency and crash or restore schedules require their own retention argument. |
+| F4 revocation and reliance | Committed session revocation and policy supersession refuse subsequent use of their respective old sessions. The local-effect witness also checks prior approval revocation before consumption. | Concurrent acceptance, release, and downstream reliance need a shared ordering argument at each boundary. |
+| F5 faithful export | A frozen nonempty denominator requires all three T04 revisions, including the refusal and its links. Full disclosure retains all three. Limited disclosure preserves the request with explicit withheld fields and exactly two authorized omissions. | Each additional export profile requires a retained source denominator and independently reviewed field and omission authority. |
+| F6 coverage-relative exclusion | The separate verifier accepts the complete trace and refuses a changed adverse record, an omitted required record, and a substituted manifest commitment. The observer retains the exact case and trace commitment for every result. An omitted or substituted observation fails coverage. | Exclusion beyond these four fixtures requires an independently adopted violation predicate, a complete observer, and a proof that all in-scope implementation traces refine the model. |
+
+The report binds the checker bytes, profile, source cut, expected set, native traces and exact installation. The finite exploration covers the declared abstract transition relation. The runtime samples cover the host-owned `authority-local` path and the standalone `fixture`, `export` and `verify-disclosure-v1` commands. It assumes the trusted local filesystem, clock, and SQLite behavior of the staged installation. Repeat correspondence after a change to the checker, implementation, storage or host assumptions. D-013 proposition and assumption adoption, independent qualification, and deployment correspondence remain open. The eight finite Lean proofs in the integrated development build remain under their original archive pin and replay terms.

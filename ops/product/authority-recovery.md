@@ -2,7 +2,9 @@
 
 Use the authority recovery command with a local fixture or an offline database provided by its owner. Retain the audited installation manifest digest and the expected cut separately from the input database. The native checker verifies the exact current authority schema, a configuration selection chain and a pinned local decision ledger. The observation includes version and digest metadata for that chain. The snapshot itself remains in an owner-private directory.
 
-The checkpoint is a closed JSON object. Set `schema` to `syneqis-authority-recovery-checkpoint/v1` and provide `scope`, `slot`, `selection_head_sha256`, `decision_sequence` and `decision_tip_sha256`. Scope contains `source_system`, `tenant` and `workspace`. The digest supplied to the command covers the exact checkpoint bytes. Use the same audited installation for snapshot and restore. The current profile covers up to 1,024 selected versions, 2,048 decision entries and a 256 MiB SQLite database.
+The checkpoint is a closed JSON object. Set `schema` to `syneqis-authority-recovery-checkpoint/v1` and provide `scope`, `slot`, `selection_head_sha256`, `decision_sequence` and `decision_tip_sha256`. Scope contains `source_system`, `tenant` and `workspace`. Each local authority store is bound to the single scope of its original policy. Keep separate authority stores for separate scopes. The digest supplied to the command covers the exact checkpoint bytes. Use the same audited installation for snapshot and restore.
+
+The current profile covers up to 1,024 selected versions and a 256 MiB SQLite database. It verifies every decision entry through the pinned ledger tip within the native checker timeout.
 
 ```sh
 syneqis-authority-recovery snapshot \

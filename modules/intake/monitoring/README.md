@@ -8,6 +8,19 @@ The committed occurrence retains the original source bytes, evidence position, s
 
 A separately approved correction identifies the previous captured request and a different revision of the same native source attached at a later N04 position. Pending registrations can expire or be withheld without reserving that predecessor. The first successor to capture wins and the database enforces one captured successor per predecessor. The earlier record and payload remain available for historical review.
 
+## Register and tick an approved schedule
+
+Use the existing host-owned authority database, an independently retained SHA-256 of the command file, and the current N03 session for the operator who consumed the approved schedule. Pass that session as 64 lowercase hexadecimal characters on standard input, optionally followed by one newline.
+
+```sh
+syneqis-cli intake-schedule --db "$AUTHORITY_DB" --command "$COMMAND_FILE" \
+  --command-sha256 "$COMMAND_SHA256" < "$OPERATOR_SESSION_FILE"
+```
+
+The command file is a strict `syneqis-intake-schedule-command/v1` object with `schema`, `scope`, `operation` and `request_sha256`. The `scope` has exactly `source_system`, `tenant` and `workspace`. The request digest identifies the existing N06 approval and consumption. `REGISTER` additionally requires `action_sha256` for the consumed schedule descriptor. `TICK` selects the registered one-shot request. `TICK_OCCURRENCE` additionally requires the one-based `occurrence` of a registered recurring request. Each invocation submits one command to the native transaction.
+
+The result includes the command and request digests, the authority evaluation position, the native `reason` and a capture digest when the command observes a capture. Exit 0 covers registration, capture, exact retry, a window that is still pending, or observed expiry. An audited refusal such as wrong scope, revoked authority or an unapproved action exits 20 with the native reason. A command with substituted bytes fails before access to the authority service. The capture bytes and original evidence remain available in the existing native store.
+
 ## Finite local recurrence
 
 Submit the exact bytes from `recurring_descriptor` through the same proposal, council, approval and local consumption path. The v2 descriptor binds one retained source revision to a first UTC window, an interval in milliseconds and 2–32 occurrences in a horizon of at most one hour. All windows are nonoverlapping. The consumed and registered authority must remain current throughout the series.

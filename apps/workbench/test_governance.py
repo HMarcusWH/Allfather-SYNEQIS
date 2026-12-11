@@ -100,7 +100,7 @@ class GovernedWorkbench(unittest.TestCase):
 
     @contextmanager
     def server(self, secret):
-        process = subprocess.Popen([sys.executable, "-B", str(HERE / "workbench.py"), "--bin-dir", str(BIN),
+        process = subprocess.Popen([sys.executable, "-B", str(BIN / "syneqis-workbench"), "--bin-dir", str(BIN),
                                     "--views", str(self.config), "--history", str(self.work / "readbacks.sqlite"),
                                     "--governance-session-stdin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
@@ -115,11 +115,14 @@ class GovernedWorkbench(unittest.TestCase):
             _, diagnostic = process.communicate(timeout=10)
             self.assertNotIn(secret, diagnostic)
 
-    def request(self, address, path="", fields=None):
+    def request(self, address, path="", fields=None, *, discovery=False, origin=None):
         with closing(http.client.HTTPConnection(address.hostname, address.port, timeout=30)) as client:
             method = "GET" if fields is None else "POST"
             headers = {} if fields is None else {"Content-Type": "application/x-www-form-urlencoded"}
-            client.request(method, address.path + "case/case-a" + path,
+            if origin is not None:
+                headers["Origin"] = f"http://{address.netloc}" if origin is True else origin
+            target = address.path + (path if discovery else "case/case-a" + path)
+            client.request(method, target,
                            body=None if fields is None else urlencode(fields), headers=headers)
             response = client.getresponse()
             body = response.read().decode("utf-8")
@@ -143,6 +146,50 @@ class GovernedWorkbench(unittest.TestCase):
 
     def events(self):
         return self.native(self.reviewer, "HISTORY", after=0, limit=8)["events"]
+
+    def configure_discovery(self):
+        args = {"authority": self.authority.name, "history": self.history.name, "inbox": str(self.inbox),
+                "source-system": SCOPE["source_system"], "tenant": SCOPE["tenant"],
+                "workspace": SCOPE["workspace"], "audience": AUDIENCE}
+        alternatives = [("library", args), ("limited", {**args, "audience": "review-limited"}),
+                        ("foreign", {**args, "workspace": "foreign"})]
+        views = [{"id": name, "title": "Scoped evidence", "model": "evidence-discovery", "arguments": items}
+                 for name, items in alternatives]
+        self.config.write_text(json.dumps({"version": 1, "views": views}), encoding="utf-8")
+
+    def test_discovered_receipt_opens_only_for_the_exact_scope_and_audience(self):
+        self.configure_discovery()
+        with self.server(self.reviewer) as address:
+            def request(path, fields=None, origin=None):
+                return self.request(address, path, fields, discovery=True, origin=origin)
+
+            status, list_page = request("find/library")
+            self.assertEqual(status, 200, list_page)
+            self.assertIn("case-a", list_page)
+            self.assertIn(self.receipt_pin, list_page)
+            self.assertEqual(request("find/limited")[0], 403)
+            self.assertEqual(request("find/foreign")[0], 403)
+            selector = "case-a".encode().hex() + "-" + self.receipt_pin
+            self.assertEqual(request("find/foreign/case/" + selector)[0], 403)
+            self.assertEqual(request("find/limited/case/" + selector)[0], 403)
+            path = "find/library/case/" + selector
+            self.assertEqual(request(path.replace(self.receipt_pin, "0" * 64))[0], 409)
+            status, case = request(path)
+            self.assertEqual(status, 200, case)
+            self.assertIn("Pinned native receipt", case)
+            self.assertIn(self.receipt_pin, case)
+            form = {"action": "REVIEW", "reason": "Check the discovered receipt", "disposition": "SUPPORTED_SCOPED",
+                    "basis": self.field(case, "basis")}
+            self.assertEqual(request(path + "/prepare", form)[0], 403)
+            status, preview = request(path + "/prepare", form, origin=True)
+            self.assertEqual(status, 200, preview)
+            self.assertIn(self.receipt_pin, preview)
+            status, recorded = request(path + "/confirm", {"confirmation": self.field(preview, "confirmation")}, origin=True)
+            self.assertEqual(status, 200, recorded)
+            self.assertIn("Evidence action recorded", recorded)
+        events = self.events()
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[-1]["evidence"]["receipt_sha256"], self.receipt_pin)
 
     def test_confirmed_review_challenge_retry_and_stale_predecessor(self):
         with self.server(self.reviewer) as address:

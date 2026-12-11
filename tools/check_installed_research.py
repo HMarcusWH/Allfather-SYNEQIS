@@ -386,6 +386,9 @@ def check(install, tmp):
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     subprocess.run([sys.executable, "-B", workbench_test.with_name("test_approval.py")], check=True, timeout=180,
                    env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
+    if os.environ.get("SYNEQIS_CHROMIUM_BINARY"):
+        subprocess.run([sys.executable, "-B", workbench_test.with_name("test_browser.py")], check=True, timeout=180,
+                       env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     install_manifest = hashlib.sha256((install / "install-manifest.json").read_bytes()).hexdigest()
     bounded = json.loads(run(binaries / "syneqis-bounded-read-replay", "--install", install,
                              "--manifest-sha256", install_manifest, "--out", tmp / "bounded-read"))
@@ -419,11 +422,28 @@ def check(install, tmp):
     require(json.loads(comparison)["status"] == "COMPARED", "Installed local strategy comparison failed.")
     run(binaries / "syneqis-feedback", "--out", tmp / "feedback")
     observe_rfsa(install, tmp / "rfsa")
+    exact_revision = json.loads((install / "install-manifest.json").read_bytes())["commit"]
+    assurance = json.loads(run(binaries / "syneqis-rfsa-core", "--install", install,
+                               "--install-manifest-sha256", install_manifest, "--revision", exact_revision,
+                               "--profile", guides / "rfsa/core-profile.json", "--profile-sha256",
+                               "5a52fc259bd6c2542ad73f7aa172356419c50de7d91767d6d402337ae8dc4431"))
+    require(isinstance(assurance, dict) and assurance.get("revision") == exact_revision,
+            "Installed core assurance observed a different revision.")
     source = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-B", source / "tools/check_evolution_fixtures.py", install],
+                   check=True, timeout=180)
+    from check_operator_authority import observe_operator_authority
+    observe_operator_authority(cli, tmp / "local-authority-operator")
+    subprocess.run([sys.executable, "-B", source / "tools/check_operator_decision.py", cli],
+                   check=True, timeout=180)
     subprocess.run([sys.executable, "-B", source / "ops/product/test_authority_recovery.py", install],
                    check=True, timeout=180)
     subprocess.run([sys.executable, "-B", source / "ops/product/check_governance_recovery.py",
                     "--install", install, "--manifest-sha256", install_manifest], check=True, timeout=180)
+    subprocess.run([sys.executable, "-B", source / "tools/check_assurance_views.py", "--install", install],
+                   check=True, timeout=180)
+    subprocess.run([sys.executable, "-B", source / "product/assessment/tests/check_domain_decision.py", binaries],
+                   check=True, timeout=180)
     subprocess.run([sys.executable, "-B", source / "analysis/entity-operating-model/test_eom.py"],
                    check=True, timeout=120, env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     subprocess.run([sys.executable, "-B", source / "modules/intelligence/distribution/test_distribution.py"],

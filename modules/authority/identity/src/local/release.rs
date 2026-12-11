@@ -13,6 +13,9 @@ use syneqis_proposals::inspect::{self,ReadOutcome};
 use syneqis_storage::{SqlValue,SqliteSession};
 use syneqis_wire::{ApiC3938B54D1E7,Fault,FaultCode,Limits,Outcome,Value,WireV1};
 
+pub mod briefing;
+const BRIEFING_PLAN: &str = "syneqis-local-briefing-release-plan/v1";
+
 const PERMISSION: &str = "release.publish_local";
 const TABLES: &[(&str,&str)] = &[
     ("release_reservations","CREATE TABLE release_reservations (request_digest BLOB PRIMARY KEY NOT NULL REFERENCES record_requests(request_digest), action_digest BLOB NOT NULL CHECK(length(action_digest)=32), source_reference BLOB NOT NULL, owner TEXT NOT NULL, destination TEXT NOT NULL UNIQUE, position INTEGER NOT NULL UNIQUE REFERENCES authority_evaluations(position), effect_position INTEGER NOT NULL REFERENCES record_effects(position)) STRICT"),
@@ -108,11 +111,52 @@ fn predecessor(value:&BTreeMap<String,Value>)->Outcome<ReleasePredecessor>{
         publication:read("publication_sha256")?})
 }
 
+enum Profile {
+    Original,
+    Corrected(ReleasePredecessor),
+    Briefing(RawDigest),
+}
+
+impl Profile {
+    fn from_action(action: &[u8]) -> Outcome<Self> {
+        let Ok(Value::Object(body)) = WireV1::parse_strict(action, &Limits::hard()) else {
+            return Ok(Self::Original);
+        };
+        match body.get("schema") {
+            Some(Value::Text(schema)) if schema == "syneqis-local-release-plan/v2" => {
+                predecessor(&body).map(Self::Corrected)
+            }
+            Some(Value::Text(schema)) if schema == BRIEFING_PLAN => match body.get("source_cut_sha256") {
+                Some(Value::Text(value)) => RawDigest::from_hex(value).map(Self::Briefing),
+                _ => Err(fault(FaultCode::Shape)),
+            },
+            _ => Ok(Self::Original),
+        }
+    }
+
+    fn source_pin(&self) -> Outcome<RawDigest> {
+        match self {
+            Self::Original => RawDigest::from_hex(syneqis_release::CUT_PIN),
+            Self::Corrected(_) => RawDigest::from_hex(syneqis_release::CORRECTED_CUT_PIN),
+            Self::Briefing(pin) => Ok(*pin),
+        }
+    }
+}
+
 /// Historical predecessor only. Require its original approved effect,
 /// durable publication receipt, exact v1 source and the actual intact
 /// private audience group. Current permission for v2 is checked by the
 /// enclosing transaction; old expiry is not a new execution grant.
-fn previous_publication(db:&mut SqliteSession,scope:&ProductScope,prior:&ReleasePredecessor)->Outcome<bool>{
+struct CheckedPublication {
+    action: Vec<u8>,
+    source: NativeRef,
+    destination: PathBuf,
+    owner: String,
+    signer: String,
+    position: i64,
+}
+
+fn checked_publication(db:&mut SqliteSession,scope:&ProductScope,prior:&ReleasePredecessor)->Outcome<Option<CheckedPublication>>{
     let rows=db.execute("SELECT r.action_digest,r.source_reference,r.owner,r.destination,r.position,r.effect_position,
         p.position,p.envelope,p.digest,q.action,q.action_digest,e.payload,e.payload_digest,q.actor,q.position,d.position,d.actor
         FROM release_reservations r JOIN release_publications p USING(request_digest)
@@ -121,7 +165,7 @@ fn previous_publication(db:&mut SqliteSession,scope:&ProductScope,prior:&Release
         JOIN record_ledger l ON l.request_digest=r.request_digest AND l.position=e.position
         WHERE r.request_digest=? AND d.decision='APPROVED' AND l.event='LOCAL_RECORD_WRITTEN' AND r.effect_position=e.position",
         &[pin(&prior.request)])?;
-    if rows.is_empty(){return Ok(false);}
+    if rows.is_empty(){return Ok(None);}
     let [row]=rows.as_slice() else{return Err(storage());};
     let [SqlValue::Blob(action_pin),SqlValue::Blob(source),SqlValue::Text(owner),
         SqlValue::Text(destination),SqlValue::Integer(reserved),SqlValue::Integer(effect),
@@ -135,22 +179,28 @@ fn previous_publication(db:&mut SqliteSession,scope:&ProductScope,prior:&Release
         || RawDigest::of(action)!=prior.action || RawDigest::of(envelope)!=prior.publication
         || owner!=requester || signer==owner
         || !(request_position<decision_position&&decision_position<effect&&effect<reserved&&reserved<published)
-    {return Ok(false);}
+    {return Ok(None);}
     let actor=OperatorId::parse(owner)?;
     if receipt(scope,&actor,&prior.request,&prior.action,*reserved,*effect,*published)?.as_slice()!=envelope.as_slice(){
-        return Ok(false);
+        return Ok(None);
     }
     let source=NativeRef::try_from_wire(source,&Limits::hard())?;
+    let destination=PathBuf::from(destination);
+    if destination.file_name().and_then(|name|name.to_str())!=Some("release"){return Ok(None);}
+    Ok(Some(CheckedPublication{action:action.to_vec(),source,destination,
+        owner:owner.to_owned(),signer:signer.to_owned(),position:*published}))
+}
+
+fn previous_publication(db:&mut SqliteSession,scope:&ProductScope,prior:&ReleasePredecessor)->Outcome<bool>{
+    let Some(publication)=checked_publication(db,scope,prior)? else{return Ok(false);};
     let old_pin=RawDigest::from_hex(syneqis_release::CUT_PIN)?;
-    let cut=match inspect::evidence(db,scope,&source,&old_pin)? {
+    let cut=match inspect::evidence(db,scope,&publication.source,&old_pin)? {
         ReadOutcome::Found{payload,..}=>payload,
         ReadOutcome::Refused(_)=>return Ok(false),
     };
     let old=syneqis_release::prepare_fixture(scope,&cut)?;
-    if old.action_bytes()!=action.as_slice(){return Ok(false);}
-    let destination=Path::new(destination);
-    if destination.file_name().and_then(|name|name.to_str())!=Some("release"){return Ok(false);}
-    Ok(matches!(old.confirm_local(destination),Ok(true)))
+    if old.action_bytes()!=publication.action.as_slice(){return Ok(false);}
+    Ok(matches!(old.confirm_local(&publication.destination),Ok(true)))
 }
 
 /// The current fixed T04 contract has exactly one corrected source slot:
@@ -203,16 +253,11 @@ impl LocalAuthority {
             // A separately approved v2 plan may name only the exact fixed
             // source correction and an actually published v1 predecessor.
             // Non-v2 actions retain the historical v1 behavior.
-            let prior=match WireV1::parse_strict(input.action.bytes,&Limits::hard()){
-                Ok(Value::Object(value)) if matches!(value.get("schema"),Some(Value::Text(schema)) if schema=="syneqis-local-release-plan/v2")=>{
-                    match predecessor(&value){
-                        Ok(prior)=>Some(prior),
-                        Err(_)=>return result(db,pos,cmd,input,"PREDECESSOR_BINDING",None),
-                    }
-                },
-                _=>None,
+            let profile=match Profile::from_action(input.action.bytes) {
+                Ok(profile)=>profile,
+                Err(_)=>return result(db,pos,cmd,input,"PREDECESSOR_BINDING",None),
             };
-            let source_pin=RawDigest::from_hex(if prior.is_some(){syneqis_release::CORRECTED_CUT_PIN}else{syneqis_release::CUT_PIN})?;
+            let source_pin=profile.source_pin()?;
             if !cited(&origin.proposal,input.source,&source_pin)? {
                 return result(db,pos,cmd,input,"SOURCE_NOT_APPROVED",None);
             }
@@ -220,20 +265,22 @@ impl LocalAuthority {
                 ReadOutcome::Found{payload,..}=>payload,
                 ReadOutcome::Refused(reason)=>return result(db,pos,cmd,input,&reason,None),
             };
-            let plan=if let Some(prior)=prior.as_ref(){
-                if prior.request==*input.request || !previous_publication(db,scope,prior)? {
-                    return result(db,pos,cmd,input,"PREDECESSOR_PUBLICATION_MISMATCH",None);
+            let plan=match &profile {
+                Profile::Corrected(prior)=>{
+                    if prior.request==*input.request || !previous_publication(db,scope,prior)? {
+                        return result(db,pos,cmd,input,"PREDECESSOR_PUBLICATION_MISMATCH",None);
+                    }
+                    syneqis_release::prepare_corrected_fixture(scope,&payload,prior)?
                 }
-                syneqis_release::prepare_corrected_fixture(scope,&payload,prior)?
-            }else{
-                syneqis_release::prepare_fixture(scope,&payload)?
+                Profile::Briefing(_)=>syneqis_release::prepare_briefing(scope,&payload)?,
+                Profile::Original=>syneqis_release::prepare_fixture(scope,&payload)?,
             };
             if plan.action_bytes()!=input.action.bytes {
                 return result(db,pos,cmd,input,"RELEASE_PLAN_MISMATCH",None);
             }
             // Different valid v1 publications can yield different v2
             // descriptors. They still compete for the same logical slot.
-            if prior.is_some() && !successor_slot_available(db,scope,input.request)?{
+            if matches!(profile,Profile::Corrected(_)) && !successor_slot_available(db,scope,input.request)?{
                 return result(db,pos,cmd,input,"SUCCESSOR_ALREADY_RESERVED",None);
             }
             let dest=destination(input)?;

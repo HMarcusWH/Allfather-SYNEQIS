@@ -1,6 +1,6 @@
 # Check an installed development build
 
-Run the check from a checkout containing the exact source revision of a staged installation. Use the two-build receipt retained by the release operator or reviewer. The checker recomputes the expected manifest from that receipt and Git, then compares the installation's complete file set, exact bytes and modes. A bundled copy of the receipt is checked against the supplied receipt digest.
+Run the check from a checkout containing the exact source revision of a staged installation. The installed archive includes the runtime and the two-build receipt. This source-side check also needs the matching Git revision, the pinned toolchain for the replay and the receipt independently retained by the release operator or reviewer. The checker recomputes the expected manifest from that receipt and Git, then compares the installation's complete file set, exact bytes and modes. It checks the bundled copy against the supplied receipt digest.
 
 ```sh
 python3 -B ops/product/check_install.py \
@@ -46,7 +46,7 @@ Rollback checks the retained upgrade receipt, backup bytes and native-record che
 
 ## Replay the P05 and I01 recovery boundaries
 
-Run this witness from the source checkout against a matching staged install. Supply the independently retained install-manifest SHA-256. The selected Rust compiler must match the installed libraries used by the synthetic session fixture.
+Run this witness from the source checkout against a matching staged install. Supply the independently retained install-manifest SHA-256. Put the exact Rust compiler build recorded in the release receipt on `PATH`. The fixture links the installed Rust libraries, so use the same compiler distribution even if another distribution reports the same Rust version and commit.
 
 ```sh
 python3 -B ops/product/check_governance_recovery.py \
@@ -54,4 +54,4 @@ python3 -B ops/product/check_governance_recovery.py \
   --manifest-sha256 INSTALL_MANIFEST_SHA256
 ```
 
-The witness uses the installed producer, verifier, recipient CLI and governance CLI to create two admitted source versions and five linked governance events. It pauses its disposable writers while backing up all three SQLite stores and compares the closed backups with independent logical cuts. Main-file-only copies serve as adverse controls for the committed WAL data. A fresh P05 copy must reuse the exact two intake receipts. The archive retains the exact former I01 history and its authority observations. The installed I01 service must refuse the relocated archive and still read its originally bound history. A newly provisioned I01 ledger bound to the restored paths replays the synthetic commands and preserves matching evidence semantics with distinct authority observations. A product procedure for relocating the existing I01 custody binding remains separate.
+The witness uses the installed producer, verifier, recipient CLI and governance CLI to create two admitted source versions and five linked governance events. It pauses its disposable writers while backing up all three SQLite stores and compares the closed backups with independent logical cuts. Main-file-only copies serve as adverse controls for the committed WAL data. A fresh P05 copy must reuse the exact two intake receipts. The archive retains the exact former I01 history and its authority observations. The installed I01 service refuses the relocated archive and still reads its originally bound history. The witness verifies both semantic reconstruction in a fresh ledger and an authorized custody transfer that retains exact event bytes and positions, then continues the native workflow. The section “Restore a local custody cut” in `share/syneqis/evidence-governance/README.md` in the archive or `product/evidence_governance/README.md` in the checkout describes the recovery command.

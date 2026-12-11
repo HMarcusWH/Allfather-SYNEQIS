@@ -1,9 +1,10 @@
 # RE2 finite mathematics
 
-`verify_affine.py PROOF GOAL POLICY` is the native SYNEQIS checker for the planar affine slice of RE2 `verify_proof`. It uses Python 3.11+ and the standard library. It accepts Encabulator proof-v1, a separately selected `uniqueGlobalMinimum` goal and a closed Rust proof policy. Run the shipped case from the repository root.
+`syneqis-re2-check PROOF GOAL POLICY` is the installed SYNEQIS checker for the planar affine slice of RE2 `verify_proof`. It uses Python 3.11 or later and the standard library. It accepts Encabulator proof-v1, a separately selected `uniqueGlobalMinimum` goal and a closed Rust proof policy. Run the shipped case from the extracted installation root.
 
 ```sh
-python3 math/encabulator/verify_affine.py math/encabulator/examples/affine/{proof,goal,policy}.json
+example=share/syneqis/encabulator/affine
+bin/syneqis-re2-check "$example/proof.json" "$example/goal.json" "$example/policy.json"
 ```
 
 The example has a negative Hessian direction off its feasible line. The checker verifies feasibility of `(1, 2)`, a nonzero constraint minor, an independent vector spanning the kernel, a positive LDL factor on that kernel and stationarity along it. Exact rational evaluation gives the unique minimum `-9/2`. The established receipt binds the three inputs, the six-rule registry, the checker source file on disk, the mathematical statement and the operation count. The release custodian supplies the independently trusted checker identity. A receipt carries no operational authority.
@@ -17,7 +18,7 @@ The proof has six connected steps and uses each implemented rule exactly once. E
 `syneqis-re2-check rational-add INPUT.json` accepts a JSON object with `left` and `right`, each a two-element array of decimal strings. Components use at most 19 ASCII digits. Signed i64 numerators and strictly positive i64 denominators may be unreduced. The operation computes the exact sum and then tests the reduced numerator and denominator against i64. Its JSON output is the normalized pair, with zero represented by `["0","1"]`. The wire contract distinguishes `SHAPE`, `ENCODING`, `INPUT_RANGE`, `INVALID_DOMAIN` and `OUTPUT_OVERFLOW`.
 
 ```sh
-python3 math/encabulator/verify_affine.py rational-add math/encabulator/examples/rational.json
+bin/syneqis-re2-check rational-add share/syneqis/encabulator/rational.json
 ```
 
 The shipped addition example uses the first row of the donor's `tests/fixtures/rational.tsv`, `1/6 + 1/15 = 7/30`. The destination tests compare the 794 frozen operand tuples and another 512 full-width cases against an integer-and-GCD reference. Set `SYNEQIS_RE2_ADD_REFERENCE` to the independently compiled native-add test driver to compare the same 1,306 outcomes to the pinned Rust `Rational::new` and `Rational::checked_add` methods.
@@ -34,7 +35,12 @@ The donor is `HMarcusWH/Riemann-Encabulator-2` at `488b503371d1d573824d6c4b9493a
 | Exact rational operations and inherited tests | `src/rational.rs`, `tests/rational_interval.rs`, `tests/fixtures/rational.tsv` |
 | Proof rules, bounds and receipt | `companions/proof-verifier/src/{rules,arithmetic,wire,lib}.rs` |
 
+Run the equivalent source commands and tests from the matching repository checkout.
+
 ```sh
+example=math/encabulator/examples/affine
+python3 math/encabulator/verify_affine.py "$example/proof.json" "$example/goal.json" "$example/policy.json"
+python3 math/encabulator/verify_affine.py rational-add math/encabulator/examples/rational.json
 python3 -B -m unittest discover -s math/encabulator -p 'test_*.py'
 ```
 

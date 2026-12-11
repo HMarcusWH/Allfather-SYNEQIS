@@ -8,6 +8,7 @@ use super::{
 use std::collections::BTreeMap;
 pub use syneqis_decision_records::{
     Action, ApprovalCase, Command, Finding, History, PinnedProposal, MAX_ACTION_BYTES,
+    QueueItem, QueuePage, QueueQuery,
 };
 use syneqis_kernel::{
     CapabilityContractId, OperatorId, ProductScope, RawDigest, Timestamp, ValidatedText, ValkyrieId,
@@ -33,6 +34,19 @@ pub struct CaseFinding {
 }
 
 impl LocalAuthority {
+    /// Discover cases current independent approval authority would permit this
+    /// actor to open. Only the exact case read returns action bytes.
+    pub fn approval_queue(
+        &mut self, secret: &SessionSecret, scope: &ProductScope, query: QueueQuery<'_>,
+    ) -> Outcome<(Evaluation, Option<QueuePage>)> {
+        self.with_evaluation(secret, scope, "approval.decide_exact_artifact", |db, auth| {
+            if !auth.may_request() { return Ok((auth, None)); }
+            let actor = OperatorId::parse(auth.actor.as_deref().ok_or_else(storage)?)?;
+            let page = syneqis_decision_records::discover_cases(db, scope, &actor, &auth.evaluated_at, auth.position, query)?;
+            Ok((auth, Some(page)))
+        })
+    }
+
     /// Inspect or decide an exact approval request with current independent human authority.
     pub fn approval_case(
         &mut self,
