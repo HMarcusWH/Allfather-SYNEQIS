@@ -29,6 +29,6 @@ The worker supplies the approved request digest and explicit one-based occurrenc
 
 Run `syneqis-cli intake-demo --recurring --out NEW_DIRECTORY` to exercise a missed first window, a due second window and a future third window. The report shows the second receipt before and after reopening the owner database. The retained `monitor_occurrences` and `monitor_occurrence_attempts` rows expose the terminal outcomes and sequence of attempts.
 
-The owner database upgrades additively from SYNA v7 to v8. The original one-shot descriptors, capture receipts and correction histories retain their existing formats. A revised recurring source requires its own approved schedule. Remote retrieval, downstream M15 integration and direct P01 routing remain separate work.
+SYNA v8 introduced recurring schedules. The owner database also supports v9 configuration records and v10 briefing events. The original one-shot descriptors, capture receipts and correction histories retain their existing formats. A revised recurring source requires its own approved schedule. Remote retrieval, downstream M15 integration and direct P01 routing remain separate work.
 
 Source behavior was traced to Loopia B02 revision `f0a622f5ae12d52438a654ef82eed34f84c47e77`. The relevant paths are `app/Workflow/ScheduleService.php`, `app/Workflow/ScheduleDispatcher.php`, `tests/integration/monitor_schedule.php` and `tests/security/monitor_schedule_concurrency.php`. The finite local recurrence preserves scope, exact approval, one result per occurrence and refusal to backfill closed windows.

@@ -1,14 +1,86 @@
 # Install the offline development build
 
-The install tree contains the declared Rust executables in `bin/`, the compiled Rust libraries in `lib/`, the third-party notices and any additional files declared by the selected product revision. Each installation has an `install-manifest.json` that names the source commit, tree, receipt digest and installed file hashes and modes. Keep the receipt from a trusted two-build replay with the release records.
+[Documentation](README.md) · [Installed examples](installed-development-build.md) · [Build and release procedure](../release/full-product/README.md) · [Recovery](../ops/product/README.md)
 
-The build host needs Git, Python 3.11 or later, the pinned Linux x86-64 GNU Rust/Cargo 1.85.1 toolchain and a C linker. For this distributed build, use x86-64 GNU/Linux with glibc 2.39 or later, `/proc` mounted, and `/usr/bin/python3` 3.11 or later with its standard SQLite module. The publisher uses Linux `renameat2` on a local filesystem supporting SQLite locking and atomic no-replace rename. The standalone verifier can run separately on a compatible Linux x86-64 host with the approved evidence and its independent inputs.
+Use an archive if you want to run the product. Use a full Git checkout if you want to reproduce the build or audit it against an independent receipt. The installed workflows run without a Rust toolchain or an earlier service deployment.
 
-From a full product checkout, set `REVISION` to the full selected commit, `RECEIPT` to its two-build product receipt and `INSTALL` to a new directory name under an existing parent. Use the same compiler and build environment as the receipt. To generate a development receipt locally, run `python3 -B tools/replay_public_baseline.py --product "$REVISION" > "$RECEIPT"`.
+## Check the host
+
+Use x86-64 GNU/Linux with glibc 2.39 or later, `/proc` mounted and `/usr/bin/python3` 3.11 or later with SQLite. The publication and storage paths need a local filesystem with SQLite locking and atomic no-replace rename through Linux `renameat2`. Use GNU tar, gzip and `sha256sum` for the archive commands.
+
+```sh
+uname -m
+getconf GNU_LIBC_VERSION
+test -r /proc/self/status
+/usr/bin/python3 -c 'import sqlite3, sys; print(sys.version.split()[0], sqlite3.sqlite_version)'
+```
+
+## Choose the distribution
+
+| Source | What you receive | Verification |
+| --- | --- | --- |
+| Release builder or owner | `SYNEQIS-development-<short-commit>-linux-x86_64.tar.gz` | Use the owner's independently retained SHA-256. A build with `--wire-archive` also includes the v1 wire schemas. |
+| Successful push to `develop` | In the [Actions run](https://github.com/HMarcusWH/Allfather-SYNEQIS/actions/workflows/qualify.yml), download `syneqis-dev-linux-x86_64-<full-commit>` and unpack the artifact wrapper to obtain `syneqis-dev-linux-x86_64.tar.gz`. | Match the run to the intended commit. The workflow retains artifacts for 30 days. The CI archive omits the optional wire schemas. |
+| Your own checkout | [Run the distribution builder](../release/full-product/README.md#build-and-verify) to produce an archive, a staged install and verification records. | The builder compares two clean builds and replays recovery against an extracted copy. |
+
+The archive digest covers the inner `.tar.gz`. The Actions wrapper, install manifest and build receipt each have different bytes. Use a trusted archive digest or perform the [source-side audit](#audit-the-installation) against a separately retained build receipt before executing the installed programs.
+
+## Verify and extract an archive
+
+Set `ARCHIVE` to the path of the tarball and `ARCHIVE_SHA256` to the trusted lowercase SHA-256 of that tarball. Run the following in Bash. It stops on a mismatch and extracts into a new directory with the recorded file modes.
+
+```sh
+(
+  set -eu
+  : "${ARCHIVE:?Set ARCHIVE to the tarball path}"
+  : "${ARCHIVE_SHA256:?Set ARCHIVE_SHA256 to the trusted archive digest}"
+  printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --strict -
+  dest=$(mktemp -d)
+  tar --same-permissions --no-same-owner -xzf "$ARCHIVE" -C "$dest"
+  printf 'Installation directory is %s/syneqis-product\n' "$dest"
+)
+```
+
+If you have a trusted receipt only, extract the selected artifact into a fresh directory under your control and audit it before running the examples. Set `INSTALL_TREE` to the absolute path of the extracted `syneqis-product` directory. Keep databases, generated files and credentials outside it.
+
+| Path in the installation | Contents |
+| --- | --- |
+| `install-manifest.json` | Git commit, tree, build receipt digest, installed file hashes and modes |
+| `product-build-receipt.json` | Archive copy of the two-build receipt |
+| `bin/` and `lib/` | Installed commands and compiled libraries |
+| `share/syneqis/` | `START-HERE.md`, `RELEASE-NOTES.md`, workflow guides, examples and supporting files |
+| `schemas/v1/` | Optional owner-staged schemas used by the finite-count example and selected analytical replays |
+
+## Audit the installation
+
+From the matching source checkout, set `REVISION` to the full expected commit, `RETAINED_RECEIPT` to the separately held two-build receipt and `INSTALL_TREE` as above. For an owner build containing schemas, add `--wire-archive "$WIRE_ARCHIVE"` with the corresponding approved v2.2 archive.
+
+```sh
+python3 -B ops/product/check_install.py --revision "$REVISION" \
+  --receipt "$RETAINED_RECEIPT" --install "$INSTALL_TREE"
+```
+
+Compare the returned `commit`, `tree` and `receipt_sha256` with your records. An inventory mismatch can indicate an unexpected file, changed bytes or changed permissions. Preserve that copy for diagnosis. The [operations guide](../ops/product/README.md) covers `--replay` and the three recovery checks.
+
+## Run the first case
+
+```sh
+cd "$INSTALL_TREE"
+work=$(mktemp -d)
+bin/syneqis-feedback --out "$work/feedback" > "$work/result.json"
+python3 -m json.tool "$work/result.json"
+```
+
+Expect `feedback_records` to equal 4. The [briefing walkthrough](installed-development-build.md#follow-a-briefing-from-capture-to-feedback) explains each file. To inspect a single record in a local browser, use the [workbench example](../apps/workbench/README.md#run-with-a-local-synthetic-record).
+
+## Stage an existing build manually
+
+Use this path when you already have a trusted two-build receipt and want to stage the exact recorded revision. Run from the repository root in a fresh shell with the same build environment and compiler as the receipt. Set `REVISION` and `RETAINED_RECEIPT` as above. The selected commit must be reachable in the clone. The following creates a new install path and a clean build directory outside the repository.
 
 ```sh
 REPO=$(git rev-parse --show-toplevel)
 WORK=$(mktemp -d)
+INSTALL_TREE="$WORK/syneqis-product"
 git clone --no-local --no-checkout "$REPO" "$WORK/checkout"
 git -C "$WORK/checkout" checkout --detach "$REVISION"
 (
@@ -19,29 +91,17 @@ git -C "$WORK/checkout" checkout --detach "$REVISION"
     RUSTFLAGS="--remap-path-prefix=$PWD=/syneqis-core" \
     cargo build --workspace --release --frozen --offline --target x86_64-unknown-linux-gnu
 )
-python3 -B "$REPO/tools/stage_product.py" --revision "$REVISION" --receipt "$RECEIPT" \
-  --release-dir "$WORK/target/x86_64-unknown-linux-gnu/release" --output "$INSTALL"
+python3 -B "$REPO/tools/stage_product.py" --revision "$REVISION" --receipt "$RETAINED_RECEIPT" \
+  --release-dir "$WORK/target/x86_64-unknown-linux-gnu/release" --output "$INSTALL_TREE"
 ```
 
-The staging command checks the receipt against Git and hashes each native artifact as it copies it. A missing file or changed digest aborts publication. A destination that already exists, even an empty directory, is preserved.
+To include the optional v1 schemas, add `--wire-archive "$WIRE_ARCHIVE"` to the staging command before running it. The installer checks the archive pin and schema references. Keep the original archive on the build host. The destination must be new, even if an existing directory is empty. Staging alone leaves the receipt outside the tree. The distribution builder bundles a copy during packaging.
 
-To exercise the installed producer, use a fresh directory and run the wrong-workspace synthetic request. It records a refusal without entering the mock callback.
+To exercise the producer's refusal path after verification, use the wrong-workspace fixture. It records a refusal without entering the mock callback.
 
 ```sh
 CASE_WORK=$(mktemp -d)
 mkdir "$CASE_WORK/trace"
-"$INSTALL/bin/syneqis-cli" fixture --case T04-foreign-workspace --db "$CASE_WORK/source.sqlite" \
+"$INSTALL_TREE/bin/syneqis-cli" fixture --case T04-foreign-workspace --db "$CASE_WORK/source.sqlite" \
   --snapshot "$CASE_WORK/snapshot.json" --trace "$CASE_WORK/trace" --release local-install
 ```
-
-To assemble an owner build with the wire schemas included, supply the approved archive during staging. Use a fresh installation path for each release.
-
-```sh
-python3 -B "$REPO/tools/stage_product.py" --revision "$REVISION" --receipt "$RECEIPT" \
-  --release-dir "$WORK/target/x86_64-unknown-linux-gnu/release" --output "$INSTALL" \
-  --wire-archive "$WIRE_ARCHIVE"
-```
-
-The installer checks the archive against the selected revision, verifies the schema set and its local references, and records the archive SHA-256 and each installed schema in the product manifest. The private archive stays on the build host. [Wire schema staging](runbook.md#install-the-wire-schemas-in-a-release)
-
-A successful build of protected `develop` publishes a Linux x86-64 development archive in the GitHub Actions run for that commit. Inside the downloaded artifact, extract `syneqis-dev-linux-x86_64.tar.gz` and enter `syneqis-product/`. For an owner-assembled archive, use the supplied archive SHA-256 before extraction. Open `share/syneqis/START-HERE.md` in the extracted tree. The manifest identifies the source commit and pins each installed file. The accompanying two-build receipt covers all declared Rust artifacts and source assets. The mathematical checkers and council examples run from this archive. The finite-count R00 example requires the research-result schema, included when the owner stages the v1 schema set. [Installed examples](installed-development-build.md)

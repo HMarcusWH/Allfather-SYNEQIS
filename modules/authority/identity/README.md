@@ -1,4 +1,8 @@
-# Replay an operator's evidence-read permission
+# Operator authority and agent contracts
+
+The identity module answers two different questions. [Historical replay](#replay-an-operators-evidence-read-permission) checks a recorded permission at its capture time. [Current authority](#n03-local-current-authority-development) evaluates a live local session when the operator makes a request. A past match cannot authorize a new action.
+
+## Replay an operator's evidence-read permission
 
 `replay_evidence_read` evaluates the M02 permission `evidence.read` for an operator at a recorded instant. It reads an immutable N02 `EVIDENCE` record and checks the N01 source, tenant and workspace against its reference and payload. The caller supplies the record reference and its expected raw SHA-256 from a trusted source outside the store. The historical actor ID identifies the subject whose membership is being examined. Authentication of a current caller, capture provenance and completeness of the supplied table projections belong to the caller. The output describes the historical match and cannot be presented as an executable grant.
 
@@ -8,9 +12,7 @@ An active operator must belong to the requested tenant. The workspace must also 
 
 The public source baseline is Loopia revision `f0a622f5ae12d52438a654ef82eed34f84c47e77`. The M02 guard implements the refusal order and active-membership predicate. Its permission register defines `evidence.read` and the identity migration defines the six source tables. [AccessGuard.php](https://github.com/HMarcusWH/allfather-loopia-p01/blob/f0a622f5ae12d52438a654ef82eed34f84c47e77/app/Substrate/M02/AccessGuard.php) · [Permissions.php](https://github.com/HMarcusWH/allfather-loopia-p01/blob/f0a622f5ae12d52438a654ef82eed34f84c47e77/app/Substrate/M02/Permissions.php) · [001_identity_scope.sql](https://github.com/HMarcusWH/allfather-loopia-p01/blob/f0a622f5ae12d52438a654ef82eed34f84c47e77/database/migrations/001_identity_scope.sql)
 
-Run `cargo test --frozen --offline -p syneqis-identity`.
-
-## Inspect an archived snapshot
+### Inspect an archived snapshot
 
 Supply the independently selected record reference and trusted raw digest, the expected source and workspace, the historical operator ID, and the exact observation time. The subject's authentication must be established outside this command wherever a caller needs it.
 
@@ -22,26 +24,24 @@ syneqis-cli inspect-access --db records.sqlite3 --identity capture-ref.json \
 
 A successful replay emits a `HISTORICAL_REPLAY` JSON object containing the scope-bearing reference, the verified raw digest, the subject and the observation time. `MATCHED` includes the matched role IDs. `DENIED` includes the M02 refusal code. Both represent completed evaluations and exit with status 0. An invalid pin, an unavailable or mismatched basis, malformed inputs and I/O failures produce a nonzero exit and a diagnostic on standard error.
 
-
 ## N03 local current authority (development)
 
-The separate Rust module local provides an owner-custodied, current M02 request-permission service for synthetic operators. It derives the bounded role/membership/permission semantics from the same Loopia revision named above, without treating a historical replay as an authentication event. No external authentication provider or service principal is implemented. No real tenant data, partner activity, network operation or execution grant is enabled.
+The `local` Rust module evaluates current M02 permissions for synthetic operators on an owner-controlled host. It derives the bounded role/membership/permission semantics from the same Loopia revision named above, without treating a historical replay as an authentication event. No external authentication provider or service principal is implemented. No real tenant data, partner activity, network operation or execution grant is enabled.
 
 A trusted local host, not an untrusted request, opens a dedicated SYNA SQLite database, explicitly installs a current policy under an independently supplied raw SHA-256 pin, and issues a short-lived random bearer secret after identifying the operator outside the service. The secret proves possession of a local session, not a person's real-world identity. The administrative handle and its private database directory must remain under that host's exclusive custody. Arbitrary code with the same filesystem or process access is outside this boundary.
 
-The current policy schema is syneqis-m02-local-policy/v1: the six-table projection and exact three-part scope from the example above, with that schema name and **without** observed_at. It represents one source/tenant/workspace, validates all rows, refuses foreign or dangling memberships, duplicate keys, invalid intervals and unsupported permissions, and is distinct from historical evidence. It supports a closed subset of the donor M02 permission vocabulary needed by the next decision modules. The M03 registry below stores capability contracts separately within the same database.
+The current policy schema is `syneqis-m02-local-policy/v1`. It uses the six-table projection and exact three-part scope from the example above, with that schema name and **without** `observed_at`. It represents one source/tenant/workspace, validates all rows, refuses foreign or dangling memberships, duplicate keys, invalid intervals and unsupported permissions, and is distinct from historical evidence. It supports a closed subset of the donor M02 permission vocabulary used by the local decision modules. The M03 registry below stores capability contracts separately within the same database.
 
-- install_policy requires an exact raw pin and expected current generation (None at genesis). Policy revisions are append-only and cannot change the store's scope. A replacement invalidates every earlier session. The trusted owner must approve the actual policy contents; a digest alone does not grant authority.
-- issue_session accepts an active local operator and a TTL of 1–3600 seconds. A 256-bit random secret is returned only to the trusted issuer, and only its SHA-256 is stored. The host must transport and retain that secret securely. No secret is placed in the public example, audit finding or CLI arguments.
-- evaluate derives the operator from the credential, checks revocation, policy generation, validity and exact requested scope, then active membership and explicit role permission. The service uses its SQLite UTC clock rather than accepting a requester-supplied time. Recorded time provides a clock rollback fence, subject to owner-controlled storage and host clock integrity.
+- `install_policy` requires an exact raw pin and expected current generation (None at genesis). Policy revisions are append-only and cannot change the store's scope. A replacement invalidates every earlier session. The trusted owner must approve the actual policy contents; a digest alone does not grant authority.
+- `issue_session` accepts an active local operator and a TTL of 1–3600 seconds. A 256-bit random secret is returned only to the trusted issuer, and only its SHA-256 is stored. The host must transport and retain that secret securely. No secret is placed in the public example, audit finding or CLI arguments.
+- `evaluate` derives the operator from the credential, checks revocation, policy generation, validity and exact requested scope, then active membership and explicit role permission. The service uses its SQLite UTC clock rather than accepting a requester-supplied time. Recorded time provides a clock rollback fence, subject to owner-controlled storage and host clock integrity.
 - revoke_session is terminal for that session and preserves the first revocation on retry. It is an owner operation, not a request available to a session holder.
 
 Every well-formed evaluation with an installed policy commits its positive or negative finding with the actual current policy generation, digest, scope and timestamp in one SQLite write transaction. Refusal is not a database error. An operational/storage error returns no finding. The receipt is data only: may_request is not a capability, approval, effect, or a promise of future permission. Later action owners must evaluate current authority at their own governing transaction boundary, not cache this result.
 
-The M02 store has four history tables with append-only triggers and covering timestamp indexes. The clock fence seeks four indexed maxima rather than scanning accumulated history. A query-plan regression requires those four indexed searches. SQLite is the local durable mechanism; administrator-level database tampering and rollback, credential transport, real account login, OS service separation, backup/restore and independent qualification remain open.
+The M02 store has four history tables with append-only triggers and covering timestamp indexes. The clock fence seeks four indexed maxima rather than scanning accumulated history. A query-plan regression requires those four indexed searches. SQLite is the local durable mechanism; administrator-level database tampering and rollback, credential transport, real account login, OS service separation and independent qualification remain outside the local trust boundary. See [authority recovery](../../../ops/product/authority-recovery.md) for the supported configuration and decision checkpoint.
 
-Run cargo test --frozen --offline -p syneqis-identity. The historical and local tests include wrong-secret, wrong-scope, excluded permission, terminal revocation, expiry, policy replacement, foreign database and history controls.
-
+The historical and local tests include wrong-secret, wrong-scope, excluded permission, terminal revocation, expiry, policy replacement, foreign database and history controls.
 
 ## N03 local agent contracts
 
@@ -58,7 +58,11 @@ Both profiles are limited to `SYNTHETIC_TEST_FIXTURES` and require evidence capt
 
 `capability_commands` retains the operator evaluation, requested command, target, canonical detail bytes and result. Draft details encode the requested version as decimal text to preserve the entire signed input range. Agent and contract state events keep their originating evaluation position. `capability_checks` retains each well-formed request tuple and its outcome, including requests refused by M02 before registry lookup. Operational errors roll back the transaction. Each row joins to `authority_evaluations` for the operator, policy pin, time and scope.
 
-Opening an exact version 1, 2, 3, 4 or 5 authority database upgrades it to version 6 in one writer transaction. The migration preserves policies, sessions, revocations, audit positions, agent contracts and proposal history, then creates the missing proposal, adjudication, approval, local execution and monitoring tables. A schema mismatch aborts the upgrade. The local owner and filesystem remain the trust boundary. Additional roles, configurable contract rights and production identity still require implementation.
+## Owner database versions
+
+The native opener checks the SQLite application ID and exact schema. A new owner store starts at SYNA 9. Opening a supported SYNA 1–8 store adds the missing tables through version 9 in one writer transaction. The migration preserves policies, sessions, revocations, audit positions, contracts and proposal history. A mismatch aborts the upgrade. The first valid briefing review adds version 10 inside its own transaction. The opener validates existing versions 9 and 10 without downgrading them.
+
+The [effect reader](../../assurance/replay/README.md) accepts versions 5–10. The T04 publication reader accepts versions 7–9. The recipient inbox and reviewer database use their own schema versions.
 
 Run the [installed capability demo](../../../docs/installed-development-build.md#exercise-a-versioned-agent-contract) to inspect stored matches and refusals. In a source checkout, `cargo test --offline --frozen -p syneqis-identity` covers lifecycle, stale versions, concurrent writers, denied requests and schema migration.
 
@@ -82,31 +86,15 @@ Use the `LocalAuthority` mission, evidence and proposal methods to authenticate 
 
 ## Recipient-owned N10 reviewer authority
 
-The bounded `local::recipient_review::RecipientReviewAuthority` API shares
-the N03 current-policy, session and evaluation implementation, but opens
-a separate recipient-owned SYRV database, bound to an existing P05
-schema-2 inbox. It admits only explicitly pinned recipient policies for
-the synthetic T04 scope and the two permissions
-`recipient.review.full` / `recipient.review.limited`. Generic producer
-authority databases cannot be opened through this profile. These permission
-names do not add a generic execution route to the producer service.
+`local::recipient_review::RecipientReviewAuthority` uses the N03 policy, session and evaluation logic in a separate recipient-owned database (SYRV). The recipient owner binds it to an existing P05 schema-2 inbox and pins a policy for the synthetic T04 scope. An owner-side SYNA database cannot substitute for either store.
 
-Initial review derives the actor from the current session inside one
-writer transaction; it checks the exact immutable P05 intent and receipt
-and appends the authority evaluation, typed review and attempt together.
-An insert guard additionally refuses review rows not backed by a granted
-evaluation for the same audience and fixture scope. There is no public raw
-review write method; the legacy P05 N10 guards remain closed. The separate
-recipient authority DB and private inbox directory are under the trusted
-host's control, not exposed to requesters. Authority is evaluated at the
-transaction's current N03 clock while policy replacement and session
-revocation are serialized by the same writer lock. The fixed synthetic
-review event timestamp is not an authentication timestamp.
+| Step | Permission | What is recorded |
+| --- | --- | --- |
+| Initial review | `recipient.review.full` or `recipient.review.limited` | The actor, audience, exact intent, receipt and disposition |
+| Correction | `recipient.correct.full` or `recipient.correct.limited` | An immutable successor on the same evidence |
+| Supersession | `recipient.supersede.full` or `recipient.supersede.limited` | Explicit selection of a reviewed release version |
+| Reliance | `recipient.reliance.activate.full`, `recipient.reliance.withdraw.full` or `recipient.reliance.inspect.full` | A full-audience activation, withdrawal or historical observation |
 
-The new native tests cover current-authority replay, expired sessions and
-membership, failed-attempt rollback, denied-evaluation insertion refusal,
-foreign policy and path alias rejection. The installed witness additionally
-uses real verifier-issued receipts and actual P05 intake. See
-`modules/release/README.md`. This does not yet admit correction, withdrawal,
-new release versions, current reliance, restored inbox identity, or a
-partner-native assessment.
+The initial review transaction derives the actor from the current session, checks the immutable P05 intent and receipt, and appends the authority evaluation, review and attempt together. Insert guards reject a review without a grant for the same audience and fixture scope. Policy replacement and session revocation use the same writer lock. The authenticated time comes from the N03 clock, independently of the synthetic event timestamp.
+
+SYRV versions 1–4 introduce the four steps in order. The current opener verifies and upgrades supported earlier schemas. A review-only policy grants no correction or reliance permission. See the [release and recipient guide](../../release/README.md) for the separate receipt and acknowledgement rules, two-version history and withdrawal checks.

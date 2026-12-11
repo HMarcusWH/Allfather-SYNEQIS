@@ -1,6 +1,15 @@
 # Local evidence workbench
 
-The workbench runs the installed native read models against operator-selected local inputs. An inspection retains the exact CLI output and the observation basis in a separate SQLite history. Reusing the same configuration and history after restart makes the prior observations available. Running the same selected read over unchanged inputs retains the same basis digest.
+The workbench opens a local browser view over records you select. Each inspection retains the exact CLI output and the inputs that identify it in a separate SQLite history. Reopen the same views and history after restart to see earlier observations.
+
+| Goal | Start here | Inputs |
+| --- | --- | --- |
+| Inspect a record | [Synthetic record](#run-with-a-local-synthetic-record) | The example creates a record and its view. |
+| Approve or deny a request | [Pending approvals](#decide-an-exact-local-synthetic-approval-request) | The example creates three cases and a short-lived reviewer session. |
+| Review or challenge evidence | [Registered case](#review-or-challenge-a-registered-evidence-case) | Existing recipient and governance records plus a current session |
+| Find a case in a scope | [Queues](#discover-approvals-and-evidence-in-a-selected-scope) | Configured authority or evidence views |
+
+Run each example from the extracted `syneqis-product/` root. The server prints a loopback session URL. Keep the URL and credential files private. Stop the server with Ctrl+C before restarting it. Leave the views and history outside the installation.
 
 ## Run with a local synthetic record
 
@@ -30,7 +39,7 @@ PY
 bin/syneqis-workbench --views "$work/views.json" --history "$work/workbench.sqlite"
 ```
 
-Open the printed loopback URL and select **Inspect**. The session URL is for the local operator. The workbench captures the startup-selected identity bytes for the native command and refuses a changed identity or executable. It displays the evidence file only when the successful native read binds its retained digest. Changed bytes are refused on reopening.
+Open the printed loopback URL and select **Inspect**. Check for `mission-123`, version `01` and the original example payload. To test persistence, stop the server and rerun only the last command in the same shell. Repeating the read over unchanged inputs retains the same basis digest. The workbench captures the startup-selected identity bytes for the native command and refuses a changed identity or executable. It displays the evidence file only when the successful native read binds its retained digest. Changed bytes are refused on reopening.
 
 To run from a source checkout, use `python3 -B apps/workbench/workbench.py --bin-dir "$install/bin" --views "$work/views.json" --history "$work/workbench.sqlite"`.
 
@@ -89,7 +98,7 @@ The governing action affects the local I01 case history. Native partner review, 
 
 An `approval` view opens one pending N06 request in its existing local authority store. Its arguments are `database`, `action`, `scope`, `proposal_id`, `proposal_sha256`, `verdict_sha256`, `action_sha256`, and `request_sha256`. The two file paths are relative to the view configuration or absolute. The scope object contains `source_system`, `tenant`, and `workspace`. Take the IDs and SHA-256 values from the original native proposal, verdict, action bytes, and approval request. Obtain a current independent human session from the local N03 authority owner for that workspace.
 
-For a fresh synthetic store, the installed fixture prints ready-to-use arguments for three pending cases. The fixture policy already names `human` as the independent reviewer. The following example issues a short session into a private file and supplies that file over standard input. For an existing store, use the session supplied by its authority owner.
+From the extracted installation root, the installed fixture prints ready-to-use arguments for three pending cases. The fixture policy already names `human` as the independent reviewer. The following example issues a short session into a private file and supplies that file over standard input. For an existing store, use the session supplied by its authority owner.
 
 ```sh
 work=$(mktemp -d)
