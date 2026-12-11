@@ -1,37 +1,31 @@
 # SYNEQIS 0.1.0 standalone development release
 
-Start with `share/syneqis/START-HERE.md` after extracting the archive. Keep the
-release SHA-256, install manifest and two-build receipt alongside the archive.
-The manifest identifies the exact Git commit and tree and records the installed
-files and their modes.
+Use this Linux x86-64 build to trace evidence through a local decision, inspect the resulting records and replay the outcome. The examples run with synthetic data and no connection to earlier Allfather services.
+
+## First run
+
+After verifying and extracting the archive, open `share/syneqis/START-HERE.md`. The briefing example follows one change through approval, a denied request, two audience views and four successive feedback reports. The workbench guide in `share/syneqis/workbench/README.md` also includes a browser exercise with pending decisions.
+
+Keep the archive checksum, `install-manifest.json` and a separately retained `product-build-receipt.json`. The manifest names the Git commit and tree and records the installed files and modes. Store working data outside the installation.
 
 ## Included workflows
 
-- Record intake, corrections, evidence review, independent offline verification,
-  scoped publication, recipient review and local exchange recovery.
-- Owner-provisioned authority, proposals, council review, exact-action approval,
-  bounded local effects, ledger replay, and local browser review and approval.
-- Evidence-backed audit cases, findings and tasks, historical views, local
-  assessments, and native record upgrade, rollback and custody recovery.
-- Local intelligence, feedback, forecasting scores, selected exact mathematics,
-  bounded experiments and sampled formal assurance checks.
+| Area | What you can check locally |
+| --- | --- |
+| Evidence | Import, retry, source correction, offline verification, scoped disclosure, recipient review and recovery after interrupted exchange |
+| Decisions | Owner-provisioned authority, proposals, council review, exact-action approval, a single local write across retry and independent ledger replay |
+| Business intelligence | Company changes, historical relationships, fit, consent-aware drafts, limited and full audience views, outcome corrections and disputes |
+| Assurance | Evidence-backed cases, findings, assigned tasks, local assessments, selected mathematical results, bounded experiments and finite model checks |
+| Operations | Record checkpoints, upgrade and rollback, configuration history, authority snapshots and evidence custody recovery |
 
-## Release scope
+## Operating limits
 
-The supplied runtime is Linux x86-64. The start guide lists the runtime
-requirements and the archive distinguishes supported local inputs from fixed
-synthetic examples. Some workflows require a host-provisioned operator session
-and separately retained input hashes. The local browser workbench uses loopback.
+- Use x86-64 GNU/Linux with glibc 2.39+, `/proc`, Python 3.11+ with SQLite and a local filesystem supporting locking and atomic no-replace publication. The workbench listens on loopback.
+- Some operations need a host-issued session and independent input digests. Selected research examples also require the optional v1 schema set.
+- The independent effect checker accepts a snapshot up to 128 MiB and a ledger of up to 4,096 entries. Authority recovery covers one scope, up to 1,024 configuration selections and a database up to 256 MiB. Writes can continue beyond observation limits. A refused observation leaves the outcome unverified.
 
-The independent effect checker covers up to 4,096 decision ledger entries.
-Authority recovery covers a fixed-scope store and up to 1,024 configuration
-selections within its documented backup bounds. Local ledger writes can continue
-beyond these observation limits.
+## Separate qualification
 
-The historical private P06 campaign has 46 schedules and 286 expected facts.
-It requires its own pinned source tree and evaluator inputs. Partner-native
-connectors and control interpretations,
-production activation, independent qualification, and full deployment
-correspondence remain open. Local analytical and assurance outputs retain their
-input scope and assumptions. Partner dispositions and certification require the
-appropriate owners and their own evidence.
+The historical private P06 campaign covers 46 schedules and 286 expected facts against its own pinned tree and evaluator inputs. Its disposition is separate from these installed checks. Analytical results retain the assumptions and scope of their inputs.
+
+Partner-native connectors and control interpretations, production activation, independent qualification and deployment correspondence remain open. Partner dispositions and certification require evidence from the responsible owners.

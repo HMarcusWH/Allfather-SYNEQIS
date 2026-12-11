@@ -1,26 +1,58 @@
 # SYNEQIS product roadmap
 
-Integrate product work through pull requests to the protected `develop` branch of `HMarcusWH/Allfather-SYNEQIS`. The release will deliver the Allfather decision engine, BI workflows, evidence handling and selected mathematical methods as one installable product built from its own source tree. A release test will run the installed product with the earlier subsystem deployments offline.
+[Documentation](README.md) · [Implementation order](build-order.md) · [Release notes](../release/full-product/RELEASE-NOTES.md)
 
-The [implementation order](build-order.md) lists all 52 packages, their prerequisites, product directories and first observable tests across 16 waves.
+The 0.1.0 standalone development build runs local decisions, evidence exchange, business intelligence and selected mathematical checks from a single installation. The [first case](installed-development-build.md#follow-a-briefing-from-capture-to-feedback) follows a corrected observation through publication and feedback. The release uses synthetic examples and owner-provisioned local state.
 
-## First two packages
+The implementation plan lists **52 work packages in 16 waves**. Some packages describe qualification or future partner integration. The product manifest lists **25 Rust workspace members** plus the other files shipped in the distribution. These counts answer different questions. The [guide index](README.md) maps installed commands to their documentation.
 
-1. **BASE — reproduce the public starting point.** Record the public Git revision and tree, the files used to build it, the locked toolchain and the resulting release artifacts. Verify that another checkout of that revision derives the same inventory and reproduces the recorded artifacts under the same build conditions. This covers the six-crate public workspace. Keep the D0 declaration pins and historical packet release manifest bound to their original revisions.
-2. **CORE — establish the record boundary the rest of the product will share.** Start in `crates/wire`, whose value, digest, identity, reference and record implementations already serve both the CLI and verifier. Exercise their public entry points with synthetic examples for accepted records, malformed bytes, wrong digest profiles and broken references. A producer and a separate verifier should agree on the identity and interpretation of the same bytes. Dependents use these types and checks directly.
+## How a decision reaches the ledger
 
-The first [public wire contract tests](../crates/wire/tests/public_wire_contracts.rs) cover canonical bytes, reference identity, digest profiles and envelope binding. Run them with `cargo +1.85.1 test --frozen --offline -p syneqis-wire --test public_wire_contracts`. The [public record trace](../tests/test_public_record_trace.py) follows a request from a durable synthetic producer through scoped export to a separately launched verifier. It compares all six identity fields, the exact member bytes and the disclosed payload digest.
+| Stage | What the local implementation records | What can stop progression |
+| --- | --- | --- |
+| Identify and store (CORE, N01–N02) | The [wire format](../crates/wire/), [typed identity](../modules/kernel/) and [record store](../modules/storage/) preserve a six-field native reference, exact payload bytes and import order. | The same identity arrives with different bytes. |
+| Authorize and propose (N03–N04) | [Current authority](../modules/authority/identity/README.md) checks the session, scope and agent contract. The [proposal](../modules/decision/proposals/README.md) fixes the mission, body and ordered evidence citations. | Expired session, wrong workspace, missing evidence or a restricted revision. |
+| Review and arbitrate (N05) | Independent critics contribute assessments. The [arbiter](../modules/decision/adjudication/README.md) records a verdict against the frozen council result and applicable policy. | A block or hold prevents the proposal from reaching approval. |
+| Decide and consume (N06–N07) | A separate human decides the [exact action](../modules/decision/records/README.md). The original requester can [consume](../modules/execution/) a current approval once. The synthetic append and its ledger entry commit together. | Denial, revocation, substitution or loss of evidence eligibility. |
+| Verify (N08) | An [independent reader](../modules/assurance/replay/README.md) checks a closed snapshot against the request and retained ledger position. It reports the last successful state and physical effect count separately. | A divergent checkpoint or inconsistent snapshot prevents a verified observation. |
 
-### Replay the public baseline
+The [wire tests](../crates/wire/tests/public_wire_contracts.rs) exercise identity, digest profiles and envelope binding. Run `cargo +1.85.1 test --frozen --offline -p syneqis-wire --test public_wire_contracts`. The [record trace](../tests/test_public_record_trace.py) follows a synthetic producer record through scoped export to a separate verifier.
 
-The [baseline receipt](../build/lineage/baseline.json) binds the integrated public D0 source at `e282b0fc3cebb0c30a1c1f8854a9f8af4c7c4dd0`. From a full `develop` checkout, check the inventory or reproduce the build on Linux x86-64.
+## What the release supports
+
+| Area | Available locally | Boundary or remaining work |
+| --- | --- | --- |
+| Evidence and disclosure (P02–P05, N09–N10) | [One-shot and finite recurring intake](../modules/intake/monitoring/README.md), corrected source revisions, [two audience projections](../modules/release/README.md), versioned intake, acknowledgement, review, supersession and explicit reliance transitions. | The fixed T04 and briefing profiles have distinct inputs. General transports, arbitrary release versions and live partner receipts require additional work. |
+| Operator and assessment (N11, I01–I04) | [Loopback workbench](../apps/workbench/README.md), [evidence cases](../product/evidence_governance/README.md), findings, tasks, [assessments](../product/assessment/README.md), [recurring exchange](../product/exchange/recurring/README.md) and [bounded local reads](../product/operations/bounded_read/README.md). | Native control interpretation and partner authorization need partner-supplied cases and decisions. |
+| Business intelligence (N12–N17, N19) | [Company changes](../modules/intelligence/competition/README.md), historical relationships, fit, audience-specific previews, [feedback](../modules/intelligence/feedback/README.md) and consent-aware drafts. | Preparation stops before external delivery. Live source ingestion and full donor feature parity are outside this release. |
+| Configuration and recovery (N18, N20–N22) | [Versioned selection and rollback](../modules/governance/configuration/README.md), [trial replay](../modules/evolution/README.md) and [store-specific recovery](../ops/product/README.md). | Each store has its own recovery inputs. A trial result cannot activate a change. |
+| Research and assurance (R00–R06) | [Research receipts](../research/contracts/README.md), exact examples, bounded analyses, [finite RFSA checks](../formal/rfsa/README.md) and [comparative scoring](../qualification/comparative/README.md). | Findings apply to the specified inputs and assumptions. Broader proof families, implementation correspondence and deployment correspondence require their own evidence. |
+
+Five installed operations can supply mathematical receipts to council. [Encabulator](../math/encabulator/README.md) checks an affine certificate and rational addition. [FFBBP](../math/ffbbp/README.md) checks a common channel and a binary decision-error bound. [Permansson](../math/permansson/README.md) solves and checks a finite residence example. A result can support a proposal. The subsequent approval still binds an exact action.
+
+## Open qualification and integration work
+
+- **Independent qualification.** Preserve the [historical D0 inputs](build-freeze.md), failed observations and private reviewer custody. The P06 campaign has 46 schedules and 286 expected facts. A product build by itself cannot establish their disposition. The [claim limits](claim-ceilings.md) apply separately to each qualification item.
+- **Partner integration (NATIVE).** Obtain versioned partner examples, expected control interpretations and acceptance decisions from SYNEQIS. Local synthetic acknowledgements and reviewer actions cannot supply them.
+- **Deployment.** Verify the selected host, identity provider, operating limits, source and delivery routes, and recovery procedures before any separately authorized activation. Current public workflows exclude live provider calls, production data and partner writes.
+
+## Development and promotion
+
+Submit product changes through pull requests to protected `develop`. For each implementation change, identify the source revision and paths, destination module, intended behavior, source-use terms and runnable acceptance case. Follow the [agent instructions](../AGENTS.md). Use the [release procedure](../release/full-product/README.md) for a clean build and promotion to `main`.
+
+**Public source references.** [Loopia projection and scope](https://github.com/HMarcusWH/allfather-loopia-p01/blob/main/PROJECT_BOUNDARY.md) · [FFBBP](https://github.com/HMarcusWH/FFBBP) · [PermanssonLean](https://github.com/HMarcusWH/PermanssonLean) · [Riemann Encabulator](https://github.com/HMarcusWH/Riemann-Encabulator-2) · [Zeta verification records](https://github.com/HMarcusWH/zeta-23-lean/tree/main/verification)
+
+## Replay the public baseline
+
+The [baseline receipt](../build/lineage/baseline.json) binds the integrated public D0 source at `e282b0fc3cebb0c30a1c1f8854a9f8af4c7c4dd0`. From a full checkout, check the inventory or reproduce the build on Linux x86-64.
 
 ```sh
 python3 -B tools/replay_public_baseline.py --check-source build/lineage/baseline.json
-python3 -B tools/replay_public_baseline.py > public-replay.json
+baseline_work=$(mktemp -d)
+python3 -B tools/replay_public_baseline.py > "$baseline_work/replay.json"
 ```
 
-The second command builds the pinned revision in two fresh directories and compares all eight release artifacts. The recorded compiler and Cargo identities identify the original build environment. To compare a replay on that environment directly with the committed bytes, run `python3 -B tools/replay_public_baseline.py --check-build build/lineage/baseline.json`. The pinned historical checkout contains zero Rust test cases. New public regressions run against their own revisions.
+The replay builds the pinned revision in two fresh directories and compares all eight release artifacts. The recorded compiler and Cargo identities identify the original build environment. To compare a replay on that environment directly with the committed bytes, run `python3 -B tools/replay_public_baseline.py --check-build build/lineage/baseline.json`. The pinned historical checkout contains zero Rust test cases. New public regressions run against their own revisions.
 
 ## Product workspace
 
@@ -30,49 +62,7 @@ To reproduce a product revision, run the same lineage tool with the product prof
 
 ```sh
 REV=$(git rev-parse HEAD)
-python3 -B tools/replay_public_baseline.py --product "$REV" > /tmp/syneqis-product-replay.json
-python3 -B tools/replay_public_baseline.py --product "$REV" --check-source /tmp/syneqis-product-replay.json
+receipt=$(mktemp)
+python3 -B tools/replay_public_baseline.py --product "$REV" > "$receipt"
+python3 -B tools/replay_public_baseline.py --product "$REV" --check-source "$receipt"
 ```
-
-### Native identity and storage
-
-The [identity kernel](../modules/kernel/) preserves the six-field wire reference, optional workspace and native version spelling. It distinguishes B01 TypeScript and B02 PHP digest operations and gives new product callers typed IDs. The public [Loopia source revision](https://github.com/HMarcusWH/allfather-loopia-p01/tree/f0a622f5ae12d52438a654ef82eed34f84c47e77) supplies the lowercase UUIDv4 convention. Existing references are decoded with the original wire contract.
-
-The [storage module](../modules/storage/) owns the local SQLite session used by both producer and recipient. Their original databases retain their respective schemas. A dedicated record store adds ordered batch import and readback of native revisions. The producer fixture observes a persisted pre-claim revocation before creating any effect. Mapping the remaining donor tables, production identity and the decision lifecycle remain open.
-
-### Native research contracts
-
-The [R00 receiver](../research/contracts/) checks a research submission against separately supplied commitments for its catalogue and checker report. The standalone `syneqis-research-check` command verifies the bindings to the submitted request, result, evidence and residuals within the supported input schema. The crate includes a runnable finite-count example. An exhausted or incomplete run retains its reported status.
-
-### Evidence access and exact computation
-
-The [native identity module](../modules/authority/identity/) evaluates a recorded operator’s `evidence.read` permission using an independently pinned snapshot of the M02 tables. `syneqis-cli inspect-access` opens the store read-only and returns the historical match or refusal at the supplied instant. The owner-provisioned local session service authenticates current synthetic operators. Its M03 registry evaluates two agent contract profiles under the same writer transaction. Run `syneqis-cli capability-demo --out NEW_DIRECTORY` to inspect the durable outcomes. The [N04 mission and proposal module](../modules/decision/proposals/) freezes a proposal with its exact ordered evidence citations. The installed `syneqis-cli mission-demo --out NEW_DIRECTORY` exercises admission, duplicate submission, evidence withholding and current authority refusals. A separate database reader can reconcile each outcome with the recorded operator evaluation and inspect the original submission after restart.
-
-The [N05 council and arbiter](../modules/decision/adjudication/) record independent assessments against the frozen N04 proposal. The arbiter binds the council result, evidence and scope to a recoverable verdict. A blocked proposal stops. A favorable proposal can move to N06 for human approval of a specific action.
-
-[N06 decision records](../modules/decision/records/) bind the human decision to the exact submitted action and current verdict. [N07 execution](../modules/execution/) commits the synthetic local record in the same transaction as its ledger entry. [N08 replay](../modules/assurance/replay/) takes a separate SQLite snapshot, scope, request digest and expected ledger checkpoint. The installed regression follows five math receipts through these stages. Each receipt yields one effect across retry for its approved request and zero for each of four refused requests.
-
-[N09 scoped scheduled intake](../modules/intake/monitoring/) accepts an approved schedule for one local M15 evidence revision and one due window. A repeated tick can recover the original capture after restart. A separately approved correction preserves its predecessor. The installed regression checks each of the five math receipts as an original source. Recurring schedules, direct P01 intake and configured source transports require further migration.
-
-N10 has a first bounded [local audience release slice](../modules/release/), which pins two deterministic D0 projections in one native exact-action approval. The owner-side release command reserves and confirms the same group under live scoped authority, with bounded same-session recovery and separate historical observation. This is not a general release service. The fixed full and limited T04 projections now enter a native P05 schema-2 inbox using separately pinned typed receipts; synthetic local acknowledgement remains separate. The first governed recipient review slice reuses N03 current authority and persists initial disposition in a recipient-owned ledger without promoting reliance. The bounded same-evidence correction slice appends an authorized successor while preserving initial review and receipt history. The bounded producer-side corrected release links two immutable source revisions to separately approved publications and independent versioned verification; the bounded recipient-side slice explicitly admits version 2, separately reviews it and records authorized local supersession. A stacked bounded reliance candidate adds explicit local activation, targeted and protective withdrawal, authenticated historical inspection and independent installed replay; native CI, protected integration and operational qualification remain open. N18 can advance in parallel on tenant configuration history. [Implementation order](build-order.md)
-
-The installed [FFBBP operations](../math/ffbbp/) check total variation under a common channel and the binary decision-error bound. The [Permansson residence solver and checker](../math/permansson/) produce and verify a finite-horizon strategy witness. Both receipts can enter N04 and N05 as exact scoped evidence. The installed integration test reopens the decision databases and verifies the cited bytes. Wider inference, strategy and proof families remain in the migration register.
-
-The [Encabulator checker](../math/encabulator/README.md) replays the six rules of a bounded affine minimum certificate and implements the donor’s bounded exact rational addition contract. Its example, source provenance and Apache-2.0 notices ship in the [offline development distribution](product-install.md).
-
-## Work that opens after CORE
-
-| Workstream | Source and work inside SYNEQIS | First observable result |
-| --- | --- | --- |
-| Evidence, storage and recovery | Extend the existing source, export and recipient crates. Keep durable intake, version history, human review and scoped disclosure available to other product modules. | Restart after an interrupted handoff, replay it, and recover one durable result with its original evidence and review history. |
-| Allfather decision engine | Move or rebuild the mission and evidence model, council deliberation, arbiter, human approval, action execution and decision ledger. The Loopia projection's `app/Workflow`, `app/Jobs` and conformance tests supply observable behavior. The actual decision and approval logic belongs in the product. | Run one synthetic mission from proposal through an approved local action. Replay the decision and its recorded outcome. A denied action leaves no execution effect. |
-| Business intelligence and operator interfaces | Rebuild ingestion, analytical jobs and reporting over product-owned records. Use the projection's `app/Ingestion`, `app/Product`, `frontend` and acceptance cases to identify user-visible behavior. Connect CLI, UI and scheduled jobs to the shared decision and evidence code. | An operator can follow a report back to its source observations, examine the decision it informed, and recover the history after restart. |
-| Research and formal assurance | For each selected paper, identify the definition or theorem, assumptions, implementing module and independent checker. Public starting points include FFBBP's formal foundations and examples, PermanssonLean's strategic and probability modules, Encabulator's finite certificate checks, and Zeta's manuscript-to-Lean correspondence and verification records. | Reproduce a documented example under its stated assumptions and challenge it with a counterexample, rejected witness or out-of-domain input. Record the exact scope of each result. |
-
-Storage and standalone research checks can progress alongside decision-engine work once their CORE inputs are available. Reports and interfaces that consume decisions follow the corresponding decision records. For each implementation PR, record the source revision and paths, the destination module, the public behavior to preserve or derive, and a runnable acceptance case. Check source-use terms before publishing an implementation drawn from another repository.
-
-**Public source references.** [Loopia projection and scope](https://github.com/HMarcusWH/allfather-loopia-p01/blob/main/PROJECT_BOUNDARY.md) · [FFBBP](https://github.com/HMarcusWH/FFBBP) · [PermanssonLean](https://github.com/HMarcusWH/PermanssonLean) · [Riemann Encabulator](https://github.com/HMarcusWH/Riemann-Encabulator-2) · [Zeta verification records](https://github.com/HMarcusWH/zeta-23-lean/tree/main/verification)
-
-## Release and partner testing
-
-Build the complete product from a clean checkout. Install it on a clean host, restore representative synthetic records and exercise the ordinary CLI, UI and job paths. Keep the verifier independently runnable against exported evidence. Partner-native intake and control mapping require examples and expected interpretations supplied by SYNEQIS. The final handoff should give SYNEQIS the build identity, installation instructions, supported platform, reproducible test commands and the remaining claims for independent qualification.

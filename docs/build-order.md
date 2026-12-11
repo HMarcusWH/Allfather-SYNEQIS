@@ -1,6 +1,8 @@
 # Product implementation order
 
-The 52 packages are arranged in 16 waves. Each row names a code destination and an observable first test. A destination can be a planned directory. Work in the same wave can proceed once its own prerequisites have landed. A package’s complete contract can require additional tests. The [roadmap](product-roadmap.md) identifies the source families and the release test.
+This plan groups 52 work packages into 16 waves. The table records dependencies, intended code locations and the first observable check for each package. Some destinations are planned. Use the [roadmap](product-roadmap.md) for current support and open work, or the [guide index](README.md) to run a workflow.
+
+A package can start after its own prerequisites land. A first test covers only part of a package's contract. The [workspace manifest](../build/product-workspace-v1.json) identifies the Rust packages and files in the actual distribution.
 
 | Wave | Package | Requires | Product destination | First test |
 | --- | --- | --- | --- | --- |
