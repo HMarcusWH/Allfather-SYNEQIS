@@ -1,0 +1,18 @@
+[package]
+name = "syneqis-identity"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.1"
+publish = false
+
+[dependencies]
+syneqis-adaptation = { path = "../../adaptation" }
+syneqis-recipient = { path = "../../../crates/recipient" }
+syneqis-release = { path = "../../release" }
+syneqis-monitoring = { path = "../../intake/monitoring" }
+syneqis-decision-records = { path = "../../decision/records" }
+syneqis-adjudication = { path = "../../decision/adjudication" }
+syneqis-proposals = { path = "../../decision/proposals" }
+syneqis-kernel = { path = "../../kernel" }
+syneqis-storage = { path = "../../storage" }
+syneqis-wire = { path = "../../../crates/wire" }

@@ -3,12 +3,103 @@
 version = 4
 
 [[package]]
+name = "syneqis-adaptation"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-adjudication"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-proposals",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-assessment"
+version = "0.1.0"
+dependencies = [
+ "syneqis-evidence-governance",
+ "syneqis-identity",
+ "syneqis-kernel",
+ "syneqis-recipient",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-cli"
 version = "0.1.0"
 dependencies = [
+ "syneqis-competition",
+ "syneqis-configuration",
  "syneqis-export",
+ "syneqis-history",
+ "syneqis-identity",
+ "syneqis-kernel",
+ "syneqis-outreach",
+ "syneqis-qualification",
  "syneqis-recipient",
+ "syneqis-release",
  "syneqis-source",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-competition"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-proposals",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-configuration"
+version = "0.1.0"
+dependencies = [
+ "syneqis-identity",
+ "syneqis-kernel",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-decision-records"
+version = "0.1.0"
+dependencies = [
+ "syneqis-adjudication",
+ "syneqis-execution",
+ "syneqis-kernel",
+ "syneqis-proposals",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-evidence-governance"
+version = "0.1.0"
+dependencies = [
+ "syneqis-identity",
+ "syneqis-kernel",
+ "syneqis-recipient",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-execution"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
  "syneqis-wire",
 ]
 
@@ -21,7 +112,96 @@ dependencies = [
 ]
 
 [[package]]
+name = "syneqis-history"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-identity"
+version = "0.1.0"
+dependencies = [
+ "syneqis-adaptation",
+ "syneqis-adjudication",
+ "syneqis-decision-records",
+ "syneqis-kernel",
+ "syneqis-monitoring",
+ "syneqis-proposals",
+ "syneqis-recipient",
+ "syneqis-release",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-kernel"
+version = "0.1.0"
+dependencies = [
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-monitoring"
+version = "0.1.0"
+dependencies = [
+ "syneqis-adjudication",
+ "syneqis-execution",
+ "syneqis-kernel",
+ "syneqis-proposals",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-outreach"
+version = "0.1.0"
+dependencies = [
+ "syneqis-history",
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-proposals"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-qualification"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
 name = "syneqis-recipient"
+version = "0.1.0"
+dependencies = [
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-release"
+version = "0.1.0"
+dependencies = [
+ "syneqis-export",
+ "syneqis-kernel",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-research-contracts"
 version = "0.1.0"
 dependencies = [
  "syneqis-wire",
@@ -31,6 +211,25 @@ dependencies = [
 name = "syneqis-source"
 version = "0.1.0"
 dependencies = [
+ "syneqis-storage",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-storage"
+version = "0.1.0"
+dependencies = [
+ "syneqis-kernel",
+ "syneqis-wire",
+]
+
+[[package]]
+name = "syneqis-twins"
+version = "0.1.0"
+dependencies = [
+ "syneqis-history",
+ "syneqis-kernel",
+ "syneqis-storage",
  "syneqis-wire",
 ]
 

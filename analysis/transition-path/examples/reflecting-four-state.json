@@ -1,0 +1,15 @@
+{
+  "schema": "syneqis-finite-tpt-request/v1",
+  "formulation": "stationary-reversible-dtmc/v1",
+  "support": "EXACT_SYNTHETIC_DISTRIBUTION",
+  "states": ["A", "X", "Y", "B"],
+  "source": ["A"],
+  "target": ["B"],
+  "kernel": [
+    ["1/2", "1/2", "0", "0"],
+    ["1/2", "0", "1/2", "0"],
+    ["0", "1/2", "0", "1/2"],
+    ["0", "0", "1/2", "1/2"]
+  ],
+  "stationary": ["1/4", "1/4", "1/4", "1/4"]
+}

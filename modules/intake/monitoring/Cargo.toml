@@ -1,0 +1,14 @@
+[package]
+name = "syneqis-monitoring"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.1"
+publish = false
+
+[dependencies]
+syneqis-adjudication = { path = "../../decision/adjudication" }
+syneqis-execution = { path = "../../execution" }
+syneqis-kernel = { path = "../../kernel" }
+syneqis-proposals = { path = "../../decision/proposals" }
+syneqis-storage = { path = "../../storage" }
+syneqis-wire = { path = "../../../crates/wire" }

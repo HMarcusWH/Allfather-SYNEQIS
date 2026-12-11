@@ -1,7 +1,33 @@
-//! SYNEQIS interface projection. Implementations and product binaries are outside this scaffold.
+//! Synthetic source admissions and immutable local evidence snapshots.
 #![forbid(unsafe_code)]
 
 use syneqis_wire::*;
+
+mod error;
+mod evidence_record;
+mod fixture;
+mod gateway_record;
+mod human_review;
+mod owned_records;
+mod reconciliation;
+mod reliance;
+mod review;
+mod scope;
+mod simulator_store;
+mod snapshot;
+
+pub use simulator_store::{FixtureStore,T04_ORIGINAL_CUT_PIN,T04_CORRECTED_CUT_PIN};
+
+pub struct ProducerV1;
+
+pub use syneqis_storage::SqlValue;
+pub trait SqlSession {
+    fn migrate(&self, script: &str) -> Outcome<()>;
+    fn statement(&self, sql: &str, bound: &[SqlValue]) -> Outcome<Vec<Vec<SqlValue>>>;
+}
+pub trait LocalCallback {
+    fn entered(&self, dispatch: &ScopedNativeId, attempt: &NativeRef, request: &Digest) -> Outcome<()>;
+}
 
 pub struct Grant { pub identity: NativeRef, pub scope: Scope, pub purpose: Id, pub principal: Id, pub configuration: Digest, pub definition: Digest, pub valid_from: Timestamp, pub valid_until: Timestamp, pub attempt_cap: u64 }
 pub struct OwnerDecision { pub identity: NativeRef, pub scope: Scope, pub purpose: Id, pub definition: Digest, pub decision: OwnerDecisionKind }
@@ -50,6 +76,12 @@ pub struct Cut { pub scope: Scope, pub stream: Id, pub low: Option<Id>, pub high
 // Local store resources are implementation-bound, opaque capabilities. Distinct types prohibit
 // passing a source write transaction to a verifier or recipient method.
 pub trait SourceStore {
+    fn invoke_local_mock(&mut self, _dispatch: &ScopedNativeId, _attempt: &NativeRef, _request: &Digest) -> Outcome<()> {
+        Err(error::fault(FaultCode::Unsupported))
+    }
+    fn prepare_fixture(&mut self, _stimulus: &SourceStimulus) -> Outcome<()> {
+        Err(error::fault(FaultCode::Unsupported))
+    }
     fn begin(&mut self) -> Outcome<Box<dyn SourceTx + '_>>;
     fn open_reader(&self, scope: Scope) -> Outcome<Box<dyn Reader + '_>>;
     fn inspect(&self, key: &NativeRef) -> Outcome<Option<NativeRow>>;
@@ -203,4 +235,14 @@ pub trait Api4A8E445E1960 {
 pub trait Api5D2A88FA6F59 {
     fn run_case(spec: &CaseSpec, stimulus: &SourceStimulus, store: &mut dyn SourceStore) -> Outcome<Snapshot>;
     fn open_snapshot(store: &dyn SourceStore, scope: &Scope) -> Outcome<Snapshot>;
+}
+
+impl Api5D2A88FA6F59 for ProducerV1 {
+    fn run_case(spec: &CaseSpec, stimulus: &SourceStimulus, store: &mut dyn SourceStore) -> Outcome<Snapshot> {
+        fixture::scenario::run(spec, stimulus, store)
+    }
+
+    fn open_snapshot(store: &dyn SourceStore, scope: &Scope) -> Outcome<Snapshot> {
+        store.open_reader(scope::copy_scope(scope)?)?.freeze()
+    }
 }

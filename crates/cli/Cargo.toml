@@ -6,7 +6,16 @@ rust-version = "1.85.1"
 publish = false
 
 [dependencies]
+syneqis-competition = { path = "../../modules/intelligence/competition" }
+syneqis-configuration = { path = "../../modules/governance/configuration" }
+syneqis-history = { path = "../../modules/history" }
+syneqis-outreach = { path = "../../modules/intelligence/outreach" }
+syneqis-qualification = { path = "../../modules/intelligence/qualification" }
+syneqis-release = { path = "../../modules/release" }
+syneqis-identity = { path = "../../modules/authority/identity" }
+syneqis-kernel = { path = "../../modules/kernel" }
 syneqis-export = { path = "../export" }
 syneqis-recipient = { path = "../recipient" }
 syneqis-source = { path = "../source" }
 syneqis-wire = { path = "../wire" }
+syneqis-storage = { path = "../../modules/storage" }

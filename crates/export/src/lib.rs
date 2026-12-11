@@ -10,6 +10,26 @@ pub struct ExportReceipt { pub bundle: Digest, pub directory: PathBuf, pub count
 
 pub struct LocalDisclosure { pub envelope: Option<Envelope>, pub withheld: Vec<Id> }
 
+mod bundle;
+mod coverage;
+mod disclosure;
+mod error;
+mod joins;
+mod package_paths;
+
+pub use bundle::PreparedBundle;
+
+pub struct ExportV1;
+
+impl ApiFBBD9BFE814A for ExportV1 {
+    fn export_snapshot(
+        snapshot: &Snapshot, policy: &DisclosurePolicy, expected_set_id: &Id,
+        expected_set_digest: &Digest, out: &Path,
+    ) -> Outcome<ExportReceipt> {
+        Self::assemble_bundle(snapshot, policy, expected_set_id, expected_set_digest, out)
+    }
+}
+
 /// crates/export/src/disclosure.rs
 pub trait Api467D458C9633 {
     fn project_for_audience(record: &Envelope, policy: &DisclosurePolicy) -> Outcome<LocalDisclosure>;

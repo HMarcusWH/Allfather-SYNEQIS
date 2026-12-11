@@ -6,8 +6,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: public-d0-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Preserve exact-revision runs across successive commits; avoid cancelling
+  # a predecessor just because a newer revision has been submitted.
+  group: public-d0-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   public-control:
     runs-on: ubuntu-24.04
@@ -21,6 +23,17 @@ jobs:
           fetch-depth: 0
       - name: Check public control and disclosure boundaries
         run: python3 -B tools/check_public_bootstrap.py
+      - name: Check the recorded public baseline
+        run: |
+          python3 -B tools/replay_public_baseline.py --check-source build/lineage/baseline.json
+          python3 -B -m unittest discover -s tests -p 'test_public_baseline.py'
+          python3 -B tests/test_product_workspace.py
+          python3 -B tests/test_stage_product.py
+          python3 -B -m unittest discover -s math/encabulator -p 'test_*.py'
+          python3 -B -m unittest discover -s math/ffbbp -p 'test_*.py'
+          python3 -B -m unittest discover -s math/permansson -p 'test_*.py'
+      - name: Exercise offline wire schema staging with public examples
+        run: python3 -B tests/test_stage_wire_schemas.py
       - name: Detect workspace
         id: state
         run: |
@@ -53,8 +66,65 @@ jobs:
             python3 -B tools/check_public_bootstrap.py --workspace
           fi
       - name: Build locked offline workspace
-        run: cargo +1.85.1 build --workspace --release --frozen --target x86_64-unknown-linux-gnu
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$PWD=/syneqis-core" cargo +1.85.1 build \
+            --workspace --release --frozen --offline --target x86_64-unknown-linux-gnu
       - name: Public build and unit test smoke check (not independent qualification)
         run: cargo +1.85.1 test --workspace --frozen --target x86_64-unknown-linux-gnu
+      - name: Trace a synthetic producer record through export and offline inspection
+        run: |
+          python3 -B tests/test_public_record_trace.py
+          python3 -B tests/test_public_export_scope.py
+          python3 -B tests/test_native_record_store.py
+          python3 -B tests/test_public_revoked_fixture.py
+          python3 -B tests/test_access_replay.py
+          python3 -B tests/test_capability_demo.py
+          python3 -B tests/test_mission_demo.py
+          python3 -B tests/test_adjudication_demo.py
+          python3 -B tests/test_approval_demo.py
+          python3 -B tests/test_intake_demo.py
+          python3 -B -m unittest discover -s modules/assurance/replay -p 'test_*.py'
+      - name: Reproduce the public baseline when its receipt or replay tools change
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" != workflow_dispatch ] &&
+            git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null &&
+            git diff --quiet "$PREVIOUS" HEAD -- build/lineage/baseline.json tools/replay_public_baseline.py tests/test_public_baseline.py .github/workflows/qualify.yml
+          then
+            exit 0
+          fi
+          python3 -B tools/replay_public_baseline.py > "$RUNNER_TEMP/public-baseline.json"
+          python3 -B tools/replay_public_baseline.py --check-source "$RUNNER_TEMP/public-baseline.json"
+      # A product candidate must exercise its installed observers even
+      # when only a transitively imported Python observer has changed.
+      - name: Reproduce and exercise the complete product distribution
+        run: |
+          revision=$(git rev-parse HEAD)
+          receipt="$RUNNER_TEMP/product-build-receipt.json"
+          python3 -B tools/replay_public_baseline.py --product "$revision" > "$receipt"
+          python3 -B tools/replay_public_baseline.py --product "$revision" --check-source "$receipt"
+          install="$RUNNER_TEMP/syneqis-product"
+          python3 -B tools/stage_product.py --revision "$revision" --receipt "$receipt" \
+            --release-dir target/x86_64-unknown-linux-gnu/release --output "$install"
+          case_dir="$install/share/syneqis/encabulator/affine"
+          "$install/bin/syneqis-re2-check" "$case_dir/proof.json" "$case_dir/goal.json" "$case_dir/policy.json"
+          "$install/bin/syneqis-re2-check" rational-add "$install/share/syneqis/encabulator/rational.json"
+          python3 -B tools/check_installed_research.py "$install"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/develop ]; then
+            cp "$receipt" "$install/product-build-receipt.json"
+            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP" -cf - syneqis-product \
+              | gzip -n > "$RUNNER_TEMP/syneqis-dev-linux-x86_64.tar.gz"
+          fi
+      - name: Preserve the merged Linux development build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: syneqis-dev-linux-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/syneqis-dev-linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
       - name: Claim ceiling
         run: echo 'Public build/test observations only; no owner authorization or product qualification.'

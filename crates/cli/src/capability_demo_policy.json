@@ -1,0 +1,18 @@
+{
+  "schema": "syneqis-m02-local-policy/v1",
+  "scope": {"source_system":"demo","tenant":"example","workspace":"capability-lab"},
+  "tenants": [{"tenant_id":"example","status":"ACTIVE"}],
+  "workspaces": [{"workspace_id":"capability-lab","tenant_id":"example","status":"ACTIVE"}],
+  "operators": [{"operator_id":"demo-operator","tenant_id":"example","status":"ACTIVE"}],
+  "workspace_memberships": [{
+    "membership_id":"demo-membership","tenant_id":"example","workspace_id":"capability-lab",
+    "principal_type":"OPERATOR","principal_id":"demo-operator","role_id":"demo-registrar",
+    "status":"ACTIVE","valid_from":"2000-01-01T00:00:00.000Z","valid_until":null
+  }],
+  "roles": [{"role_id":"demo-registrar","status":"ACTIVE"}],
+  "role_permissions": [
+    {"role_id":"demo-registrar","permission_key":"valkyrie.register"},
+    {"role_id":"demo-registrar","permission_key":"valkyrie.administer_contract"},
+    {"role_id":"demo-registrar","permission_key":"valkyrie.read"}
+  ]
+}

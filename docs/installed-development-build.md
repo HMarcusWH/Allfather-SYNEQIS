@@ -1,0 +1,316 @@
+# Run the standalone SYNEQIS build
+
+Check the archive against the SHA-256 supplied with the release, then unpack it into an empty directory under your control. Run the installed examples below from the extracted `syneqis-product/` root. Keep the sample data outside that tree.
+
+For workflow guides that use bare command names, add the installation's `bin/` directory to your current shell with `export PATH="$PWD/bin:$PATH"`.
+
+Use x86-64 GNU/Linux with glibc 2.39 or later, a mounted `/proc`, and `/usr/bin/python3` 3.11 or later with its standard SQLite module. Use a local filesystem supporting SQLite locking and Linux `renameat2` with no replacement for publishing. The exact development archive was exercised on glibc 2.41 with Python 3.13 and SQLite 3.46. Rust and a source checkout are needed for the source-side replay instructions, while the installed commands below run from the archive.
+
+You can check the runtime Python installation with `/usr/bin/python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'`. Find the source commit, tree and installed file digests in `install-manifest.json`, the release scope in `share/syneqis/RELEASE-NOTES.md`, and the operator verification commands in `share/syneqis/ops/README.md`.
+
+## Import and inspect a native revision
+
+```sh
+work=$(mktemp -d)
+cat > "$work/ref.json" <<'JSON'
+{"source_system":"local","tenant":"example","workspace":"demo","kind":"REQUEST","native_id":"mission-123","version":"01"}
+JSON
+printf 'Original example payload\n' > "$work/payload"
+bin/syneqis-cli record-import --db "$work/records.sqlite" --identity "$work/ref.json" --payload "$work/payload"
+bin/syneqis-cli record-import --db "$work/records.sqlite" --identity "$work/ref.json" --payload "$work/payload"
+bin/syneqis-cli record-inspect --db "$work/records.sqlite" --identity "$work/ref.json"
+```
+
+The first import reports one insertion. The retry reports one existing revision. Inspection returns its original position and the SHA-256 of both byte sequences. The storage library also supports atomic batches.
+
+## Checkpoint and restore a native record history
+
+The checkpoint pins the complete ordered record history, including original reference and payload bytes. Retain its digest independently alongside the checkpointed database.
+
+```sh
+bin/syneqis-cli record-checkpoint --db "$work/records.sqlite" > "$work/checkpoint.json"
+checkpoint_pin=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["checkpoint_digest"]["hex"])' < "$work/checkpoint.json")
+bin/syneqis-cli record-restore --db "$work/restored.sqlite" \
+  --source "$work/records.sqlite" --checkpoint-sha256 "$checkpoint_pin"
+```
+
+The example takes the pin from its own synthetic checkpoint. For an operator recovery, supply the independently retained checkpoint digest. Restore accepts an empty destination or an exact prefix of that history. It verifies the source read-only and appends the remaining revisions in one transaction. Repeating the restore reuses the saved rows. A different prefix, an altered pin or aliased database files cause refusal.
+
+## Run the recurring intake and tenant configuration examples
+
+```sh
+bin/syneqis-cli intake-demo --recurring --out "$work/recurrence"
+bin/syneqis-cli adaptation-demo --out "$work/adaptation"
+```
+
+The recurring example reports an expired window, a captured window and a later window that is still pending. Reopening the store and replaying the captured window returns the original receipt. The tenant example activates two approved configuration versions, rolls back to the first, and reads the second from immutable history after reopening the store. A stale selection, changed prompt or provider pin, or foreign tenant scope is refused.
+
+The staged `share/syneqis` guides describe the local evidence governance and exchange commands and the browser workbench. Use the same native receipt and history pins for the CLI and workbench.
+
+## Provision local operator authority
+
+The host owner installs a reviewed `syneqis-m02-local-policy/v1` projection in
+an owner-controlled directory. Set `policy_file` to that policy, `policy_sha256`
+to the independently retained SHA-256 of its raw bytes, and `operator_id` to
+the operator named in it. For the self-contained synthetic workflow, use the
+versioned agent contract and approval examples later in this guide.
+
+```sh
+bin/syneqis-cli authority-local install-policy --db "$work/authority.sqlite" \
+  --policy "$policy_file" --policy-sha256 "$policy_sha256" --expected-generation new
+bin/syneqis-cli authority-local issue-session --db "$work/authority.sqlite" \
+  --operator "$operator_id" --ttl-seconds 300 --credential-out "$work/operator.session"
+```
+
+A later policy install supplies the current numeric generation instead of `new`.
+Session issuance writes the secret only to a fresh mode-0600 file and returns the
+session identity and expiry. Supply that file over standard input to operator
+commands. The host owner can use `authority-local revoke-session --db DB
+--session-id ID` to revoke the session. A scoped `authority-local check-session`
+records one current decision for `--source-system`, `--tenant`, `--workspace`, and
+`--permission` with the credential on standard input. A later operation
+evaluates its own authority again.
+
+An arbiter policy revision uses `authority-local arbiter-head` to read the
+current scoped predecessor. The host owner passes its revision and SHA-256 and
+the approved proposal digest to `authority-local activate-arbiter-policy`.
+Activation uses the native immutable proposal and history checks.
+
+## Run a scoped decision on owner-provisioned state
+
+`syneqis-cli operator-decision --help` lists the native operations. The request
+uses `syneqis-operator-decision/v1` with an `operation`, exact `scope`, and the
+operation's `arguments`. Supply the independently expected request SHA-256, the
+current host-issued session over standard input, and `--payload FILE` for an
+operation with an exact external payload.
+
+```sh
+bin/syneqis-cli operator-decision --db "$work/authority.sqlite" \
+  --request "$request" --request-sha256 "$request_sha256" < "$session_file"
+```
+
+This command uses the same native mission, registry, evidence, proposal,
+council, arbiter, approval request, consumption and history operations. Require
+an independent approver to decide the pinned approval with `approval-case`
+or the local workbench. Consumption uses the exact action and request with a
+current authorized producer. `VERIFY_HISTORY` checks the resulting ledger cut
+against an independently retained sequence and SHA-256.
+
+## Use the local development workflows
+
+| Work | Entry point | Input |
+| --- | --- | --- |
+| Evidence review, challenge and exact approval | `syneqis-workbench`, `syneqis-evidence-governance`, `syneqis-cli approval-case` | Native recipient receipt or pending approval, exact history and host-operated N03 session |
+| Audit cases, findings and assigned tasks | `syneqis-evidence-governance cases`, `syneqis-assurance-views` | Current scoped evidence, immutable case predecessors and explicit retained view cuts |
+| Competition and outcome feedback | `syneqis-cli observe-competition`, `syneqis-feedback` | Scoped approved captures, exact source precedence and the matching decision or effect snapshot |
+| Temporal views and entity relationships | `syneqis-history`, `syneqis-eom` | Native evidence history, exact prefix and UTC window |
+| Fit and consent-aware outreach preparation | `syneqis-cli qualify-prospect`, `syneqis-cli prepare-outreach` | Pinned offer and signal records or a current consent cut and candidate text |
+| Audience-specific intelligence preview | `syneqis-intelligence-distribution` | Pinned local publication and its checked approvals and recipient observations |
+| Assessment and reconciliation | `syneqis-assessment` | Pinned population, evidence history and report cuts |
+| Governed configuration selection and rollback | `syneqis-configuration` | Pinned command, scoped N03 session and exact N06 approval where required |
+| Local comparison and experiment replay | `syneqis-evolution`, `syneqis-experiment-replay` | Independently retained comparison plan and immutable trial observations |
+| Record upgrade and authority recovery | `syneqis-native-record-upgrade`, `syneqis-authority-recovery` | Audited installs and an exact record or authority cut |
+
+Each workflow guide under `share/syneqis` describes the accepted inputs and where to recover its evidence. This build uses local profiles and synthetic fixtures. Partner input and output contracts, partner-native acceptance and deployment use their own evidence.
+
+Run the browser checks from the matching source checkout with Python Playwright,
+a local Chromium executable and the Rust compiler build recorded in the release
+receipt on `PATH`. Set `install` to the absolute extracted installation path
+and `chromium` to the executable.
+The tests use the installed workbench and native binaries and generate their own
+disposable evidence and approval cases.
+
+```sh
+SYNEQIS_BIN_DIR="$install/bin" SYNEQIS_CHROMIUM_BINARY="$chromium" \
+  python3 -B apps/workbench/test_browser.py
+```
+
+## Exercise a versioned agent contract
+
+Run the installed CLI with a fresh output directory under your control.
+
+```sh
+bin/syneqis-cli capability-demo --out "$work/agent-contract"
+```
+
+The demo registers a synthetic research agent, drafts its contract and activates each separately under a local operator session. The result contains four cases. The exact evidence-catalogue read matches. Substituting a write, revoking the agent and revoking the operator session produce distinct refusals. Each case supplies an `authority_position` you can inspect after the process exits.
+
+```sh
+python3 - "$work/agent-contract/authority.sqlite3" <<'PYTHON'
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+database = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+with sqlite3.connect(database, uri=True) as connection:
+    findings = connection.execute("""
+        SELECT c.authority_position, a.actor, c.operation, c.expected_version, c.reason
+        FROM capability_checks c JOIN authority_evaluations a ON a.position=c.authority_position
+        ORDER BY c.authority_position
+    """).fetchall()
+    print(json.dumps(findings, indent=2))
+PYTHON
+```
+
+## Replay a recorded evidence-read permission
+
+The included fictional operator `auditor` has a membership in workspace `lab` at the captured instant. Import the synthetic capture, then inspect it with its fixture digest. For a real historical review, the expected digest must come from an independent source.
+
+```sh
+cat > "$work/access-ref.json" <<'JSON'
+{"source_system":"demo","tenant":"north","workspace":"lab","kind":"EVIDENCE","native_id":"capture-1","version":"1"}
+JSON
+sample=share/syneqis/examples/evidence_read.json
+bin/syneqis-cli record-import --db "$work/records.sqlite" --identity "$work/access-ref.json" --payload "$sample"
+pin=$(sha256sum "$sample" | cut -d' ' -f1)
+bin/syneqis-cli inspect-access --db "$work/records.sqlite" --identity "$work/access-ref.json" \
+  --source-system demo --tenant north --workspace lab --operator auditor \
+  --as-of 2030-01-01T12:00:00.000Z --snapshot-sha256 "$pin"
+```
+
+This returns a historical match for the reviewer role. The same check with an unknown operator returns a denial.
+
+## Check a finite research submission
+
+The example generator takes the installed research-result schema and constructs a finite count case. Run this section when `schemas/v1/research-result.schema.json` is present. The standard hosted archive can be staged without the schema set. The two generated pins are for this synthetic exercise. An independently controlled checker supplies pins for an actual review.
+
+```sh
+python3 share/syneqis/examples/finite_count.py schemas/v1/research-result.schema.json "$work/count" > "$work/count-pins"
+read -r catalogue report < "$work/count-pins"
+bin/syneqis-research-check "$work/count" "$catalogue" "$report"
+```
+
+The example returns `CHECKED_SCOPED`. The research checker reports the result and any residuals. The separately runnable `bin/syneqis-verifier` checks exported product evidence.
+
+## Run both Encabulator operations
+
+```sh
+case_dir=share/syneqis/encabulator/affine
+bin/syneqis-re2-check "$case_dir/proof.json" "$case_dir/goal.json" "$case_dir/policy.json"
+bin/syneqis-re2-check rational-add share/syneqis/encabulator/rational.json
+```
+
+The certificate establishes the minimum of −9/2 at (1, 2). The second command adds the example rational operands and returns the reduced pair `["7","30"]`. The distributed example and its source notices are under `share/syneqis/encabulator/`. The build identity and installed file digests are in `install-manifest.json`. Owner builds assembled with `--wire-archive` include the v1 schemas used by the finite-count example. The public download supports those schemas through owner staging.
+
+## Submit and inspect an evidence-bound proposal
+
+Run the mission example in a fresh directory. It provisions a local synthetic operator and a versioned researcher contract, activates a mission, attaches evidence and submits a proposal.
+
+```sh
+bin/syneqis-cli mission-demo --out "$work/mission"
+```
+
+Compare the submission and retry digests in the JSON report. Both refer to one stored proposal. The report identifies the missing evidence on the first attempt and records separate refusals after withholding, outside the workspace and after revocation. Its readback includes the original proposal, the evidence before withholding and the refused evidence read after withholding. The SQLite database in the output directory retains the attempts and their authority evaluations.
+
+## Bring a mathematical receipt to council
+
+The binary FFBBP example applies the same information-erasing channel to two disjoint input laws. Its output total variation is zero and each decision error is one half. Generate the receipt and recompute it with the installed checker.
+
+```sh
+ff_example=share/syneqis/ffbbp/erasing-channel.json
+bin/syneqis-ffbbp-check binary_error "$ff_example" > "$work/ffbbp-receipt.json"
+bin/syneqis-ffbbp-check binary_error "$ff_example" --check "$work/ffbbp-receipt.json"
+```
+
+The finite residence example uses the supplied transition model and control actions. The checker verifies the Bellman equations, maximizing actions and initial success probability from the submitted witness.
+
+```sh
+residence=share/syneqis/permansson/residence.json
+bin/syneqis-permansson solve "$residence" > "$work/residence-receipt.json"
+bin/syneqis-permansson check "$residence" "$work/residence-receipt.json"
+```
+
+For each checked example, attach the original receipt to two synthetic proposals and recover the decision after restart. The hash shown here is calculated locally from the example output. A receiving reviewer can instead supply their independently retained pin.
+
+```sh
+for engine in ffbbp residence; do
+  evidence="$work/$engine-receipt.json"
+  pin=$(sha256sum "$evidence" | cut -d' ' -f1)
+  bin/syneqis-cli adjudication-demo --out "$work/$engine-review" --evidence "$evidence" --evidence-sha256 "$pin"
+done
+```
+
+The first critic blocks progression. The second recommends human approval. Each result contains the original proposal, council and verdict identities. The critic decisions in this example are scripted. The mathematics establishes the reported numerical claims for its supplied inputs.
+
+## Observe an approved local write
+
+Run the installed approval demo with the FFBBP receipt from the preceding example. It uses synthetic operators and a local SQLite database. The numerical result supplies evidence. A separate human decision grants permission for an exact action.
+
+```sh
+evidence="$work/ffbbp-receipt.json"
+pin=$(sha256sum "$evidence" | cut -d' ' -f1)
+bin/syneqis-cli approval-demo --out "$work/decision" --evidence "$evidence" --evidence-sha256 "$pin" > "$work/report.json"
+```
+
+The following example opens the completed database, makes a consistent SQLite backup and hands it to the separately executable observer. It uses the demo's checkpoints for reproducibility. An independent reviewer retains the expected request and ledger pins under their own control.
+
+```sh
+python3 - "$work" <<'PYTHON'
+import hashlib, json, sqlite3, subprocess, sys
+from contextlib import closing
+from pathlib import Path
+
+work = Path(sys.argv[1]).resolve()
+report = json.loads((work / "report.json").read_bytes())
+database = work / "decision" / report["database"]
+snapshot = work / "observer.sqlite3"
+with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source:
+    with closing(sqlite3.connect(snapshot)) as target:
+        source.backup(target)
+snapshot_pin = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+for scenario, record in report["scenarios"].items():
+    request = record["cases"]["request"]["request_digest"]
+    reply = subprocess.check_output([
+        "bin/syneqis-effect-check", "--snapshot", str(snapshot), "--snapshot-sha256", snapshot_pin,
+        "--source-system", "demo", "--tenant", "synthetic", "--workspace", "council-lab",
+        "--request-sha256", request, "--sequence", str(report["history"]["sequence"]),
+        "--tip-sha256", report["history"]["tip"],
+    ])
+    result = json.loads(reply)
+    print(scenario, result["effect_count"], result["state"])
+PYTHON
+```
+
+The approved request has one physical effect across the first write and its retry. The denied, revoked, withheld-evidence and wrong-workspace requests each have zero effects at the retained checkpoint. The checker reads this local snapshot without operator credentials.
+
+The ledger commits the request, human decision, revocation and successful write. For the withheld and wrong-workspace cases, the last committed decision is `APPROVED` and the observed effect count is zero. Their individual refusal reasons are in the local attempt audit. An independently retained whole-snapshot digest also binds those audit bytes.
+
+## Capture a scheduled evidence revision
+
+Use the same finite-probability receipt to exercise native M15 intake. The approved schedule identifies the stored source revision, its digest, its workspace and its time window.
+
+```sh
+evidence="$work/ffbbp-receipt.json"
+pin=$(sha256sum "$evidence" | cut -d' ' -f1)
+bin/syneqis-cli intake-demo --out "$work/intake" --evidence "$evidence" --evidence-sha256 "$pin" > "$work/intake.json"
+python3 - "$work/intake.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+report = json.loads(Path(sys.argv[1]).read_bytes())
+print("Original capture", report["capture"]["capture_sha256"])
+print("Retry after restart", report["retry"]["capture_sha256"])
+print("Corrected capture", report["captured_correction"]["capture"]["capture_sha256"])
+print("Withheld revision", report["correction"]["withheld"]["reason"])
+PYTHON
+```
+
+The original and retried capture share one digest. A second approved revision records a new capture linked to the first. The third approved schedule encounters withheld evidence and creates no capture. Each schedule approval is separately observable in the decision ledger. The intake records retain the exact local source bytes and their revision history.
+
+## Exercise audience-scoped release (N10 first slice)
+
+```sh
+bin/syneqis-cli release-demo --out "$work/audience-release" > "$work/release-report.json"
+```
+
+The native decision record binds the fixed source cut and both distinct audience manifests. The schema-7 owner database stores the release reservation and publication receipt. An identical retry returns the original receipt. The owner-side checker also requires the pinned original source cut and the publication receipt SHA-256. The `release/review-full` and `release/review-limited` subdirectories under the output directory contain separately scoped packages, policies and expected sets. The limited audience receives one request with two fields withheld, while the full audience receives three records. Run `bin/syneqis-release-check --help` for the independent source and ledger pins. Keep the owner directory private and use the separate recipient route for acknowledgement. See `share/syneqis/release/README.md`.
+
+## Exercise the bounded N10 reliance lifecycle
+
+The installed replay invokes the explicit two-version reliance witness
+after the independently observed versioned producer and recipient
+slices. The observer prepares its own pinned policy and inputs using
+the actual separately verified receipts and P05 acknowledgement route.
+`n10-reliance-demo` exercises the fixed full-audience fixture. Native partner
+qualification requires its own records. See `share/syneqis/release/README.md` in
+the archive or `modules/release/README.md` in the source checkout.

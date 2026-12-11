@@ -4,6 +4,26 @@
 use syneqis_wire::*;
 use std::path::Path;
 
+mod coverage;
+mod decision;
+mod error;
+mod integrity;
+mod native;
+mod parser;
+mod receipt;
+mod references;
+mod trust;
+mod verify;
+
+pub struct VerifierV1;
+
+impl ApiFAFBF5366032 for VerifierV1 {
+    fn verify_bundle(package: &FrozenPackage, expected: &ExpectedSet, trust: Option<&HandoffTrust>, policy: &VerifierPolicy, disclosure: &DisclosurePolicy, witnesses: &NativeWitnesses, at: &Timestamp, verifier: &Id) -> Outcome<Receipt> {
+        <Self as Api29768AFF84A6>::verify_bundle(package, expected, trust, policy, disclosure, witnesses, at, verifier)
+    }
+}
+
+
 pub struct NativeProofInput { pub identity: NativeRef, pub kind: RecordKind, pub profile: DigestProfile, pub preimage: Option<NativeValue> }
 /// A journal's initial predecessor is native null. A later bounded cut carries its predecessor.
 pub enum JournalPredecessor { GenesisNull, Known(Digest) }

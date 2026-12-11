@@ -1,0 +1,11 @@
+{
+  "schema": "syneqis-rfsa-local-effect-model/v1",
+  "initial": "NEW",
+  "rules": [
+    {"from": "NEW", "action": "REQUEST", "guard": "CURRENT_EVIDENCE", "to": "APPROVAL_REQUESTED", "write": 0},
+    {"from": "APPROVAL_REQUESTED", "action": "APPROVE", "guard": "CURRENT_EVIDENCE", "to": "APPROVED", "write": 0},
+    {"from": "APPROVAL_REQUESTED", "action": "DENY", "guard": "ALWAYS", "to": "DENIED", "write": 0},
+    {"from": "APPROVED", "action": "REVOKE", "guard": "ALWAYS", "to": "APPROVAL_REVOKED", "write": 0},
+    {"from": "APPROVED", "action": "CONSUME", "guard": "CURRENT_EVIDENCE", "to": "LOCAL_RECORD_WRITTEN", "write": 1}
+  ]
+}

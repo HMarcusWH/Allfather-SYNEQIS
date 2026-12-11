@@ -1,4 +1,10 @@
-# Agent instructions — public D0 repository
+# Agent instructions for Allfather–SYNEQIS
+
+Integrate native product work through pull requests to protected `develop` as specified in [the product roadmap](docs/product-roadmap.md). [The versioned product workspace](build/product-workspace-v1.json) specifies the current in-tree packages, locations and local dependencies. An integrator change may extend that manifest and the Cargo lock together with the corresponding native module. Run `tools/check_public_bootstrap.py --workspace` and the offline workspace build/tests. The independently executable verifier may link only to the dependency-free wire crate.
+
+## Frozen D0 packets
+
+The instructions below apply to the original seven D0 packets and their frozen inputs. Use the historical declaration revision and its byte pins to replay that six-crate workspace. Product changes retain source provenance, protected-branch checks, private reviewer custody and independent qualification.
 
 Read `docs/build-freeze.md`, `docs/claim-ceilings.md` and `build/packet-index.json` before making any change. The public index is a discovery projection of the v2.3 control catalogue; it is **not** a grant, acceptance ledger or complete implementation specification. Obtain the exact private engineering release identified by its archive hash from the operator. Verify its inventory and applicable lineage before starting. Never copy those releases into this public checkout.
 
@@ -11,7 +17,7 @@ Read `docs/build-freeze.md`, `docs/claim-ceilings.md` and `build/packet-index.js
 
 ## Build and public boundary
 
-D0 is local/synthetic; no real providers, credentials, tenant data, partner writes, live operations or research execution. The six-crate dependency graph is pinned. Use Rust/Cargo 1.85.1, x86_64-unknown-linux-gnu, the frozen path-only lock and `cargo build --workspace --release --frozen --target x86_64-unknown-linux-gnu`. Python 3.11+ is used for control and independent checks. The SQLite runtime selection and helper/platform adoption remain packet gates. Do not run supplier code or download private files in public CI. Keep GitHub Actions credentials read-only and do not publish private logs or held-out labels.
+D0 is local/synthetic; no real providers, credentials, tenant data, partner writes, live operations or research execution. The historical D0 declaration has a pinned six-crate dependency graph in `build/declaration-pins.json`. Use Rust/Cargo 1.85.1, x86_64-unknown-linux-gnu, the frozen path-only lock and `cargo build --workspace --release --frozen --target x86_64-unknown-linux-gnu`. Python 3.11+ is used for control and independent checks. The SQLite runtime selection and helper/platform adoption remain packet gates. Do not run supplier code or download private files in public CI. Keep GitHub Actions credentials read-only and do not publish private logs or held-out labels.
 
 Do not change governance files, CI, public pins or the packet index from an implementation packet. Request an explicit integrator change. Git path checks and this document do not authenticate agents; the operator must enforce account and filesystem isolation, protected-branch review and private ledger custody.
 

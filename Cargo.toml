@@ -1,3 +1,29 @@
 [workspace]
 resolver = "2"
-members = ["crates/cli", "crates/export", "crates/recipient", "crates/source", "crates/verifier", "crates/wire"]
+members = [
+    "crates/cli",
+    "crates/export",
+    "crates/recipient",
+    "crates/source",
+    "crates/verifier",
+    "crates/wire",
+    "modules/adaptation",
+    "modules/authority/identity",
+    "modules/decision/adjudication",
+    "modules/decision/records",
+    "modules/decision/proposals",
+    "modules/execution",
+    "modules/governance/configuration",
+    "modules/history",
+    "modules/intake/monitoring",
+    "modules/intelligence/competition",
+    "modules/intelligence/outreach",
+    "modules/intelligence/qualification",
+    "modules/intelligence/twins",
+    "modules/kernel",
+    "modules/release",
+    "modules/storage",
+    "product/assessment",
+    "product/evidence_governance",
+    "research/contracts",
+]
