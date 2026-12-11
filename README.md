@@ -1,16 +1,36 @@
 # Allfather-SYNEQIS
 
-SYNEQIS is being built here as a standalone product. Its planned scope includes the Allfather decision engine, business intelligence workflows, evidence exchange and mathematical verification. Product development uses the protected `develop` branch. [Development tree](https://github.com/HMarcusWH/Allfather-SYNEQIS/tree/develop) · [Product roadmap](docs/product-roadmap.md)
+SYNEQIS 0.1.0 is a standalone Linux development build for tracing a decision from its evidence to its outcome. It combines the Allfather decision engine, business intelligence workflows, a local browser workbench and independent checks. The examples use synthetic records and local SQLite stores. They run without the earlier Allfather services or a partner connection.
 
-The public Rust workspace includes the six original D0 crates, a typed identity kernel, shared SQLite storage, historical access evaluation and native research contracts. The local record store preserves exact reference and payload bytes across import, retry and readback. The CLI can produce a synthetic case, export its evidence and record local intake and review. The verifier runs as a separate executable. The bounded Encabulator checker verifies exact affine certificates offline. The installed council demo links exact mathematical receipts from FFBBP or Permansson to independent assessments and durable arbiter verdicts. The roadmap tracks the remaining decision-engine and BI work. [Workspace](Cargo.toml) · [Local handoff runbook](docs/runbook.md)
+**[Install the build](docs/product-install.md)** · [Run the first case](docs/installed-development-build.md#follow-a-briefing-from-capture-to-feedback) · [Find a command or guide](docs/README.md) · [Release notes](release/full-product/RELEASE-NOTES.md)
 
-Five mathematical operations now feed the native decision chain. The installed approval demo records the council verdict, an independent human decision and one synthetic local write. A separate read-only checker can count the effects for a named request against a retained ledger checkpoint. [Run the installed workflow](docs/installed-development-build.md#observe-an-approved-local-write)
+## Follow one decision
 
-Native scheduled intake captures an approved local evidence revision, recovers its first receipt on retry, and preserves correction history. [Run the intake example](docs/installed-development-build.md#capture-a-scheduled-evidence-revision)
+A competitor changes its offering from “Standard plan” to “Pilot plan”. SYNEQIS keeps both observations, builds a briefing and submits the exact bytes for review. The demo records one approved local write and one denied request. It then tracks what each audience received and how later feedback changed the assessment.
 
-## Build and test
+From the extracted `syneqis-product/` directory, run this self-contained example.
 
-From a checkout of `develop` on Linux x86-64 with Rust 1.85.1 and the GNU target installed, run these checks.
+```sh
+work=$(mktemp -d)
+bin/syneqis-feedback --out "$work/feedback" > "$work/result.json"
+python3 -m json.tool "$work/result.json"
+```
+
+The summary reports four feedback records. The last report has one disputed outcome and one unobserved outcome. To see which action actually ran, compare `written-effect.json` and `denied-effect.json` in `$work/feedback`. The [walkthrough](docs/installed-development-build.md#follow-a-briefing-from-capture-to-feedback) connects those files to the source revisions and each report.
+
+## Choose a workflow
+
+| Goal | Where to start |
+| --- | --- |
+| Inspect the exact evidence or decide a pending request in a browser | [Local workbench](apps/workbench/README.md) |
+| Verify a mathematical result and follow its approval through a retry | [Council example](docs/installed-development-build.md#bring-a-mathematical-receipt-to-council) and [independent effect check](docs/installed-development-build.md#observe-an-approved-local-write) |
+| Trace disclosure, acknowledgement, review and withdrawal | [Audience release](modules/release/README.md) and [evidence governance](product/evidence_governance/README.md) |
+| Check the installation, upgrade records or recover a store | [Operations and recovery](ops/product/README.md) |
+| Understand what ships and which decisions still require independent evidence | [Product roadmap](docs/product-roadmap.md) and [claim limits](docs/claim-ceilings.md) |
+
+## Build from source
+
+Use a full Git checkout on x86-64 GNU/Linux with Python 3.11+, a C linker and the pinned Rust/Cargo 1.85.1 toolchain. Install the toolchain and GNU target before going offline. Run these checks at the repository root.
 
 ```sh
 python3 -B tools/check_public_bootstrap.py --workspace
@@ -18,6 +38,10 @@ cargo +1.85.1 build --workspace --release --frozen --offline --target x86_64-unk
 cargo +1.85.1 test --workspace --frozen --offline --target x86_64-unknown-linux-gnu
 ```
 
-For a runnable local distribution, follow [Install the offline development build](docs/product-install.md). Public CI checks source and synthetic cases. SYNEQIS will independently qualify the final build. The frozen D0 materials describe the scope and role assignments for the initial seven packets. [Agent instructions](AGENTS.md) · [Public build freeze](docs/build-freeze.md) · [Packet index](build/packet-index.json) · [Claim ceilings](docs/claim-ceilings.md)
+Cargo builds the native components. To include the Python commands, examples and guides, [build the complete distribution](release/full-product/README.md). Development changes go through pull requests to protected `develop`. Release promotion goes from `develop` to `main`. See [contributor instructions](AGENTS.md) and the [workspace manifest](build/product-workspace-v1.json).
 
-The repository is public for development and CI. The original SYNEQIS product code has no public license grant. Included upstream material retains its stated license. Original supplier archives, confidential partner records, private evaluation material, credentials and coordinator ledgers remain outside the repository. Source reuse and publication follow the owner's rights decisions. [Third-party notices](THIRD_PARTY_NOTICES.md)
+## Scope and source use
+
+The local release does not authorize live operations, external delivery or partner writes. Independent qualification and partner-native acceptance remain open. The [original D0 freeze](docs/build-freeze.md) and [packet index](build/packet-index.json) describe the historical engineering assignments.
+
+This repository is public for development and CI. The original product code has no public license grant. Upstream material retains its stated terms in the [third-party notices](THIRD_PARTY_NOTICES.md). Keep supplier archives, partner records, credentials, private evaluations and coordinator ledgers outside this repository.

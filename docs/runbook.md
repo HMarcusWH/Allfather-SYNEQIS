@@ -1,6 +1,15 @@
-# SYNEQIS local handoff
+# Local handoff and independent verification
 
-This source-side runbook covers the original D0 synthetic T01 and T04 producer cases and the R-017 review fixture. For the packaged standalone workflows, begin with [Run the standalone SYNEQIS build](installed-development-build.md). Keep the producer database, recipient inbox, exporter output and independently owned verification inputs in their designated locations. Obtain the engineering packet, reviewed build identity and adopted filesystems from the coordinator.
+Use this runbook for the original D0 synthetic T01 and T04 producer cases and the R-017 review fixture. For the 0.1.0 distribution, start with [installation](product-install.md) and the [standalone walkthrough](installed-development-build.md).
+
+| Route | Inputs and result |
+| --- | --- |
+| [Public record trace](#inspect-one-exported-record) | A source checkout and the two built binaries suffice. The test creates synthetic records and verifies their identities after export. |
+| [Disclosure check](#check-a-disclosed-bundle-against-a-retained-manifest-digest) | A bundle, policy and independently retained manifest digest check the selected disclosure. |
+| [R-017 handoff](#exercise-the-r-017-handoff) | The coordinator supplies the engineering kit, reviewed build identity and designated filesystems for this fixed profile. |
+| [Versioned audience release](../modules/release/README.md) | The N10 examples use separate verifier profiles and typed receipts for each audience and release version. |
+
+Keep the producer database, recipient inbox, exported files and independently held verification inputs in their respective locations.
 
 ## Build the two executables
 
@@ -50,6 +59,8 @@ Exit 0 reports the profile name, canonical manifest and policy digests, member c
 
 ## Install the wire schemas in a release
 
+For a complete product build, supply `--wire-archive` during [staging](product-install.md#stage-an-existing-build-manually) so the install manifest includes the schemas. The following command prepares a separate schema tree for engineering checks. Do not add files to a completed installation.
+
 On the Linux build host, set `ARCHIVE` to the operator-supplied v2.2 build ZIP and `RELEASE_ROOT` to the release being assembled. The packet index pins the source archive and names the fifteen files installed under `schemas/v1`. Run the staging command from the checkout.
 
 ```sh
@@ -71,7 +82,7 @@ AT=$(cat "$INPUT/as-of.txt")
 "$CLI" review --bundle "$BUNDLE" --receipt "$RECEIPT" --expected "$INPUT/expected.json" --policy "$INPUT/policy.json" --trust "$INPUT/complete-trust.json" --at "$AT" --verifier-release syneqis-d0-verifier-2.4 --subject "$INPUT/subject.json" --db "$INBOX"
 ```
 
-The first intake of the complete, independently trusted fixture returns CREATED and RECEIVED. Repeating the final command in a fresh process returns EXISTING with the same intent and receipt digest. With the omitted-review fixture, use its matching snapshot, trust file, a fresh destination and a fresh database. The verifier exits 10 with a receipt and intake stays PENDING. Exit 20 returns a diagnostic. Acknowledgement and an explicit reviewer disposition require their own durable records. The native partner receipt remains pending.
+The first intake of the complete, independently trusted fixture returns `CREATED` and `RECEIVED`. Repeating the final command in a fresh process returns EXISTING with the same intent and receipt digest. With the omitted-review fixture, use its matching snapshot, trust file, a fresh destination and a fresh database. The verifier exits 10 with a receipt and intake stays PENDING. Exit 20 returns a diagnostic. Acknowledgement and an explicit reviewer disposition require their own durable records. The native partner receipt remains pending.
 
 ## Replay the two producer cases and recipient lifecycle
 
