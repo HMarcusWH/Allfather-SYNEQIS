@@ -307,22 +307,12 @@ fn snapshot_file(path: &Path, bytes: &[u8]) -> Outcome<()> {
     Err(fault(FaultCode::Busy))
 }
 
-pub(super) fn command(argv: &[String]) -> Outcome<CliReply> {
-    let args = flag_values(argv, &["--case", "--db", "--snapshot", "--trace", "--release"])?;
-    let case_id = args["--case"];
+fn inputs(case_id: &str) -> Outcome<(CaseSpec, SourceStimulus, &'static str)> {
     let (definition, facts, scenario, variant) = match case_id {
         "T01-allowed" => (T01_CASE, T01_FACTS, "P1:T01", "allowed"),
         "T04-foreign-workspace" => (T04_CASE, T04_FACTS, "P1:T04", "foreign-workspace"),
         _ => return Err(fault(FaultCode::BadArguments)),
     };
-    let db = Path::new(args["--db"]);
-    let out = Path::new(args["--snapshot"]);
-    let trace = Path::new(args["--trace"]);
-    let release = Id::try_from_text(args["--release"])?;
-    check_output(out)?;
-    let database_files = database_sidecars(db);
-    distinct_paths(&[db, out, trace, &database_files[0], &database_files[1], &database_files[2]])?;
-
     let limits = limits();
     let case = CaseSpec::try_from_wire(definition.as_bytes(), &limits)?;
     let stimulus = SourceStimulus {
@@ -331,6 +321,43 @@ pub(super) fn command(argv: &[String]) -> Outcome<CliReply> {
         initial_facts: B02Php::decode_native_json(facts.as_bytes())?,
         actions: vec![SourceStep::Check, SourceStep::Claim, SourceStep::Reserve, SourceStep::Mock, SourceStep::Accept],
     };
+    Ok((case, stimulus, facts))
+}
+
+// Capture the original synthetic authority input before any request is admitted.
+// A new database is mandatory. This operation never invokes the callback.
+pub(super) fn prepare(argv: &[String]) -> Outcome<CliReply> {
+    use syneqis_source::SourceStore;
+    use syneqis_wire::ApiC3938B54D1E7;
+    let args = flag_values(argv, &["--case", "--db"])?;
+    let path = Path::new(args["--db"]);
+    let (_, stimulus, facts) = inputs(args["--case"])?;
+    for sidecar in database_sidecars(path) { check_output(&sidecar)?; }
+    OpenOptions::new().create_new(true).write(true).mode(0o600).open(path)
+        .map_err(|e| fault(if e.kind() == ErrorKind::AlreadyExists { FaultCode::Busy } else { FaultCode::Io }))?;
+    struct NoEffect;
+    impl LocalCallback for NoEffect {
+        fn entered(&self, _: &ScopedNativeId, _: &NativeRef, _: &Digest) -> Outcome<()> {
+            Err(fault(FaultCode::InvalidTransition))
+        }
+    }
+    let mut store = FixtureStore::open(Box::new(SourceSession::open(path)?), Box::new(NoEffect), "track-a-1")?;
+    store.prepare_fixture(&stimulus)?;
+    success(WireV1::parse_strict(facts.as_bytes(), &limits())?)
+}
+
+pub(super) fn command(argv: &[String]) -> Outcome<CliReply> {
+    let args = flag_values(argv, &["--case", "--db", "--snapshot", "--trace", "--release"])?;
+    let case_id = args["--case"];
+    let (case, stimulus, _) = inputs(case_id)?;
+    let db = Path::new(args["--db"]);
+    let out = Path::new(args["--snapshot"]);
+    let trace = Path::new(args["--trace"]);
+    let release = Id::try_from_text(args["--release"])?;
+    check_output(out)?;
+    let database_files = database_sidecars(db);
+    distinct_paths(&[db, out, trace, &database_files[0], &database_files[1], &database_files[2]])?;
+
     let mut store = FixtureStore::open(Box::new(SourceSession::open(db)?), Box::new(Trace { directory: trace.to_owned() }), release.as_str())?;
     let snapshot = ProducerV1::run_case(&case, &stimulus, &mut store)?;
     drop(store);

@@ -12,7 +12,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use syneqis_evidence_governance::{Governance, State};
+use syneqis_evidence_governance::{Governance, SettledHistory, State};
 use syneqis_identity::local::{LocalAuthority, SessionSecret};
 use syneqis_kernel::{OperatorId, ProductScope, RawDigest, SourceSystemId, TenantId, WorkspaceId};
 use syneqis_recipient::governed_review::{Audience, Disposition};
@@ -89,9 +89,16 @@ fn run(args: &[std::ffi::OsString]) -> Outcome<Vec<u8>> {
         return Err(fault(FaultCode::InconsistentCut));
     }
     let mut service = Governance::open(Path::new(history), authority, Path::new(inbox))?;
-    let mut context = ViewContext { governance: &mut service, scope: &scope, secret: &secret,
-        audience, cutoff: &cutoff, catalogue: &inputs, incidents: &incidents };
-    let projection = views::project(&mut context)?;
+    // Preflight above keeps an unauthorized caller from initializing history.
+    // Reauthorize after reserving that history and hold one cut for all citations.
+    let projection = service.with_history_cut(&secret, &scope, audience, |history| {
+        if cutoff.as_str() > history.evaluated_at().as_str() {
+            return Err(fault(FaultCode::InconsistentCut));
+        }
+        let mut context = ViewContext { history, audience, cutoff: &cutoff,
+            catalogue: &inputs, incidents: &incidents };
+        views::project(&mut context)
+    })?;
     let identity = scope.record_ref("EVIDENCE", &format!("i01-view:{id}:{}", audience.as_str()), revision, &Limits::hard())?;
     let mut store = match receipt_pin {
         Some(_) => RecordStore::open_existing(Path::new(store))?,
@@ -154,9 +161,7 @@ fn run(args: &[std::ffi::OsString]) -> Outcome<Vec<u8>> {
 }
 
 struct ViewContext<'a> {
-    governance: &'a mut Governance,
-    scope: &'a ProductScope,
-    secret: &'a SessionSecret,
+    history: SettledHistory<'a>,
     audience: Audience,
     cutoff: &'a Timestamp,
     catalogue: &'a records::Catalogue,
@@ -183,7 +188,7 @@ impl ViewContext<'_> {
         let receipt = pin(fields, "receipt_sha256")?;
         let subject = pin(fields, "subject_sha256")?;
         let binding = local_id(string(fields, "binding_id")?)?;
-        let mut events = self.governance.history(self.secret, self.scope, self.audience, case, position - 1, 2)?.into_iter();
+        let mut events = self.history.page(case, position - 1, 2)?.into_iter();
         let event = events.next().ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;
         if event.position != position || event.evidence.receipt_digest != receipt
             || RawDigest::of(&event.evidence.subject) != subject || event.evidence.binding_id != binding

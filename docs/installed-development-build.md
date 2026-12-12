@@ -4,6 +4,7 @@ Use this guide inside an extracted **0.1.0 development distribution**. Start wit
 
 | I want to… | Start here | What I need |
 | --- | --- | --- |
+| Verify an agent execution and a later challenge | [Agent evidence](#trace-an-agent-and-check-recovery) | Installed files only |
 | Follow a complete business case | [Briefing and feedback](#follow-a-briefing-from-capture-to-feedback) | Installed files only |
 | Check import, retry and recovery | [Native record](#import-and-inspect-a-native-revision) | Installed files only |
 | Trace a decision to its physical effect | [Mathematical receipt](#bring-a-mathematical-receipt-to-council), then [approval and replay](#observe-an-approved-local-write) | The receipt produced in the first step |
@@ -28,6 +29,24 @@ printf 'Example files go in %s\n' "$work"
 Keep generated files outside the installation. An inventory check can reject even one extra file. The source commit, tree and file hashes are in `install-manifest.json`. Look in `share/syneqis/RELEASE-NOTES.md` for release scope and `share/syneqis/ops/README.md` for verification and recovery.
 
 The demos use fictional operators and local stores. A **pin** is an expected digest. The examples compute pins locally to make the steps reproducible. An independent review requires expected values retained separately from the data under review. A **cut** identifies the history included in a particular observation, such as a ledger sequence and its digest.
+
+## Trace an agent and check recovery
+
+Use the shell setup above. In this example the local manifest digest is a consistency check. Supply a separately trusted value for an independent audit.
+
+```sh
+bin/syneqis-check-host --directory "$work"
+pin=$(sha256sum install-manifest.json | cut -d' ' -f1)
+bin/syneqis-core-replay --install "$install" --manifest-sha256 "$pin" > "$work/replay.json"
+bin/syneqis-track-a demo --work "$work/agent" > "$work/summary.json"
+bin/syneqis-track-a claims --work "$work/agent" > "$work/claims.json"
+python3 -m json.tool "$work/summary.json"
+printf '%s\n' "$work/agent/review.html"
+```
+
+Open the printed file in a browser. The allowed case spends one attempt across the first run and retry. The wrong workspace and earlier revocation each show zero calls. Revocation inside the callback shows one call and a refused outcome. Withholding the source review leaves E015 unknown. In the claims view, the missing witness remains visible even when another disclosure contains a complete copy of the same execution.
+
+Continue with `share/syneqis/track-a/README.md` for a pinned batch, recovery after interruption, a separate local reliance decision and a challenge. The operator guide uses inclusive local positions for historical reads. Keep work directories private and outside the installation.
 
 ## Follow a briefing from capture to feedback
 

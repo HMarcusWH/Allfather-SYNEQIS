@@ -106,10 +106,10 @@ pub const MAX_CITATIONS: usize = 16;
 pub const MAX_PROPOSAL_BYTES: usize = 65_536;
 const MAX_OBJECTIVE_BYTES: usize = 4096;
 
-fn text(s: &str) -> Value {
+pub(super) fn text(s: &str) -> Value {
     Value::Text(s.to_owned())
 }
-fn hex(digest: &RawDigest) -> Value {
+pub(super) fn hex(digest: &RawDigest) -> Value {
     let mut s = String::with_capacity(64);
     for byte in digest.as_bytes() {
         write!(&mut s, "{byte:02x}").expect("writing to String");

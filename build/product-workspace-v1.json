@@ -214,6 +214,16 @@
     "syneqis-verifier"
   ],
   "source_assets": {
+    "bin/syneqis-core-replay": "qualification/core/replay.py",
+    "bin/syneqis-method-review": "analysis/method_review.py",
+    "share/syneqis/research/contracts/README.md": "research/contracts/README.md",
+    "bin/syneqis-check-host": "ops/product/check_host.py",
+    "bin/syneqis-math-review": "research/contracts/math_review.py",
+    "bin/syneqis-track-a": "product/exchange/native_evidence/track_a.py",
+    "bin/syneqis-track-a-check": "product/exchange/native_evidence/check.py",
+    "share/syneqis/track-a/README.md": "product/exchange/native_evidence/README.md",
+    "share/syneqis/track-a/recipient.py": "product/exchange/native_evidence/recipient.py",
+    "share/syneqis/track-a/profile.json": "product/exchange/native_evidence/profile.json",
     "bin/syneqis-authority-recovery": "ops/product/authority_recovery.py",
     "bin/syneqis-effect-check": "modules/assurance/replay/check_effect.py",
     "bin/syneqis-bounded-read-replay": "product/operations/bounded_read/replay.py",

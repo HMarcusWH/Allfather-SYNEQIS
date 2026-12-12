@@ -62,7 +62,7 @@ Both profiles are limited to `SYNTHETIC_TEST_FIXTURES` and require evidence capt
 
 The native opener checks the SQLite application ID and exact schema. A new owner store starts at SYNA 9. Opening a supported SYNA 1–8 store adds the missing tables through version 9 in one writer transaction. The migration preserves policies, sessions, revocations, audit positions, contracts and proposal history. A mismatch aborts the upgrade. The first valid briefing review adds version 10 inside its own transaction. The opener validates existing versions 9 and 10 without downgrading them.
 
-The [effect reader](../../assurance/replay/README.md) accepts versions 5–10. The T04 publication reader accepts versions 7–9. The recipient inbox and reviewer database use their own schema versions.
+The [effect reader](../../assurance/replay/README.md) accepts versions 5–10. The T04 publication reader accepts versions 7–10. The recipient inbox and reviewer database use their own schema versions.
 
 Run the [installed capability demo](../../../docs/installed-development-build.md#exercise-a-versioned-agent-contract) to inspect stored matches and refusals. In a source checkout, `cargo test --offline --frozen -p syneqis-identity` covers lifecycle, stale versions, concurrent writers, denied requests and schema migration.
 
@@ -75,6 +75,14 @@ Use the `LocalAuthority` mission, evidence and proposal methods to authenticate 
 `LocalAuthority::adjudicate` evaluates the authenticated operator and commits the command with its authority decision in one writer transaction. Opening or freezing a council requires `hmwh.initiate_review`. Recording a recommendation requires `hmwh.assess` and the current M03 replay-assessment profile. Independent review in this local profile requires a distinct proposal author and critic, a distinct producing and reviewing agent, and a reviewer agent registered by the current critic. Delegation of a registered reviewer identity is outside this profile. Running the arbiter requires `arbiter.evaluate`. The two write permissions `hmwh.assess` and `arbiter.evaluate` extend the local permission vocabulary.
 
 `LocalAuthority::inspect_adjudication` accepts the proposal ID, its original digest, the record kind and the expected council-result or verdict digest. A fresh `hmwh.read` or `arbiter.read` decision gates each read. Successful inspection returns the exact original envelope bytes and original authority position. Wrong pins and refused access return an audited receipt without the record bytes. Historical inspection confers no progression or execution authority.
+
+### Recover an owner activation receipt
+
+The owner can install up to 128 arbiter policy revisions per store. A further activation returns `LIMIT` without changing the head. An exact retry returns the existing head and adds no marker.
+
+Both installation methods record one immutable `policy_change.activate` marker with reason `OWNER_ACTIVATED` in the same transaction as the selected policy revision. The marker has no operator, session or matched roles and grants no permission. Its position immediately follows the last evaluation covered by the old policy. An installed successor can only be proposed after that marker. This places each marker between its draft and the next installed draft.
+
+Use `LocalAuthority::arbiter_policy_activation_receipt(&scope, revision)` to read the canonical receipt again. The owner must retain the [separate inventory digest](../../assurance/replay/README.md#detached-mission-and-policy-receipts) for independent replay. A legacy interval without a marker returns `None`. Preserve its original detached receipt because the proposal position alone cannot recover the activation time.
 
 ## Exact local approval and verified history
 

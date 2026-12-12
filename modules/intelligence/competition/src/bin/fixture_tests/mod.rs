@@ -185,3 +185,56 @@ fn concurrent_successors_share_one_transactional_stream_head() {
     assert_eq!(rows, vec![vec![SqlValue::Integer(2), SqlValue::Integer(1)]]);
     assert!(disk.execute("DELETE FROM competition_observations", &[]).is_err());
 }
+
+fn with_terms(mut event: Capture, uncertain: bool, expires: &str) -> Capture {
+    let Value::Object(mut payload) = ok(WireV1::parse_strict(&event.payload, &Limits::hard()))
+        else { panic!("observation"); };
+    payload.insert("schema".into(), text("syneqis-competition-observation/v2"));
+    let names = if uncertain { vec![text("offering")] } else { Vec::new() };
+    payload.insert("terms".into(), Value::Object(BTreeMap::from([
+        ("permission_sha256".into(), text(&hex(&RawDigest::of(b"synthetic permission")))),
+        ("purpose".into(), text("LOCAL_COMPETITION_REVIEW")),
+        ("valid_from".into(), text("2026-01-01T00:00:00.000Z")),
+        ("effective_at".into(), text("2026-01-15T00:00:00.000Z")),
+        ("expires_at".into(), text(expires)),
+        ("uncertain".into(), Value::Array(names)),
+    ])));
+    event.payload = ok(WireV1::canonical_wire(&Value::Object(payload), &Limits::hard()));
+    let Value::Object(mut receipt) = ok(WireV1::parse_strict(&event.bytes, &Limits::hard()))
+        else { panic!("capture"); };
+    receipt.insert("source_sha256".into(), text(&hex(&RawDigest::of(&event.payload))));
+    event.bytes = ok(WireV1::canonical_wire(&Value::Object(receipt), &Limits::hard()));
+    event.digest = RawDigest::of(&event.bytes);
+    event
+}
+
+#[test]
+fn permission_uncertainty_and_later_corrections_preserve_the_original_briefing() {
+    let dir = TestDir::new();
+    let db = dir.0.join("competition.sqlite3");
+    let scope = ok(scope("competition-lab"));
+    let mut store = ok(CompetitionStore::open(&db, scope.clone()));
+    let now = "2026-12-10T18:00:00.000Z";
+    let expires = "2026-12-12T18:00:00.000Z";
+    let expired = with_terms(ok(capture(&scope, "00", 1, "Standard plan", None)), false, now);
+    assert!(store.observe(expired.input(), None).is_err());
+    let a = with_terms(ok(capture(&scope, "01", 10, "Standard plan", None)), true, expires);
+    let b = with_terms(ok(capture(&scope, "02", 20, "Standard plan", Some(&a.request))), false, expires);
+    let c = with_terms(ok(capture(&scope, "03", 30, "Corrected", Some(&b.request))), false, expires);
+    recorded(store.observe(a.input(), None));
+    let signal = recorded(store.observe(b.input(), Some(&a.digest))).signal.unwrap();
+    let (original, state) = ok(store.briefing_at(&signal, now)).unwrap();
+    assert_eq!(state, Some("CURRENT_LOCAL_REVIEW_ONLY"));
+    let details = std::str::from_utf8(original.content()).unwrap();
+    assert!(details.contains("\"before_uncertain\":true") && details.contains("\"after_uncertain\":false"));
+    assert!(details.contains("\"purpose\":\"LOCAL_COMPETITION_REVIEW\""));
+    let v1 = ok(capture(&scope, "03", 30, "Attempt downgrade", Some(&b.request)));
+    assert!(store.observe(v1.input(), Some(&b.digest)).is_err());
+    let next = recorded(store.observe(c.input(), Some(&b.digest))).signal.unwrap();
+    assert_ne!(signal, next);
+    let mut reader = ok(CompetitionStore::open_read_only(&db, scope));
+    let (historical, state) = ok(reader.briefing_at(&signal, now)).unwrap();
+    assert_eq!(state, Some("SUPERSEDED_REVIEW_REQUIRED"));
+    assert_eq!(historical.content(), original.content());
+    assert_eq!(ok(reader.briefing_at(&next, expires)).unwrap().1, Some("HISTORICAL_ONLY_EXPIRED"));
+}

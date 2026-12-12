@@ -11,6 +11,16 @@ Choose a procedure by the state you need to recover. Keep the source data, expec
 
 The Python commands that begin with `ops/product/` run from the matching **source checkout**. Installed commands live under `$INSTALL_TREE/bin/`. Run the examples with that directory on `PATH`. Do not use a copy of an open SQLite main file as a backup. It can omit committed changes in the write-ahead log (WAL).
 
+## Probe a local volume
+
+Use a writable directory on each intended publication or storage volume, outside the installed files. Set a site-specific minimum free-space budget in bytes if one is needed.
+
+```sh
+syneqis-check-host --directory "$VOLUME" --minimum-free-bytes "$FREE_BYTES"
+```
+
+The probe uses a temporary subdirectory. It checks Linux and glibc, procfs, Python, SQLite STRICT tables, isolated WAL reads, cross-process writer exclusion and atomic publication with destination collision protection. It records both interpreter versions and available space. The free-space check reports a point-in-time measurement and reserves no capacity.
+
 ## Verify the extracted files
 
 Set `REVISION` to the expected full Git commit, `RETAINED_RECEIPT` to the operator's independent two-build receipt and `INSTALL_TREE` to the absolute installation root. The checker reconstructs the manifest from Git and the receipt, checks files, modes and hashes, and verifies the bundled receipt when present. Omit `--replay` for an inventory-only check. Use the matching toolchain when running the source-side procedure.
@@ -30,6 +40,8 @@ With `--replay`, the command reads the three public test cases from the selected
 Use a reviewer-controlled installation tree and receipt. The JSON observation names the commit, tree, receipt digest and cases observed. The two-build receipt and these public install observations support development replay. The frozen private schedule comparison and independent product qualification retain their own evidence records.
 
 ## Prepare a native-record upgrade and rollback
+
+Metadata inputs are limited to 1 MiB. The main database, each SQLite sidecar and the logical backup have a 256 MiB limit each. The backup checks available space, uses a 15-second progress budget and validates SQLite integrity and foreign keys before publication. A busy or oversized source, interrupted backup or failed validation leaves the original store available. No partial candidate is published.
 
 Audit the two staged installs using `check_install.py`, and retain the SHA-256 of each checked install manifest. Use an existing native-record database with the intended checkpoint digest recorded separately. Both releases need the installed `record-checkpoint` and `record-restore` commands. Run the cutover check while writes to the prior record store are paused.
 

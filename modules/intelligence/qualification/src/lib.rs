@@ -194,6 +194,82 @@ fn icp(profile: Input, facts: &BTreeSet<&str>, size: Option<&str>, at: &Timestam
     ]), excluded))
 }
 
+/// The signal owner supplies the exact local selection receipt. Validate its
+/// commitment, scope and times here. Replaying the underlying prefix requires
+/// the separate source store and the original selection command.
+fn selection(
+    signal: &BTreeMap<String, Value>,
+    scope: &BTreeMap<String, Value>,
+    at: &Timestamp,
+) -> Outcome<(&'static str, Value)> {
+    let learned = WireV1::parse_timestamp(text(&signal["observed_at"])?)?;
+    let receipt = exact(&signal["selection"], &["report", "report_sha256"])?;
+    let pin = RawDigest::from_hex(text(&receipt["report_sha256"])?)?;
+    if pin != RawDigest::of(&WireV1::canonical_wire(&receipt["report"], &Limits::hard())?) {
+        return Err(fault(FaultCode::Identity));
+    }
+    let report = exact(&receipt["report"], &["schema", "basis", "label", "identity_key", "status", "candidates"])?;
+    if text(&report["schema"])? != "syneqis-twin-selection/v1" {
+        return Err(fault(FaultCode::Unsupported));
+    }
+    let basis = exact(&report["basis"], &["scope", "through", "prefix_sha256", "window_start", "window_end"])?;
+    let source = exact(&basis["scope"], &["source_system", "tenant", "workspace"])?;
+    for key in ["source_system", "tenant", "workspace"] {
+        if text(&scope[key])? != text(&source[key])? {
+            return Err(fault(FaultCode::Scope));
+        }
+    }
+    let start = WireV1::parse_timestamp(text(&basis["window_start"])?)?;
+    let end = WireV1::parse_timestamp(text(&basis["window_end"])?)?;
+    if start.as_str() >= end.as_str() || end.as_str() > learned.as_str() || learned.as_str() > at.as_str() {
+        return Err(fault(FaultCode::MissingPrerequisite));
+    }
+    let Value::Integer(through @ 0..=512) = basis["through"] else { return Err(fault(FaultCode::Shape)); };
+    let prefix = RawDigest::from_hex(text(&basis["prefix_sha256"])?)?;
+    let name = text(&report["label"])?;
+    if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+        return Err(fault(FaultCode::Shape));
+    }
+    let requested = match &report["identity_key"] {
+        Value::Null => None,
+        value => Some(text(value)?),
+    };
+    if let Some(key) = requested { syneqis_wire::Id::try_from_text(key)?; }
+    let Value::Array(candidates) = &report["candidates"] else { return Err(fault(FaultCode::Shape)); };
+    let mut positions = BTreeSet::new();
+    let mut unique = false;
+    for candidate in candidates {
+        let fields = exact(candidate, &["subject", "identity_key", "effective_at", "position", "unique_stable_head"])?;
+        let key = text(&fields["identity_key"])?;
+        syneqis_wire::Id::try_from_text(key)?;
+        syneqis_wire::Id::try_from_text(text(&fields["subject"])?)?;
+        let effective = WireV1::parse_timestamp(text(&fields["effective_at"])?)?;
+        let Value::Integer(position) = fields["position"] else { return Err(fault(FaultCode::Shape)); };
+        let Value::Bool(stable) = fields["unique_stable_head"] else { return Err(fault(FaultCode::Shape)); };
+        if !positions.insert(position) || !(1..=through).contains(&position) || effective.as_str() >= end.as_str()
+            || requested.is_some_and(|k| k != key)
+        {
+            return Err(fault(FaultCode::Identity));
+        }
+        unique = stable;
+    }
+    let status = match candidates.len() {
+        0 => "UNOBSERVED",
+        1 if unique => "RESOLVED",
+        _ => "AMBIGUOUS",
+    };
+    if text(&report["status"])? != status {
+        return Err(fault(FaultCode::Conflict));
+    }
+    Ok((status, row([
+        ("report_sha256", label(&hex(pin))),
+        ("prefix_sha256", label(&hex(prefix))),
+        ("status", label(status)),
+        ("observed_at", label(learned.as_str())),
+        ("candidate_count", Value::Integer(candidates.len() as i64)),
+    ])))
+}
+
 /// Produces a bounded research input for human review from an exact, pinned request.
 /// It does not publish an artifact, admit a prospect or initiate a contact.
 pub fn qualify(store: &mut RecordStore, request: &[u8], expected: RawDigest) -> Outcome<Value> {
@@ -203,9 +279,11 @@ pub fn qualify(store: &mut RecordStore, request: &[u8], expected: RawDigest) -> 
     }
     let request = WireV1::parse_strict(request, &limits)?;
     let request = exact(&request, &["schema", "scope", "as_of", "offer", "signal", "icp"])?;
-    if text(&request["schema"])? != "syneqis-fit-request/v1" {
-        return Err(fault(FaultCode::Unsupported));
-    }
+    let v2 = match text(&request["schema"])? {
+        "syneqis-fit-request/v1" => false,
+        "syneqis-fit-request/v2" => true,
+        _ => return Err(fault(FaultCode::Unsupported)),
+    };
     let scope = exact(&request["scope"], &["source_system", "tenant", "workspace"])?;
     for key in ["source_system", "tenant", "workspace"] {
         syneqis_wire::Id::try_from_text(text(&scope[key])?)?;
@@ -216,11 +294,12 @@ pub fn qualify(store: &mut RecordStore, request: &[u8], expected: RawDigest) -> 
     let offered = exact(&offer.data, &[
         "schema", "catalogue_status", "offer_status", "valid_from", "valid_until", "terms",
     ])?;
-    let observed = exact(&signal.data, &[
-        "schema", "release_status", "valid_from", "valid_until", "terms", "company_size_band",
-    ])?;
+    let mut names = vec!["schema", "release_status", "valid_from", "valid_until", "terms", "company_size_band"];
+    if v2 { names.extend(["observed_at", "selection"]); }
+    let observed = exact(&signal.data, &names)?;
+    let signal_schema = if v2 { "syneqis-fit-signal/v2" } else { "syneqis-fit-signal/v1" };
     if text(&offered["schema"])? != "syneqis-fit-offer/v1"
-        || text(&observed["schema"])? != "syneqis-fit-signal/v1"
+        || text(&observed["schema"])? != signal_schema
     {
         return Err(fault(FaultCode::Unsupported));
     }
@@ -239,9 +318,16 @@ pub fn qualify(store: &mut RecordStore, request: &[u8], expected: RawDigest) -> 
         Value::Null => (Value::Null, false),
         selection => icp(input(store, selection, scope, &limits)?, &observed_terms, size, &at)?,
     };
-    let reason = if excluded { "ICP_EXCLUDED_SEGMENT" } else { reason };
-    Ok(row([
-        ("schema", label("syneqis-fit-observation/v1")),
+    let resolution = v2.then(|| selection(observed, scope, &at)).transpose()?;
+    let hold = match &resolution {
+        Some(("AMBIGUOUS", _)) => Some("AMBIGUOUS_ENTITY"),
+        Some(("UNOBSERVED", _)) => Some("ENTITY_UNOBSERVED"),
+        _ => None,
+    };
+    let reason = hold.unwrap_or(if excluded { "ICP_EXCLUDED_SEGMENT" } else { reason });
+    let schema = if v2 { "syneqis-fit-observation/v2" } else { "syneqis-fit-observation/v1" };
+    let mut report = row([
+        ("schema", label(schema)),
         ("scope", row([
             ("source_system", label(text(&scope["source_system"])?)),
             ("tenant", label(text(&scope["tenant"])?)),
@@ -251,11 +337,15 @@ pub fn qualify(store: &mut RecordStore, request: &[u8], expected: RawDigest) -> 
         ("request_sha256", label(&hex(expected))),
         ("offer", offer.provenance),
         ("signal", signal.provenance),
-        ("fit", fit),
-        ("icp", component),
+        ("fit", if hold.is_some() { Value::Null } else { fit }),
+        ("icp", if hold.is_some() { Value::Null } else { component }),
         ("reason", label(reason)),
         ("disposition", label(if reason == "REASON_TO_INVESTIGATE" { "REVIEW_REQUIRED" } else { "HOLD" })),
-    ]))
+    ]);
+    if let (Value::Object(fields), Some((_, selection))) = (&mut report, resolution) {
+        fields.insert("selection".into(), selection);
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -284,5 +374,89 @@ mod tests {
         let entry = Value::Array(vec![Value::Array(vec![label("signal"), label("filter")])]);
         assert_eq!(whole_term_match(&entry, &BTreeSet::from(["filter"])).ok(), Some(false));
         assert_eq!(whole_term_match(&entry, &BTreeSet::from(["signal", "filter"])).ok(), Some(true));
+    }
+}
+
+#[cfg(test)]
+mod resolution_tests {
+    use super::*;
+    use syneqis_storage::records::ImportRecord;
+
+    fn admitted<T>(value: Outcome<T>) -> T {
+        value.unwrap_or_else(|_| panic!("expected a checked local profile"))
+    }
+
+    fn bytes(value: &Value) -> Vec<u8> {
+        admitted(WireV1::canonical_wire(value, &Limits::hard()))
+    }
+
+    fn scope() -> Value {
+        row([("source_system",label("demo")), ("tenant",label("tenant")), ("workspace", label("lab"))])
+    }
+
+    fn selection_at(count: usize, status: &str) -> Value {
+        let report = row([
+            ("schema", label("syneqis-twin-selection/v1")),
+            ("basis", row([
+                ("scope", scope()), ("through", Value::Integer(2)),
+                ("prefix_sha256", label(&hex(RawDigest::of(b"local-history")))),
+                ("window_start", label("2026-01-01T00:00:00.000Z")),
+                ("window_end", label("2026-01-02T00:00:00.000Z")),
+            ])),
+            ("label", label("Acme")), ("identity_key", Value::Null), ("status", label(status)),
+            ("candidates", Value::Array((1..=count).map(|id| row([
+                ("subject", label(&format!("subject-{id}"))), ("identity_key", label(&format!("key-{id}"))),
+                ("effective_at", label("2026-01-01T00:00:00.000Z")),
+                ("position", Value::Integer(id as i64)), ("unique_stable_head", Value::Bool(true)),
+            ])).collect())),
+        ]);
+        row([("report_sha256", label(&hex(RawDigest::of(&bytes(&report))))), ("report", report)])
+    }
+
+    #[test]
+    fn held_selection_and_late_information_cannot_yield_an_apparent_fit() {
+        let id = syneqis_kernel::OperatorId::new_v4().unwrap();
+        let path = std::env::temp_dir().join(format!("syneqis-fit-{}.sqlite", id.as_str()));
+        let mut store = admitted(RecordStore::open(&path));
+        let query = |store: &mut RecordStore, count, status, at| {
+            let input = |store: &mut RecordStore, name: &str, data: Value| {
+                let reference = row([
+                    ("source_system", label("demo")), ("tenant", label("tenant")), ("workspace", label("lab")),
+                    ("kind", label("EVIDENCE")), ("native_id", label(name)), ("version", label("01")),
+                ]);
+                let source = bytes(&data);
+                admitted(store.import(&[ImportRecord {reference: &bytes(&reference), payload: &source}], &Limits::hard()));
+                row([("ref", reference), ("payload_sha256", label(&hex(RawDigest::of(&source))))])
+            };
+            let offer = input(store, "offer", row([
+                ("schema", label("syneqis-fit-offer/v1")), ("catalogue_status", label("ACTIVE")),
+                ("offer_status", label("ACTIVE")), ("valid_from", label("2026-01-01T00:00:00.000Z")),
+                ("valid_until", label("2026-01-04T00:00:00.000Z")), ("terms", Value::Array(vec![label("cloud")])),
+            ]));
+            let signal = input(store, &format!("signal-{count}-{status}"), row([
+                ("schema", label("syneqis-fit-signal/v2")), ("release_status", label("RELEASED")),
+                ("valid_from", label("2026-01-01T00:00:00.000Z")), ("valid_until", label("2026-01-04T00:00:00.000Z")),
+                ("terms", Value::Array(vec![label("cloud")])), ("company_size_band", Value::Null),
+                ("selection", selection_at(count, status)), ("observed_at", label("2026-01-02T00:00:00.000Z")),
+            ]));
+            let request = bytes(&row([
+                ("schema", label("syneqis-fit-request/v2")), ("scope", scope()), ("as_of", label(at)),
+                ("offer", offer), ("signal", signal), ("icp", Value::Null),
+            ]));
+            qualify(store, &request, RawDigest::of(&request))
+        };
+        let cut = "2026-01-03T00:00:00.000Z";
+        for (n, status, reason) in [(0, "UNOBSERVED", "ENTITY_UNOBSERVED"),
+                                   (1, "RESOLVED", "REASON_TO_INVESTIGATE"),
+                                   (2, "AMBIGUOUS", "AMBIGUOUS_ENTITY")] {
+            let reply = admitted(query(&mut store, n, status, cut));
+            let result = admitted(object(&reply));
+            assert_eq!(admitted(text(&result["reason"])), reason);
+            assert_eq!(matches!(result["fit"], Value::Null), n != 1);
+        }
+        assert!(query(&mut store, 2, "RESOLVED", cut).is_err());
+        assert!(query(&mut store, 1, "RESOLVED", "2026-01-01T00:00:00.000Z").is_err());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 }

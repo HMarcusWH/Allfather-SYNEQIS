@@ -392,7 +392,7 @@ def file_hash(stream, bound):
 
 
 @contextmanager
-def authority_snapshot(path, expected_pin):
+def authority_snapshot(path, expected_pin, *, version=10):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         need(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_SNAPSHOT,
@@ -410,8 +410,15 @@ def authority_snapshot(path, expected_pin):
             budget = iter(range(10_000))
             db.set_progress_handler(lambda: int(next(budget, None) is None), 1000)
             need(db.execute("PRAGMA application_id").fetchone() == (0x53594E41,)
-                 and db.execute("PRAGMA user_version").fetchone() == (10,),
+                 and version in (9, 10) and db.execute("PRAGMA user_version").fetchone() == (version,),
                  "unsupported briefing authority snapshot")
+            tables = {name: (kind, strict) for _, name, kind, _, _, strict in db.execute("PRAGMA main.table_list")}
+            required = ("release_reservations", "release_publications", "release_attempts",
+                        "monitor_occurrences", "monitor_occurrence_attempts", "adaptation_candidates",
+                        "adaptation_assessments", "adaptation_selections", "adaptation_attempts")
+            need(all(tables.get(name) == ("table", 1) for name in required)
+                 and tables.get("briefing_recipient_events") == (("table", 1) if version == 10 else None),
+                 "inconsistent briefing authority schema")
             yield db
         final = os.fstat(stream.fileno())
         need(os.path.samestat(final, path.lstat())
@@ -494,8 +501,10 @@ def observe_recipient(db, request, receipt, report_pin, cut, scope, actors):
     return dict(observed, cut=cut["cut"])
 
 
-def observe_release(snapshot, snapshot_pin, release, native, effect, report, scope):
-    """Replay N10 publication and the distinct recipient cut from held native records."""
+def observe_release(snapshot, snapshot_pin, release, native, effect, report, scope, *, publication_only=False):
+    """Replay a v9 publication alone or a v10 publication with a distinct recipient cut."""
+    if publication_only:
+        need(digest(native["publication_snapshot_sha256"]) == snapshot_pin, "prior publication pin mismatch")
     report_pin = sha(report)
     request, action_pin = digest(effect["request_sha256"]), digest(effect["action_sha256"])
     need(scope == SCOPE and native["mode"] == "LOCAL_BRIEFING_RELEASE_DEMO"
@@ -520,7 +529,7 @@ def observe_release(snapshot, snapshot_pin, release, native, effect, report, sco
         audiences=[{"audience": audience, "projection_sha256": sha(content)}
                    for audience, content in ((FULL, full), (LIMITED, limited))]))
     need(sha(action_bytes) == action_pin, "audience projections differ from approved action")
-    with authority_snapshot(snapshot, snapshot_pin) as db:
+    with authority_snapshot(snapshot, snapshot_pin, version=9 if publication_only else 10) as db:
         row = exactly_one(db, "SELECT q.action,q.action_digest,q.actor,q.position,d.actor,d.position,d.decision,"
             "e.payload,e.payload_digest,e.position,r.action_digest,r.source_reference,r.owner,r.destination,"
             "r.position,r.effect_position,p.position,p.envelope,p.digest,c.reference,c.payload_digest,s.payload,"
@@ -561,18 +570,32 @@ def observe_release(snapshot, snapshot_pin, release, native, effect, report, sco
                  and attempt[4] == receipt_pin, "release attempt does not bind publication")
             need(historical_authority(db, position, publisher, "release.publish_local", scope) == consumer,
                  "publication authority session differs from native consumption")
-        for table in ("release_reservations", "release_publications", "briefing_recipient_events"):
+        tables = ("release_reservations", "release_publications")
+        if not publication_only:
+            tables += ("briefing_recipient_events",)
+        for table in tables:
             need(db.execute(f"SELECT 1 FROM {table} WHERE request_digest=?", (bytes.fromhex(denied),)).fetchone() is None,
                  "denied briefing has a native publication or recipient record")
+        common = dict(scope, request_sha256=request, snapshot_sha256=snapshot_pin, action_sha256=action_pin,
+                      report_sha256=report_pin, audience=FULL, publication_sha256=native["publication_sha256"],
+                      effect_position=effect_at, reservation_position=reserved_at, publication_position=published_at)
+        if publication_only:
+            return dict(common, schema="syneqis-local-briefing-publication-observation/v1")
         observed = observe_recipient(db, request_key, publication, report_pin, native["recipient"], scope,
                                      {requester, signer})
-    return dict(scope, schema="syneqis-local-briefing-release-observation/v1", request_sha256=request,
-                snapshot_sha256=snapshot_pin, action_sha256=action_pin, report_sha256=report_pin, audience=FULL,
-                publication_sha256=native["publication_sha256"], effect_position=effect_at,
-                reservation_position=reserved_at, publication_position=published_at, recipient=observed)
+    return dict(common, schema="syneqis-local-briefing-release-observation/v1", recipient=observed)
 
 
-def fixture(directory, binaries, frozen):
+def check_effect(binaries, snapshot, snapshot_pin, native, request):
+    return run_tool(binaries, "syneqis-effect-check", "--snapshot", snapshot,
+                    "--snapshot-sha256", snapshot_pin,
+                    "--source-system", SCOPE["source_system"], "--tenant", SCOPE["tenant"],
+                    "--workspace", SCOPE["workspace"], "--request-sha256", request,
+                    "--sequence", str(native["history"]["sequence"]),
+                    "--tip-sha256", native["history"]["tip"])
+
+
+def fixture(directory, binaries, frozen, *, replay_upgrade=False):
     frozen_bytes = frozen.read_bytes()
     need(sha(frozen_bytes) == FIXTURE_PIN, "frozen outcome fixture changed")
     plan = document(frozen_bytes, canonical=False)
@@ -582,7 +605,8 @@ def fixture(directory, binaries, frozen):
     n12 = directory / "competition-briefing.json"
     n12.write_bytes(report)
     decision = directory / "decision"
-    native_bytes = run_tool(binaries, "syneqis-cli", "briefing-release-demo", "--out", decision,
+    options = ["--retain-publication-snapshot"] if replay_upgrade else []
+    native_bytes = run_tool(binaries, "syneqis-cli", "briefing-release-demo", *options, "--out", decision,
                             "--evidence", n12, "--evidence-sha256", report_pin)
     native = document(native_bytes)
     (directory / "native-release.json").write_bytes(native_bytes)
@@ -593,12 +617,7 @@ def fixture(directory, binaries, frozen):
     for scenario, request_key, state in (("written", "request_sha256", "LOCAL_RECORD_WRITTEN"),
                                          ("denied", "denied_request_sha256", "DENIED")):
         request = native[request_key]
-        effect = run_tool(binaries, "syneqis-effect-check", "--snapshot", snapshot,
-                          "--snapshot-sha256", snapshot_pin,
-                          "--source-system", SCOPE["source_system"], "--tenant", SCOPE["tenant"],
-                          "--workspace", SCOPE["workspace"], "--request-sha256", request,
-                          "--sequence", str(native["history"]["sequence"]),
-                          "--tip-sha256", native["history"]["tip"])
+        effect = check_effect(binaries, snapshot, snapshot_pin, native, request)
         observed = document(effect)
         need(observed["state"] == state and observed["request_sha256"] == request,
              "native approval case has the wrong outcome or request")
@@ -607,6 +626,21 @@ def fixture(directory, binaries, frozen):
             release_observation = observe_release(snapshot, snapshot_pin, decision / "release", native,
                                                   observed, report, SCOPE)
             (directory / "release-observation.json").write_bytes(canon(release_observation))
+        if replay_upgrade:
+            prior = decision / "publication-v9.sqlite3"
+            pin = digest(native["publication_snapshot_sha256"])
+            need(pin != snapshot_pin, "upgrade did not produce a distinct snapshot")
+            before = check_effect(binaries, prior, pin, native, request)
+            need(before == canon(dict(observed, snapshot_sha256=pin)), "approval history changed across upgrade")
+            (directory / f"{scenario}-effect-v9.json").write_bytes(before)
+            if scenario == "written":
+                publication = observe_release(prior, pin, decision / "release", native,
+                                              document(before), report, SCOPE, publication_only=True)
+                expected = dict(release_observation, snapshot_sha256=pin,
+                                schema="syneqis-local-briefing-publication-observation/v1")
+                del expected["recipient"]
+                need(expected == publication, "publication changed across upgrade")
+                (directory / "publication-v9.json").write_bytes(canon(publication))
         basis = bind(effect, sha(effect), report, report_pin, SCOPE, release_observation)
         bases[scenario] = basis
         (directory / f"{scenario}-basis.json").write_bytes(basis.body)
@@ -628,7 +662,12 @@ def fixture(directory, binaries, frozen):
     for index, original in enumerate(reports, 1):
         need(store.report(index) == original, "later feedback rewrote an earlier cut")
     need(sha(snapshot.read_bytes()) == snapshot_pin, "feedback changed the decision snapshot")
-    return {"schema": "syneqis-local-feedback-fixture-result/v1", "report_sha256": report_pin,
+    extra = {}
+    if replay_upgrade:
+        pin = native["publication_snapshot_sha256"]
+        need(sha((decision / "publication-v9.sqlite3").read_bytes()) == pin, "prior publication snapshot changed")
+        extra["publication_snapshot_sha256"] = pin
+    return {**extra, "schema": "syneqis-local-feedback-fixture-result/v1", "report_sha256": report_pin,
             "decision_snapshot_sha256": snapshot_pin, "feedback_records": len(reports),
             "latest": document(reports[-1]),
             "release_approval": PUBLISHED, "reliance": HISTORICAL_ACTIVATION}
@@ -637,10 +676,12 @@ def fixture(directory, binaries, frozen):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--replay-upgrade", action="store_true",
+                        help="retain the v9 publication and replay it alongside the upgraded v10 recipient history")
     args = parser.parse_args()
     program = Path(__file__).resolve()
     try:
-        result = fixture(args.out.absolute(), program.parent, fixture_path(program))
+        result = fixture(args.out.absolute(), program.parent, fixture_path(program), replay_upgrade=args.replay_upgrade)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         print("Feedback fixture refused:", error, file=sys.stderr)
         return 1

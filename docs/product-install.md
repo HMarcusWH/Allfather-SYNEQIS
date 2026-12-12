@@ -15,6 +15,8 @@ test -r /proc/self/status
 /usr/bin/python3 -c 'import sqlite3, sys; print(sys.version.split()[0], sqlite3.sqlite_version)'
 ```
 
+Once the archive has been verified and extracted, run `bin/syneqis-check-host --directory "$work"` from the installation root with `work` set to a writable directory on the intended data volume. Use `--minimum-free-bytes` for the site’s free-space requirement. The probe tests cross-process writer exclusion and visibility of the last committed snapshot, then removes its temporary files.
+
 ## Choose the distribution
 
 | Source | What you receive | Verification |

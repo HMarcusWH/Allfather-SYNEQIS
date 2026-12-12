@@ -5,7 +5,7 @@ mod ledger;
 mod schema;
 mod approval_case;
 pub use approval_case::{discover_cases, inspect_case, ApprovalCase, QueueItem, QueuePage, QueueQuery};
-pub use ledger::{verify, verify_recovery_tip, History};
+pub use ledger::{verify, verify_recovery_segments, verify_recovery_tip, History};
 pub use schema::TABLES;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -519,7 +519,10 @@ pub fn recheck_consumed(
     let [SqlValue::Integer(opened),SqlValue::Integer(signed),SqlValue::Integer(used),
         SqlValue::Integer(seq),SqlValue::Blob(tip),SqlValue::Text(signer)] = row.as_slice()
         else { return Err(storage()); };
-    if !(opened < signed && signed < used) || signer == actor.as_str() || !(1..=4096).contains(seq) {
+    if *seq > ledger::MAX_SEQUENCE {
+        return Err(fault(FaultCode::Limit));
+    }
+    if !(opened < signed && signed < used) || signer == actor.as_str() || *seq <= 0 {
         return Err(storage());
     }
     let mut tip_hex = String::new();

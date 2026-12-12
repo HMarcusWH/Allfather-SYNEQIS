@@ -98,57 +98,122 @@ fn classify(session: &mut SqliteSession, expected: &[Vec<SqlValue>], version_num
     result.and_then(|state| { rollback?; Ok(state) })
 }
 
-/// Capture only an immutable N10 intake row from an existing, schema-checked
-/// recipient inbox. No creation, migration, acknowledgement or review write.
-/// The calling host owns the selected database and its directory.
-pub(crate) fn read_n10_intent(path: &Path, namespace: Namespace, subject: &NativeRef)
-    -> Outcome<Option<Intent>>
-{
-    if !matches!(namespace,Namespace::N10(..)) { return Err(fault(FaultCode::Scope)); }
-    let mut reference = SqliteSession::in_memory()?;
-    reference.migrate(N10_INITIALIZER)?;
-    let expected = reference.execute(SCHEMA,&[])?;
-    let mut session = SqliteSession::open_read_only(path)?;
-    empty(session.execute("BEGIN",&[])?)?;
-    let result = (|| {
-        if classify_in_transaction(&mut session,&expected,2)? != SchemaState::Compatible {
-            return Err(storage());
-        }
-        let key = namespace.key(subject)?;
-        single(session.execute(FIND_INTENT,&[blob(&key)])?)?
-            .map(|row| stored_intent(&row,namespace)).transpose()
-    })();
-    let rollback = session.execute("ROLLBACK",&[]).and_then(empty);
-    result.and_then(|intent| { rollback?; Ok(intent) })
+/// A short-lived, read-only view over an existing N10 recipient inbox.
+/// Use one snapshot per authority operation. The host still owns the
+/// selected database, installation, and independently retained pins.
+pub struct InboxSnapshot {
+    session: SqliteSession,
+    // At most four audience/version keys. Never share between transactions.
+    acknowledgements: std::collections::BTreeMap<Vec<u8>, (Intent, Option<Ack>)>,
 }
 
-/// Read the exact independently recorded local acknowledgement together
-/// with its immutable intent in one schema-checked read transaction.
-/// This does not initialize, migrate or write to the recipient inbox.
-pub(crate) fn read_n10_ack(path:&Path,namespace:Namespace,intent:&Intent)->Outcome<Option<Ack>>{
-    if !matches!(namespace,Namespace::N10(..)){return Err(fault(FaultCode::Scope));}
-    let mut reference=SqliteSession::in_memory()?;
+pub fn with_n10_snapshot<T>(path: &Path,
+    operation: impl FnOnce(&mut InboxSnapshot) -> Outcome<T>) -> Outcome<T>
+{
+    let mut reference = SqliteSession::in_memory()?;
     reference.migrate(N10_INITIALIZER)?;
-    let expected=reference.execute(SCHEMA,&[])?;
-    let mut session=SqliteSession::open_read_only(path)?;
-    empty(session.execute("BEGIN",&[])?)?;
-    let result=(||{
-        if classify_in_transaction(&mut session,&expected,2)?!=SchemaState::Compatible{return Err(storage());}
-        let key=namespace.key(&intent.key)?;
-        let stored=single(session.execute(FIND_INTENT,&[blob(&key)])?)?
-            .ok_or_else(missing)?;
-        let stored=stored_intent(&stored,namespace)?;
-        if !crate::inbox::same_intent(&stored,intent){return Err(identity());}
-        let rows=session.execute(FIND_ACK,&[text(intent.id.as_str())])?;
-        let Some(row)=single(rows)? else{return Ok(None);};
-        let [SqlValue::Text(id),SqlValue::Blob(bytes)]=row.as_slice() else{return Err(storage());};
-        let ack=checked::<Ack>(bytes)?;
-        if !matches!(stored.state,IntakeState::Received)||
-            ack_id(&ack,&stored,namespace).map_err(|_|storage())?!=*id{return Err(storage());}
+    let expected = reference.execute(SCHEMA, &[])?;
+    drop(reference);
+    let mut snapshot = InboxSnapshot {
+        session: SqliteSession::open_read_only(path)?,
+        acknowledgements: Default::default(),
+    };
+    empty(snapshot.session.execute("BEGIN", &[])?)?;
+    let result = match classify_in_transaction(&mut snapshot.session, &expected, 2) {
+        Ok(SchemaState::Compatible) => operation(&mut snapshot),
+        Ok(SchemaState::Fresh) => Err(storage()),
+        Err(error) => Err(error),
+    };
+    empty(snapshot.session.execute("ROLLBACK", &[])?)?;
+    result
+}
+
+impl InboxSnapshot {
+    pub(crate) fn intent(&mut self, namespace: Namespace, subject: &NativeRef)
+        -> Outcome<Option<Intent>>
+    {
+        let version = namespace.version()?;
+        let key = namespace.key(subject)?;
+        let Some(row) = single(self.session.execute(FIND_INTENT, &[blob(&key)])?)? else {
+            return Ok(None);
+        };
+        let intent = stored_intent(&row, namespace)?;
+        let (manifest, expected, policy, full) = namespace.pins()?;
+        if hex(&intent.inputs.bundle.sha256) != manifest
+            || hex(&intent.inputs.expected.sha256) != expected
+            || hex(&intent.inputs.policy.sha256) != policy
+            || intent.inputs.at.as_str() != version.clock()
+            || intent.inputs.verifier.as_str() != crate::audience::VERIFIER
+            || (matches!(intent.state, IntakeState::Received) && (!full || intent.inputs.trust.is_none()))
+        {
+            return Err(storage());
+        }
+        Ok(Some(intent))
+    }
+
+    fn stored_ack(&mut self, namespace: Namespace, intent: &Intent) -> Outcome<Option<Ack>> {
+        let rows = self.session.execute(FIND_ACK, &[text(intent.id.as_str())])?;
+        let Some(row) = single(rows)? else {return Ok(None);};
+        let [SqlValue::Text(id), SqlValue::Blob(bytes)] = row.as_slice() else { return Err(storage()); };
+        let ack = checked::<Ack>(bytes)?;
+        if !matches!(intent.state, IntakeState::Received)
+            || ack_id(&ack, intent, namespace).map_err(|_| storage())? != *id {
+            return Err(storage());
+        }
         Ok(Some(ack))
-    })();
-    let rollback=session.execute("ROLLBACK",&[]).and_then(empty);
-    result.and_then(|ack|{rollback?;Ok(ack)})
+    }
+
+    pub(crate) fn acknowledgement(&mut self, namespace: Namespace, intent: &Intent)
+        -> Outcome<Option<&Ack>>
+    {
+        let key = namespace.key(&intent.key)?;
+        if !self.acknowledgements.contains_key(&key) {
+            let stored = self.intent(namespace, &intent.key)?.ok_or_else(missing)?;
+            let ack = self.stored_ack(namespace, &stored)?;
+            self.acknowledgements.insert(key.clone(), (stored, ack));
+        }
+        let (stored, ack) = self.acknowledgements.get(&key).ok_or_else(storage)?;
+        if !crate::inbox::same_intent(stored, intent) { return Err(identity()); }
+        Ok(ack.as_ref())
+    }
+}
+
+/// A conflict is a separately recorded submission against the original
+/// intake key. It is never a replacement receipt or a new source version.
+pub struct HandoffStatus {
+    pub intent: Intent,
+    pub acknowledgement: Option<Ack>,
+    pub conflict_count: i64,
+    pub conflicts: Vec<(Digest, Digest)>,
+}
+
+impl RecipientV1 {
+    pub fn n10_handoff_status(path: &Path, audience: &str, version: crate::ReleaseVersion)
+        -> Outcome<HandoffStatus>
+    {
+        let namespace = crate::audience::n10_for(audience, version)?;
+        let subject = NativeRef::try_from_wire(version.subject_bytes(), &limits())?;
+        with_n10_snapshot(path, |snapshot| {
+            let intent = snapshot.intent(namespace, &subject)?.ok_or_else(missing)?;
+            let acknowledgement = snapshot.stored_ack(namespace, &intent)?;
+            let params = [text(intent.id.as_str())];
+            let count = single(snapshot.session.execute(
+                "SELECT count(*) FROM intake_events WHERE intent_id=? AND event_kind='CONFLICT'", &params
+            )?)?.ok_or_else(storage)?;
+            let [SqlValue::Integer(conflict_count)] = count.as_slice() else { return Err(storage()); };
+            let rows = snapshot.session.execute(
+                "SELECT envelope_digest,receipt_digest FROM intake_events WHERE intent_id=? AND event_kind='CONFLICT' ORDER BY envelope_digest,receipt_digest LIMIT 64", &params
+            )?;
+            let mut conflicts = Vec::new();
+            for row in rows {
+                let [SqlValue::Text(envelope), SqlValue::Text(receipt)] = row.as_slice() else {
+                    return Err(storage());
+                };
+                conflicts.push((digest_from_text(envelope)?, digest_from_text(receipt)?));
+            }
+            Ok(HandoffStatus { intent, acknowledgement, conflict_count: *conflict_count, conflicts })
+        })
+    }
 }
 
 struct Store {

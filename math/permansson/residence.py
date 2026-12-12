@@ -284,7 +284,17 @@ def check(request, witness):
             require(type(band) is list and len(band) == width and
                     all(type(line) is list and len(line) == columns for line in band), "wrong state axes")
     table = [[[probability(v, MAX_CELL_BITS, 5000, True) for v in row] for row in band] for band in witness[VALUES]]
+    state_index = {state: i for i, state in enumerate(p.states)}
+    monitor_index = {status: j for j, status in enumerate(p.statuses)}
+    # Independent conditional sums still cover every feasible action. For each
+    # slice, next values depend on destination and monitor, never on origin.
+    destinations = {xp: [(sp, state_index[sp, xp]) for sp in p.strategic] for xp in p.world}
     for t, band in enumerate(table):
+        if t < p.horizon:
+            successor = {
+                st: [table[t + 1][dest][monitor_index[p.advance(st, dest, t + 1)]] for dest in range(width)]
+                for st in p.statuses if st not in ("failed", "success")
+            }
         for i, state in enumerate(p.states):
             for j, status in enumerate(p.statuses):
                 given, action, declared = band[i][j], witness[CHOICES][t][i][j], witness[TIES][t][i][j]
@@ -295,22 +305,26 @@ def check(request, witness):
                 reaching = []
                 # Sum over world outcomes first, then over strategic updates conditional on that outcome.
                 # The checker uses the witness's next slice, without calling the optimizer or using its atom table.
+                values = successor[status]
                 for a in p.allowed[state]:
                     move = (*state, a)
                     score = Fraction()
-                    for xp in p.world:
+                    for xp, physical in p.physical[move].items():
+                        if not physical:
+                            continue
+                        updates = p.update[*move, xp]
                         conditional = Fraction()
-                        for sp in p.strategic:
-                            dest = p.states.index((sp, xp))
-                            next_status = p.advance(status, dest, t + 1)
-                            conditional += p.update[*move, xp][sp] * table[t + 1][dest][p.statuses.index(next_status)]
-                        score += p.physical[move][xp] * conditional
+                        for sp, dest in destinations[xp]:
+                            if updates[sp] and values[dest]:
+                                conditional += updates[sp] * values[dest]
+                        if conditional:
+                            score += physical * conditional
                     require(score <= given, "a feasible action exceeds the claimed optimum")
                     if score == given:
                         reaching.append(a)
                 require(action in reaching and declared == reaching, "optimizer witness or tie set invalid")
     first = [p.advance("search", i, 0) for i in range(width)]
-    distribution = [table[0][i][p.statuses.index(st)] for i, st in enumerate(first)]
+    distribution = [table[0][i][monitor_index[st]] for i, st in enumerate(first)]
     total = sum(m * v for m, v in zip(p.initial, distribution))
     require(witness[START] == first and witness[BY_START] == [str(v) for v in distribution] and
             probability(witness[TOTAL], MAX_TOTAL_BITS, 8432, True) == total, "initial projection mismatch")

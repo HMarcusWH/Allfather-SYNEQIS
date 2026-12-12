@@ -62,6 +62,18 @@ class BoundedOptionComparison(unittest.TestCase):
             self.assertEqual(result["previous"]["objective"]["minimum_verified"], 9)
             self.assertIsNone(result["recommendation"])
 
+    def test_choice_change_is_separate_from_measurement_and_order(self):
+        changed = self.altered(lambda p: p["options"].__setitem__(2, "replacement"),
+                               lambda m: m["measurements"].pop(), predecessor=True)
+        self.assertEqual(changed["status"], "REOPEN_REQUIRED")
+        self.assertEqual(changed["gaps"], ["OPTIONS_CHANGED"])
+        self.assertEqual(changed["option_changes"], {"added": ["replacement"], "removed": ["truncated"]})
+        self.assertIsNone(changed["recommendation"])
+        ordered = self.altered(lambda p: p["options"].reverse(), predecessor=True)
+        self.assertEqual(ordered["status"], "COMPARED")
+        updated = self.altered(alter_evidence=lambda m: m["measurements"][0].update(cost=1), predecessor=True)
+        self.assertEqual(updated["recommendation"], "serial")
+
     def test_unobserved_option_or_exact_tie_does_not_choose_a_winner(self):
         missing = self.altered(alter_evidence=lambda data: data["measurements"].pop())
         self.assertEqual(missing["status"], "INCOMPLETE")
@@ -71,6 +83,50 @@ class BoundedOptionComparison(unittest.TestCase):
         tie = self.altered(alter_evidence=lambda data: data["measurements"][0].update(cost=5))
         self.assertEqual(tie["status"], "UNRESOLVED_TIE")
         self.assertIsNone(tie["recommendation"])
+
+    def test_analytical_review_keeps_each_method_outcome_and_scope(self):
+        analysis = ROOT.parent
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            args = [sys.executable, "-B", analysis / "method_review.py"]
+
+            def retain(name, report):
+                path = work / name
+                path.write_bytes(report)
+                args.extend(["--record", path, pin(path)])
+
+            def invoke(script, *argv, status=0):
+                result = subprocess.run([sys.executable, "-B", analysis / script, *argv], capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                return result.stdout
+
+            tie = self.altered(alter_evidence=lambda m: m["measurements"][0].update(cost=5))
+            retain("tie", json.dumps(tie).encode())
+            racr = analysis / "racr/examples/relock.json"
+            retain("branch", invoke("racr/routing.py", "--request", racr, "--request-sha256", pin(racr)))
+            model = json.loads((analysis / "transition-path/examples/reflecting-four-state.json").read_bytes())
+            altered = work / "model.json"
+            altered.write_text(json.dumps({**model, "support": "UNRESOLVED"}))
+            retain("flux", invoke("transition-path/finite_chain.py", "--request", altered,
+                                  "--request-sha256", pin(altered), status=10))
+            model = analysis / "artificial-life/examples/model.json"
+            obs = json.loads((analysis / "artificial-life/examples/observation.json").read_bytes())
+            observation = work / "observation.json"
+            observation.write_text(json.dumps({**obs, "trace_complete": False}))
+            retain("queue", invoke("artificial-life/simulate.py", model, pin(model), observation, pin(observation)))
+            retain("positive", self.invoke(PLAN, MEASUREMENTS).stdout)
+            result = json.loads(subprocess.check_output(args))
+            self.assertEqual(result["authority"], "NONE")
+            self.assertEqual(result["execution"], "NOT_INDEPENDENTLY_OBSERVED")
+            rows = result["records"]
+            self.assertEqual([r["status"] for r in rows], [
+                "UNRESOLVED_TIE", "BRANCH_CANDIDATE", "NA", "HOLD", "COMPARED"])
+            self.assertEqual(rows[1]["branch"], "NOT_PERFORMED")
+            self.assertEqual(rows[2]["reasons"], ["MODEL_SUPPORT_UNRESOLVED"])
+            self.assertEqual(rows[3]["reasons"], ["OBSERVATION_INCOMPLETE"])
+            for invalid in [args + args[-3:], args[:-1] + ["0" * 64]]:
+                bad = subprocess.run(invalid, capture_output=True)
+                self.assertEqual((bad.returncode, bad.stdout), (20, b""))
 
     def test_repinning_foreign_scope_never_supports_plan_and_false_pin_fails(self):
         foreign = self.altered(alter_evidence=lambda data: data["scope"].update(tenant="other-tenant"))

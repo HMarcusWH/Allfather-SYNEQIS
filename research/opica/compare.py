@@ -13,7 +13,7 @@ HERE = SCRIPT.resolve().parent
 SHARED = HERE.parent / "share/syneqis/analysis" if HERE.name == "bin" else HERE.parents[1] / "analysis"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SHARED))
-from checked_claims import checker_argument, closed, digest, identifier, load_claim, raw_digest, read, scope
+from checked_claims import checker_argument, closed, commitment, digest, identifier, load_claim, raw_digest, read, scope
 
 
 def review(checker, submission, context, claim_id, observation):
@@ -22,6 +22,9 @@ def review(checker, submission, context, claim_id, observation):
         raise ValueError("Checked claim has a different scope, identity or observation")
     bundle = Path(submission[0])
     report = read(bundle / "report.json", claim["report_raw"])
+    request = read(bundle / "request.json")
+    if commitment(request) != claim["request_wire"]:
+        raise ValueError("R00 request differs from the checked request")
     policy_pin = raw_digest(report["policy"])
     policy = closed(read(bundle / "payloads" / policy_pin, policy_pin),
                     ("type", "model", "operation_revision", "declared_input", "assumptions"))
@@ -30,6 +33,8 @@ def review(checker, submission, context, claim_id, observation):
         raise ValueError("Policy names a different checked input")
     return {"claim": claim, "checker": report["checker"], "input_raw": input_pin,
             "input": policy["declared_input"], "target_raw": raw_digest(report["target"]),
+            "operation": request["operation"], "service": request["service"],
+            "service_release": request["revision"], "target": request["target"],
             "operation_revision": policy["operation_revision"], "model": policy["model"],
             "policy_raw": policy_pin, "assumptions": policy["assumptions"]}
 
@@ -43,11 +48,16 @@ def compare(checker, context, claim_id, observation, submissions):
         raise ValueError("The two checks have the same committed checker source")
     if left["checker"] == right["checker"]:
         raise ValueError("The two checks identify the same checker")
+    dimensions = ("service", "service_release", "operation", "operation_revision",
+                  "target", "model", "input", "assumptions")
+    matches = {f"same_{key}": left[key] == right[key] for key in dimensions}
+    differences = [key for key in dimensions if not matches[f"same_{key}"]]
+    same_statement = left["claim"]["statement"] == right["claim"]["statement"]
+    relation = "INCOMPARABLE" if differences else "AGREE" if same_statement else "DISAGREE"
     return {"schema": "syneqis-opica-comparison/v1", "scope": context,
             "claim_id": claim_id, "observation_raw": observation, "checks": [left, right],
-            "same_statement": left["claim"]["statement"] == right["claim"]["statement"],
-            "same_input": left["input"] == right["input"],
-            "same_assumptions": left["assumptions"] == right["assumptions"]}
+            "same_statement": same_statement, **matches, "different_basis": differences,
+            "relation": relation, "independent_custody": "NOT_VERIFIED"}
 
 
 def main():

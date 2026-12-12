@@ -25,3 +25,23 @@ purpose at the authority evaluation time. Its status is `LOCAL_REVIEW_REQUIRED`.
 Missing, expired, ambiguous, and withdrawn consent produce an empty draft.
 Policy refusal returns its recorded authority position. The result is a scoped
 preparation observation for the local decision workflow.
+
+## Bind the preview to a release and local feedback
+
+For the optional v2 profile, set the request schema to
+`syneqis-outreach-request/v2` and supply a `release` object with
+`audience`, `version`, `sha256` and `outcome_subject`. The current
+`syneqis-local-consent/v2` grant must contain the identical object and
+`content_sha256` in addition to the v1 grant fields. The release digest
+names the owner-supplied version. It does not establish a publication,
+delivery, or approval. Consent denial, expiry and withdrawal withhold the draft.
+
+Use the designated separate subject in the same history for feedback.
+Its eligible values have schema `syneqis-outreach-observation/v1` with
+`subject`, `release`, `content_sha256`, `consent_sha256` (the original
+consent observation payload digest), `observed_at` and `status` (`MET`,
+`NOT_MET` or `DISPUTED`). Revisions may correct the outcome but must
+retain the original measurement time, audience, content and grant. The
+v2 preview reports a missing outcome as `UNOBSERVED`, competing heads as
+`DISPUTED` and an ineligible outcome as `WITHDRAWN`. The revision chain
+is advisory. Withdrawal of the consent itself withholds the outcome.

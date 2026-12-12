@@ -20,6 +20,7 @@ import sys
 
 
 MAX_SEQUENCE = 4096
+SEGMENT_SIZE = 256
 MAX_FILE = 128 << 20
 MAX_DOCUMENT = 128 << 10
 GENESIS = hashlib.sha256(b"syneqis-synthetic-decision-ledger/v1/genesis").hexdigest()
@@ -125,8 +126,17 @@ def time_value(value):
     return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def checkpoint(db, scope, target, count, expected_tip):
+def segment_digest(parent, first, last, predecessor, tip):
+    return sha(b"syneqis-decision-segment/v1\0" + digest_text(parent) +
+               first.to_bytes(8, "big") + last.to_bytes(8, "big") +
+               digest_text(predecessor) + digest_text(tip))
+
+
+def checkpoint(db, scope, target, count, expected_tip, segment_pin):
     previous, position, sequence = GENESIS, 0, 0
+    parent = sha(b"syneqis-decision-segments/v1/genesis")
+    first, predecessor = 1, GENESIS
+    segments = []
     states, relevant = {}, []
     for row in db.execute("SELECT * FROM record_ledger NOT INDEXED ORDER BY seq LIMIT ?", (count + 1,)):
         sequence += 1
@@ -151,9 +161,14 @@ def checkpoint(db, scope, target, count, expected_tip):
         if req == target:
             relevant.append(obj)
         states[req], previous, position = event, pin(row["digest"]), row["position"]
+        if sequence % SEGMENT_SIZE == 0 or sequence == count:
+            parent = segment_digest(parent, first, sequence, predecessor, previous)
+            segments.append(parent)
+            first, predecessor = sequence + 1, previous
     need(sequence == count and previous == expected_tip, "ledger checkpoint mismatch")
+    need(segment_pin is None or parent == segment_pin, "ledger segment commitment mismatch")
     need(relevant, "request absent from verified ledger")
-    return relevant
+    return relevant, segments
 
 
 def capability(db, position, agent, contract, version, profile):
@@ -199,7 +214,7 @@ def cited_evidence(db, scope, prop, env, activated_at, last_ready):
     return pins
 
 
-def proposal_record(db, scope, req, last_ready):
+def proposal_record(db, scope, req, last_ready, proposal_basis_pin):
     pid = req["proposal_id"]
     p = one(db, "SELECT * FROM decision_proposals NOT INDEXED WHERE proposal_id=?", (pid,))
     env = envelope(p, "envelope", "submission_digest")
@@ -220,6 +235,13 @@ def proposal_record(db, scope, req, last_ready):
     fields(envelope(m, "intent", "intent_digest"), dict(base, **producer, actor=m["creator"],
            command="CREATE_MISSION", objective_sha256=sha(m["objective"].encode())), exact=True)
     fields(envelope(activate, "intent", "intent_digest"), dict(base, actor=activate["actor"], command="ACTIVATE_MISSION"), exact=True)
+    if proposal_basis_pin is not None:
+        basis = dict(scope, schema="syneqis-proposal-basis/v1", mission=p["mission_id"], proposal=pid,
+                     proposal_sha256=pin(p["submission_digest"]), submitted_at=p["submitted_at"],
+                     created_at=m["created_at"], activated_at=activate["activated_at"],
+                     objective_sha256=sha(m["objective"].encode()), creation_sha256=pin(m["intent_digest"]),
+                     activation_sha256=pin(activate["intent_digest"]))
+        need(sha(canon(basis)) == proposal_basis_pin, "proposal mission basis mismatch")
     profile = next((name for name, values in PROFILES.items()
                     if values == tuple(env[k] for k in PROFILE_KEYS)), None)
     need(profile is not None, "unsupported proposal profile")
@@ -231,9 +253,27 @@ def proposal_record(db, scope, req, last_ready):
     return p, m, profile, cited_evidence(db, scope, p, env, activate["activated_at"], last_ready)
 
 
+def policy_rules(data, scope, idx, head):
+    obj = document(data, canonical=False)
+    rules = obj["rules"]
+    fields(obj, dict(scope, schema="syneqis-arbiter-rules/v1", revision=idx, predecessor_sha256=head, rules=rules), exact=True)
+    need(type(rules) is list and len(rules) <= 32, "invalid policy rule count")
+    seen = set()
+    for rule in rules:
+        need(isinstance(rule, dict) and set(rule) == {"key", "priority", "profile", "minimum_citations", "on_failure"}
+             and re.fullmatch(r"[A-Z0-9_]{1,64}", rule["key"]) and rule["key"] not in seen
+             and type(rule["priority"]) is int and 0 <= rule["priority"] <= 10000
+             and type(rule["minimum_citations"]) is int and 1 <= rule["minimum_citations"] <= 17
+             and rule["profile"] in ("ANY", *PROFILES) and rule["on_failure"] in ("BLOCK", "HOLD"),
+             "unsupported policy rule")
+        seen.add(rule["key"])
+    return rules
+
+
 def eligible_policy(db, scope, verdict, profile, count, verdict_position):
     revision = verdict["policy_revision"]
-    need(type(revision) is int and 0 <= revision <= 128, "unsupported policy revision")
+    need(type(revision) is int and revision >= 0, "unsupported policy revision")
+    need(revision <= 128, "LIMIT: policy revision capacity exceeded")
     head = sha(canon(dict(scope, schema="syneqis-arbiter-rules/v1", revision=0, predecessor_sha256=None, rules=[])))
     rules = []
     for idx in range(1, revision + 1):
@@ -243,23 +283,68 @@ def eligible_policy(db, scope, verdict, profile, count, verdict_position):
         data = draft["document"]
         need(draft["position"] < verdict_position and len(data) <= 16384 and sha(data) == pin(row["digest"])
              and head == pin(row["predecessor_digest"]), "policy lineage mismatch")
-        obj = document(data, canonical=False)
-        rules = obj["rules"]
-        fields(obj, dict(scope, schema="syneqis-arbiter-rules/v1", revision=idx, predecessor_sha256=head, rules=rules), exact=True)
-        need(type(rules) is list and len(rules) <= 32, "invalid policy rule count")
-        seen = set()
-        for rule in rules:
-            need(isinstance(rule, dict) and set(rule) == {"key", "priority", "profile", "minimum_citations", "on_failure"}
-                 and re.fullmatch(r"[A-Z0-9_]{1,64}", rule["key"]) and rule["key"] not in seen
-                 and type(rule["priority"]) is int and 0 <= rule["priority"] <= 10000
-                 and type(rule["minimum_citations"]) is int and 1 <= rule["minimum_citations"] <= 17
-                 and rule["profile"] in ("ANY", *PROFILES) and rule["on_failure"] in ("BLOCK", "HOLD"),
-                 "unsupported policy rule")
-            seen.add(rule["key"])
+        rules = policy_rules(data, scope, idx, head)
         head = sha(data)
     need(head == verdict["policy_sha256"] and not any(
         r["profile"] in ("ANY", profile) and count < r["minimum_citations"] for r in rules),
         "policy did not admit proposal")
+
+
+def activation_receipts(path, expected):
+    need((path is None) == (expected is None), "supply both activation receipts and their independent pin")
+    if path is None:
+        return None
+    digest_text(expected)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        need(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "expected regular activation file")
+        data = stream.read(MAX_DOCUMENT + 1)
+    need(len(data) <= MAX_DOCUMENT, "LIMIT: activation file capacity exceeded")
+    need(sha(data) == expected, "activation file digest mismatch")
+    result = json.loads(data.decode(), object_pairs_hook=members, parse_float=no_float, parse_constant=no_float)
+    need(type(result) is list and all(type(v) is dict for v in result)
+         and canon(result) == data, "invalid canonical policy activation array")
+    need(len(result) <= 128, "LIMIT: policy revision capacity exceeded")
+    return result
+
+
+def activation_history(db, scope, receipts):
+    # The owner activates between authority evaluations. A receipt with
+    # after_position N first affects an evaluation whose position exceeds N.
+    rows = db.execute("SELECT * FROM adjudication_policy_history NOT INDEXED WHERE source_system=? "
+                      "AND tenant=? AND workspace=? ORDER BY revision LIMIT 129", tuple(scope.values())).fetchall()
+    need(len(rows) <= 128, "LIMIT: policy revision capacity exceeded")
+    need(len(rows) == len(receipts), "policy activation inventory differs")
+    prior = sha(canon(dict(scope, schema="syneqis-arbiter-rules/v1", revision=0, predecessor_sha256=None, rules=[])))
+    last = 0
+    for index, (row, receipt) in enumerate(zip(rows, receipts, strict=True), 1):
+        digest, predecessor = pin(row["digest"]), pin(row["predecessor_digest"])
+        need(row["revision"] == index and predecessor == prior, "activation predecessor or order mismatch")
+        draft = one(db, "SELECT position,document FROM adjudication_policy_proposals NOT INDEXED WHERE digest=?",
+                    (row["digest"],))
+        proposed, after = draft["position"], receipt["after_position"]
+        need(type(after) is int and last < proposed <= after and len(draft["document"]) <= 16384
+             and sha(draft["document"]) == digest, "activation position or document mismatch")
+        policy_rules(draft["document"], scope, index, prior)
+        auth = one(db, "SELECT * FROM authority_evaluations WHERE position=?", (proposed,))
+        fields(auth, dict(scope, reason="GRANTED", permission="policy_change.propose"))
+        attempt = one(db, "SELECT * FROM adjudication_policy_attempts NOT INDEXED WHERE authority_position=?", (proposed,))
+        fields(attempt, dict(reason="POLICY_PROPOSED", expected_digest=row["digest"], content_digest=row["digest"]))
+        one(db, "SELECT position FROM authority_evaluations WHERE position=?", (after,))
+        fields(receipt, dict(scope, schema="syneqis-policy-activation/v1", revision=index, policy_sha256=digest,
+                             predecessor_sha256=prior, proposed_at=proposed, after_position=after), exact=True)
+        last, prior = after, digest
+    # Legacy installations have only detached receipts. Every retained
+    # owner marker must agree with the corresponding detached boundary.
+    cuts = [r["after_position"] for r in receipts]
+    markers = db.execute("SELECT * FROM authority_evaluations WHERE reason='OWNER_ACTIVATED' "
+                         "ORDER BY position LIMIT 129")
+    for marker in markers:
+        fields(marker, dict(scope, actor=None, session_id=None, matched_roles=b"[]",
+                            permission="policy_change.activate"))
+        need(marker["position"] - 1 in cuts, "owner activation boundary mismatch")
+        policy = one(db, "SELECT digest FROM authority_policies WHERE generation=?", (marker["generation"],))
+        need(pin(policy["digest"]) == pin(marker["policy_digest"]), "owner policy generation mismatch")
+    return cuts
 
 
 def adjudication(db, scope, req, prop, mission, profile, pins):
@@ -314,7 +399,7 @@ def adjudication(db, scope, req, prop, mission, profile, pins):
     need(sha(canon(basis)) == pin(verdict["basis_digest"]), "verdict basis mismatch")
     fields(v, dict(basis, schema="syneqis-arbiter-verdict/v1", actor=verdict["actor"],
                    basis_sha256=pin(verdict["basis_digest"]), **result), exact=True)
-    return team | actors, pin(council["digest"])
+    return team | actors, pin(council["digest"]), verdict["position"], v["policy_revision"]
 
 
 def request_record(db, scope, target, entries):
@@ -384,19 +469,27 @@ def file_digest(fd, size):
     return hasher.hexdigest()
 
 
-def verify(snapshot, scope, target, count, tip, snapshot_pin=None):
+def verify(snapshot, scope, target, count, tip, snapshot_pin=None, proposal_basis_pin=None,
+           activations=None, activations_pin=None, segment_pin=None):
+    if segment_pin is not None:
+        digest_text(segment_pin)
+    if proposal_basis_pin is not None:
+        digest_text(proposal_basis_pin)
+    receipts = activation_receipts(activations, activations_pin)
     digest_text(target)
     digest_text(tip)
     if snapshot_pin is not None:
         digest_text(snapshot_pin)
-    need(type(count) is int and 1 <= count <= MAX_SEQUENCE, "checkpoint out of range")
+    need(type(count) is int and count >= 1, "checkpoint out of range")
+    need(count <= MAX_SEQUENCE, "LIMIT: ledger observation capacity exceeded")
     need(all(type(x) is str and 0 < len(x.encode()) <= 256 for x in scope.values()), "invalid scope")
     path = Path(snapshot).absolute()
     with contextlib.ExitStack() as stack:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         stack.callback(os.close, fd)
         info = os.fstat(fd)
-        need(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_FILE, "snapshot size or type invalid")
+        need(stat.S_ISREG(info.st_mode) and info.st_size > 0, "snapshot size or type invalid")
+        need(info.st_size <= MAX_FILE, "LIMIT: snapshot observation capacity exceeded")
         for suffix in ("-wal", "-journal"):
             try:
                 size = Path(str(path) + suffix).lstat().st_size
@@ -420,7 +513,6 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None):
              and version in (5, 6, 7, 8, 9, 10), "unsupported snapshot schema")
         actual = {r["name"] for r in db.execute("PRAGMA main.table_list")
                   if r["type"] == "table" and r["strict"] == 1}
-        need(TABLES <= actual, "unsupported snapshot tables")
         if version >= 7:
             need({"release_reservations","release_publications","release_attempts"} <= actual, "unsupported release schema")
         if version >= 8:
@@ -430,15 +522,24 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None):
                   "adaptation_attempts"} <= actual, "unsupported adaptation schema")
         if version >= 10:
             need("briefing_recipient_events" in actual, "unsupported briefing receipt schema")
-        for table in TABLES:
+        required = TABLES | ({"adjudication_policy_attempts", "authority_policies"} if receipts is not None else set())
+        need(required <= actual, "unsupported snapshot tables")
+        for table in required:
             need(not any(c["hidden"] for c in db.execute(f"PRAGMA main.table_xinfo({table})")),
                  "unsupported table columns")
-        entries = checkpoint(db, scope, target, count, tip)
+        entries, segments = checkpoint(db, scope, target, count, tip, segment_pin)
         req = request_record(db, scope, target, entries)
         last_ready = max(e["authority_position"] for e in entries if e["event"] in
                          ("APPROVAL_REQUESTED", "APPROVED", "LOCAL_RECORD_WRITTEN"))
-        prop, mission, profile, pins = proposal_record(db, scope, req, last_ready)
-        team, council = adjudication(db, scope, req, prop, mission, profile, pins)
+        prop, mission, profile, pins = proposal_record(db, scope, req, last_ready, proposal_basis_pin)
+        team, council, verdict_at, revision = adjudication(db, scope, req, prop, mission, profile, pins)
+        if receipts is not None:
+            cuts = activation_history(db, scope, receipts)
+            # Policy revision is monotone. Check both ends of the interval
+            # covering all transitions requiring an active approval basis.
+            need(sum(cut < verdict_at for cut in cuts) == revision
+                 and sum(cut < last_ready for cut in cuts) == revision,
+                 "policy inactive at verdict or subsequent use")
         effect = transitions(db, req, team, entries, mission, profile)
         final = os.fstat(fd)
         need(os.path.samestat(final, os.stat(path, follow_symlinks=False)), "snapshot replaced while reading")
@@ -449,8 +550,17 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None):
                     council_sha256=council, evidence_sha256=list(pins.values()),
                     action_sha256=pin(req["action_digest"]), effect_sha256=effect,
                     effect_count=int(effect is not None), state=entries[-1]["event"], sequence=count, tip_sha256=tip)
+        if segment_pin is not None:
+            observation["ledger_segments_sha256"] = segments
         if snapshot_pin is not None:
             observation["snapshot_sha256"] = snapshot_pin
+        if proposal_basis_pin is not None:
+            observation["proposal_basis_sha256"] = proposal_basis_pin
+        if receipts is not None:
+            observation["policy_activations_sha256"] = activations_pin
+            observation["policy_revision_at_submission"] = sum(cut < prop["submitted_at"] for cut in cuts)
+            observation["policy_revision_at_verdict"] = revision
+            observation["policy_checked_through"] = last_ready
         return observation
 
 
@@ -460,10 +570,16 @@ def main():
         parser.add_argument("--" + key, required=True)
     parser.add_argument("--sequence", type=int, required=True)
     parser.add_argument("--snapshot-sha256", help="independently retained digest of the entire closed SQLite file")
+    parser.add_argument("--segment-root-sha256", help="retained terminal ledger segment commitment")
+    parser.add_argument("--proposal-basis-sha256", help="retained mission and proposal basis commitment")
+    parser.add_argument("--policy-activations", help="canonical array of detached owner policy activation receipts")
+    parser.add_argument("--policy-activations-sha256", help="independently retained digest of the activation array")
     args = parser.parse_args()
     scope = dict(source_system=args.source_system, tenant=args.tenant, workspace=args.workspace)
     try:
-        result = verify(args.snapshot, scope, args.request_sha256, args.sequence, args.tip_sha256, args.snapshot_sha256)
+        result = verify(args.snapshot, scope, args.request_sha256, args.sequence, args.tip_sha256,
+                        args.snapshot_sha256, args.proposal_basis_sha256, args.policy_activations,
+                        args.policy_activations_sha256, args.segment_root_sha256)
     except (ValueError, OSError, sqlite3.Error, TypeError, KeyError, IndexError, RecursionError, OverflowError) as exc:
         print("Effect observation refused:", exc, file=sys.stderr)
         return 1

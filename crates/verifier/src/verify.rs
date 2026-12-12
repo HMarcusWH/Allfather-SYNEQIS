@@ -11,12 +11,13 @@ use syneqis_wire::{
     ReceiptInputs, RequiredLink, Status, Timestamp, Value, VerifierPolicy, WireRead, WireV1,
 };
 
+use crate::coverage::MemberIndex;
 use crate::error::{fault, shape};
 use crate::integrity::is_withheld;
 use crate::references::linked;
 use crate::{
     Api29768AFF84A6, Api45E7CC484F6F, Api4BEDA9D401F7, Api57473E71B434, Api73E38FA00F15,
-    Api75FC300C36DF, ApiC4D54B086349, ApiC9CB5F1064A2, NativeWitnesses, VerifierV1,
+    Api75FC300C36DF, ApiC4D54B086349, NativeWitnesses, VerifierV1,
 };
 
 const POLICY_PIN: &str = "8fef4f22cc9924b16426d7019bbc1ae50bfa54efa0700807c3192613db90a122";
@@ -361,7 +362,8 @@ fn inspect(
     let manifest = decoded(package.manifest()).map_err(package_failure)?;
     let scope = field(&manifest, "scope").map_err(package_failure)?;
     let typed_scope = crate::references::scope_value(scope).map_err(package_failure)?;
-    let mut reference_checks = VerifierV1::check_references(package, &typed_scope).map_err(package_failure)?;
+    let members = MemberIndex::new(package);
+    let mut reference_checks = members.reference_checks(&typed_scope).map_err(package_failure)?;
     let manifest_id = string(field(&manifest, "expected_set_id").map_err(package_failure)?).map_err(package_failure)?;
     let expected_id = string(field(&prepared.expected, "set_id").map_err(parse_failure)?).map_err(parse_failure)?;
     let manifest_expected = read_digest(field(&manifest, "expected_set_digest").map_err(package_failure)?).map_err(package_failure)?;
@@ -385,7 +387,7 @@ fn inspect(
     };
     let trust_check = VerifierV1::check_trust(package.manifest(), expected, trust, policy, at).map_err(parse_failure)?;
     let trusted = matches!(trust_check.status, Status::Valid);
-    let coverage = VerifierV1::compare_expected(expected, package, &[]).map_err(parse_failure)?;
+    let coverage = members.compare(expected, &[]).map_err(parse_failure)?;
     let link = profile_link(prepared, package, policy).map_err(|_| invalid("PROFILE", "COVERAGE"))?
         .ok_or_else(|| invalid("PROFILE", "COVERAGE"))?;
     demand(coverage.unexpected.is_empty() && (!coverage.missing.is_empty() || link), "PROFILE", "COVERAGE")?;
@@ -422,7 +424,14 @@ fn inspect(
 }
 
 impl Api29768AFF84A6 for VerifierV1 {
-    fn verify_bundle(package: &FrozenPackage, expected: &ExpectedSet, trust: Option<&HandoffTrust>, policy: &VerifierPolicy, disclosure: &DisclosurePolicy, _witnesses: &NativeWitnesses, at: &Timestamp, verifier: &Id) -> Outcome<Receipt> {
+    fn verify_bundle(package: &FrozenPackage, expected: &ExpectedSet, trust: Option<&HandoffTrust>, policy: &VerifierPolicy, disclosure: &DisclosurePolicy, witnesses: &NativeWitnesses, at: &Timestamp, verifier: &Id) -> Outcome<Receipt> {
+        // The fixed four-check profile has no native evidence fields. Never
+        // discard supplied witnesses while returning a successful receipt.
+        if !witnesses.inputs.is_empty() || !witnesses.journal_anchors.is_empty()
+            || !witnesses.ledger_anchors.is_empty()
+        {
+            return Err(fault(FaultCode::Unsupported));
+        }
         let prepared = prepare(expected, policy, disclosure, at).map_err(|failure| failure.fault)?;
         inspect(package, expected, policy, at, verifier, &prepared, TrustInput::Provided(trust))
             .map(|inspection| inspection.receipt).map_err(|failure| failure.fault)
@@ -615,7 +624,8 @@ fn verify_n10(argv: &[String], corrected:bool) -> VerifyResult<(u8, Vec<u8>)> {
         .map_err(package_failure)?;
     demand(permitted, "DISCLOSURE_FIELDS", "POLICY")?;
     let mut integrity = VerifierV1::check_disclosed_bytes(&package).map_err(package_failure)?;
-    let mut references = VerifierV1::check_references(&package, &scope).map_err(package_failure)?;
+    let members = MemberIndex::new(&package);
+    let mut references = members.reference_checks(&scope).map_err(package_failure)?;
     // An omission is counted as withheld only when the exact, independently
     // pinned manifest identifies it. Do not remove it from the denominator.
     let mut omissions = Vec::new();
@@ -630,12 +640,12 @@ fn verify_n10(argv: &[String], corrected:bool) -> VerifyResult<(u8, Vec<u8>)> {
                 reference: Some(reference), detail: "Record withheld by the frozen audience policy.".to_owned(),
                 affected_predicates: Vec::new() }) });
     }
-    let coverage = VerifierV1::compare_expected(&expected, &package, &omissions).map_err(parse_failure)?;
+    let coverage = members.compare(&expected, &omissions).map_err(parse_failure)?;
     demand(coverage.expected.len() == 3 && coverage.present.len() == count
         && coverage.withheld.len() == 3 - count && omissions.len() == 3 - count
         && coverage.missing.is_empty() && coverage.unexpected.is_empty() && coverage.unresolved.is_empty(),
         "PROFILE", "COVERAGE")?;
-    let linked_checkpoint = package.members().iter().find(|member| member.identity().same_identity(&policy.required_link.from))
+    let linked_checkpoint = members.get(&policy.required_link.from)
         .map(|member| decoded(member.envelope()).and_then(|row| linked(&row, &policy.required_link.to)))
         .transpose().map_err(package_failure)?.unwrap_or(false);
     demand(linked_checkpoint == (count == 3), "PROFILE", "COVERAGE")?;

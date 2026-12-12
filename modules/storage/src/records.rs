@@ -145,6 +145,7 @@ impl RecordStore {
         }
         transaction(&mut self.db, "BEGIN IMMEDIATE", |db| {
             let mut counts = ImportCounts::default();
+            let mut available = None;
             for record in records {
                 let key = NativeRef::try_from_wire(record.reference, limits)?;
                 if let Some(existing) = get(db, &key)? {
@@ -154,6 +155,12 @@ impl RecordStore {
                     }
                     counts.existing += 1;
                 } else {
+                    // Charge only new revisions under the writer lock. An
+                    // exact retry remains possible even at full capacity.
+                    if available.is_none() {
+                        available = Some(checkpoint::available(db)?);
+                    }
+                    available.as_mut().ok_or_else(storage)?.take(record)?;
                     insert(db, &key, record.reference, record.payload)?;
                     counts.inserted += 1;
                 }
@@ -172,7 +179,12 @@ impl RecordStore {
     }
 }
 
-fn insert(db: &mut SqliteSession, key: &NativeRef, reference: &[u8], payload: &[u8]) -> Outcome<()> {
+fn insert(
+    db: &mut SqliteSession,
+    key: &NativeRef,
+    reference: &[u8],
+    payload: &[u8],
+) -> Outcome<()> {
     db.execute(
         "INSERT INTO native_revisions (identity, original_reference, reference_sha256, payload, payload_sha256) VALUES (?, ?, ?, ?, ?)",
         &[
@@ -206,6 +218,24 @@ fn get(db: &mut SqliteSession, key: &NativeRef) -> Outcome<Option<StoredRecord>>
 }
 
 fn read(db: &mut SqliteSession, predicate: &str, key: SqlValue) -> Outcome<Option<StoredRecord>> {
+    let mut records = read_page(db, predicate, key)?;
+    if records.len() > 1 {
+        return Err(storage());
+    }
+    Ok(records.pop())
+}
+
+// Each row holds at most three one-MiB fields plus hashes. Eight rows
+// including hex framing fit the session limit even for maximal payloads.
+fn page_after(db: &mut SqliteSession, position: i64) -> Outcome<Vec<StoredRecord>> {
+    read_page(
+        db,
+        "WHERE position > ?1 ORDER BY position LIMIT 8",
+        SqlValue::Integer(position),
+    )
+}
+
+fn read_page(db: &mut SqliteSession, predicate: &str, key: SqlValue) -> Outcome<Vec<StoredRecord>> {
     // Bound every data column in SQLite before it enters the subprocess pipe.
     // SQLite returns NULL for an oversized value, which fails row decoding.
     let hard = Limits::hard();
@@ -218,10 +248,12 @@ fn read(db: &mut SqliteSession, predicate: &str, key: SqlValue) -> Outcome<Optio
         CASE WHEN length(payload_sha256) = 32 THEN payload_sha256 END
         FROM native_revisions {predicate}"
     );
-    let mut rows = db.execute(&sql, &[key, SqlValue::Integer(hard.object_bytes as i64)])?;
-    let Some(row) = rows.pop() else {
-        return Ok(None);
-    };
+    let rows = db.execute(&sql, &[key, SqlValue::Integer(hard.object_bytes as i64)])?;
+    rows.into_iter().map(decode_row).collect()
+}
+
+fn decode_row(row: Vec<SqlValue>) -> Outcome<StoredRecord> {
+    let hard = Limits::hard();
     let Ok(
         [SqlValue::Integer(position), SqlValue::Blob(identity), SqlValue::Blob(reference), SqlValue::Blob(reference_hash), SqlValue::Blob(payload), SqlValue::Blob(payload_hash)],
     ) = <[SqlValue; 6]>::try_from(row)
@@ -229,17 +261,16 @@ fn read(db: &mut SqliteSession, predicate: &str, key: SqlValue) -> Outcome<Optio
         return Err(storage());
     };
     let checked = NativeRef::try_from_wire(&reference, &hard).map_err(|_| storage())?;
-    if !rows.is_empty()
-        || checked.canonical_wire_bytes() != identity
+    if checked.canonical_wire_bytes() != identity
         || position <= 0
         || RawDigest::of(&reference).as_bytes()[..] != reference_hash[..]
         || RawDigest::of(&payload).as_bytes()[..] != payload_hash[..]
     {
         return Err(storage());
     }
-    Ok(Some(StoredRecord {
+    Ok(StoredRecord {
         position,
         reference,
         payload,
-    }))
+    })
 }

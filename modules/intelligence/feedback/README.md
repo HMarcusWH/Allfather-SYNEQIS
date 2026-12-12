@@ -32,3 +32,25 @@ Reports are recomputed by exact journal position. Each counted head retains its 
 ## Retained files
 
 The output directory includes the briefing, native decision snapshot, both audience projections, `native-release.json`, `release-observation.json`, the two request and effect histories, `feedback.sqlite3` and all four reports. Recompute SHA-256 over the unchanged canonical report bytes when checking a retained digest. The fixture compares each report with the frozen outcomes register.
+
+## Replay a publication across the first review
+
+Run the following from the installation root to retain both native authority snapshots and inspect how the evidence changes.
+
+```sh
+work=$(mktemp -d)
+bin/syneqis-feedback --replay-upgrade --out "$work/feedback" > "$work/result.json"
+python3 -m json.tool "$work/feedback/publication-v9.json"
+python3 -m json.tool "$work/feedback/release-observation.json"
+```
+
+The native fixture publishes a briefing in SYNA 9 and closes its database before copying it. The first valid review upgrades the working database to SYNA 10 and records the review in the same transaction. The original snapshot stays unchanged. Retain both SHA-256 values from the result independently of the files.
+
+| Owner file | Pin in the result | Historical evidence |
+| --- | --- | --- |
+| `decision/publication-v9.sqlite3` | `publication_snapshot_sha256` | `publication-v9.json` verifies the original approved briefing, reservation, publication and projections. Recipient evidence is absent. |
+| `decision/authority.sqlite3` | `decision_snapshot_sha256` | `release-observation.json` verifies the same publication and the later review, reliance activation and withdrawal. |
+
+The effect checker replays the original request, sequence and ledger tip against each file. The fixture compares `written-effect-v9.json` and `denied-effect-v9.json` to their later counterparts, allowing only the snapshot digest to change. It also checks the publication receipt and both projections again against the original destination. Keep the owner directory private and in place. A publication-only observation cannot supply the recipient evidence required by a feedback basis.
+
+See the [observer compatibility matrix](../../release/README.md#supported-snapshot-versions) for supported versions. From the source checkout, run `SYNEQIS_BIN_DIR=/absolute/path/to/syneqis-product/bin python3 -B tests/test_upgrade_compatibility.py` to check the native transition, retained audit prefix, independent replay and refusal of crossed pins and misleading version declarations.
