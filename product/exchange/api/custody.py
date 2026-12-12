@@ -570,7 +570,7 @@ def retirement_cut(root, files, pin):
 
 def inspect(root, files, *, authority_pin=None, required_clients=(), handoff_pin=None, retirement_pin=None):
     handoff = handoff_pin is not None or not files.keys().isdisjoint(SNAPSHOTS | {HANDOFF_PLAN, "handoff/profile.json"})
-    retired = retirement_pin is not None or not files.keys().isdisjoint(RETIREMENT)
+    has_retirement = retirement_pin is not None or not files.keys().isdisjoint(RETIREMENT)
     exchange, tracks, queues, clients = [], {}, {}, {}
     track_paths, source_paths, histories = set(), set(), {}
     for key in sorted(files):
@@ -608,8 +608,8 @@ def inspect(root, files, *, authority_pin=None, required_clients=(), handoff_pin
     sources = {s["name"]: (s["size"], s["head"]) for s in report["sources"]}
     closed, scheduled = set(), set()
     for key in queues:
-        queues[key], retired = queue_cut(root / key, state, sources)
-        closed.update(retired)
+        queues[key], closed_paths = queue_cut(root / key, state, sources)
+        closed.update(closed_paths)
         if queues[key]["api"]:
             require(scheduled.isdisjoint(queues[key]["batches"]), "duplicate scheduled source")
             scheduled.update(queues[key]["batches"])
@@ -652,7 +652,7 @@ def inspect(root, files, *, authority_pin=None, required_clients=(), handoff_pin
     require(set(required_clients) <= seen, "missing required consumer")
     authority = authority_cut(root, authority_pin, install_pin) if "authority" in files or authority_pin is not None else None
     additional = {}
-    if handoff or retired:
+    if handoff or has_retirement:
         installation = (INSTALL / "install-manifest.json").read_bytes()
         require(hashlib.sha256(installation).hexdigest() == install_pin, "different originating installation")
         installed = json.loads(installation)["files"]
@@ -660,13 +660,13 @@ def inspect(root, files, *, authority_pin=None, required_clients=(), handoff_pin
         if handoff:
             projection._dependencies(INSTALL / "bin/syneqis-track-a-check", profile)
             programs.extend(["bin/syneqis-track-a", "bin/syneqis-cli", "share/syneqis/track-a/governance.py"])
-        if retired:
+        if has_retirement:
             programs.append("bin/syneqis-review-retire")
         for name in programs:
             require(hashlib.sha256((INSTALL / name).read_bytes()).hexdigest() == installed[name]["sha256"])
         if handoff:
             additional["handoff"] = handoff_cut(root, files, handoff_pin)
-        if retired:
+        if has_retirement:
             additional["retirement"] = retirement_cut(root, files, retirement_pin)
     return {"exchange": exchange[0], "tracks": tracks, "queues": queues, "clients": clients,
             "authority": authority, "install_sha256": install_pin, **additional}

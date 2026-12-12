@@ -156,6 +156,26 @@ class CoordinatedRecovery(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o400)
         self.command(*restore, *handoff, *retirement, refuse=True)
 
+    def test_stopped_empty_queue_keeps_retirement_verification(self):
+        worker = self.binary / "syneqis-exchange-worker"
+        queue = self.live / "queue"
+        subprocess.run([worker, "init", "--queue", queue, "--api-state", self.live / "api"],
+                       capture_output=True, check=True, timeout=30)
+        subprocess.run([worker, "stop", "--queue", queue], capture_output=True, check=True, timeout=30)
+        retirement = self.retire()
+        (self.live / "handoff").rename(self.root / "selected")
+        backup = ["backup", "--closed", "--root", self.live, "--out", self.archive]
+        self.command(*backup, retirement[0], "0" * 64, refuse=True)
+        self.assertFalse(self.archive.exists())
+        result = json.loads(self.command(*backup, *retirement))
+        self.assertEqual(result["retirement"]["receipt_sha256"], retirement[1])
+        self.assertEqual(result["schema"], custody.COORDINATED)
+        restore = ["restore", "--closed", "--archive", self.archive, "--sha256", result["manifest_sha256"],
+                   "--out", self.restored]
+        self.command(*restore, refuse=True)
+        self.assertFalse(self.restored.exists())
+        self.assertEqual(json.loads(self.command(*restore, *retirement))["retirement"], result["retirement"])
+
     def test_handoff_plan_covers_exchange_and_prevents_manifest_downgrade(self):
         flags = self.approve()
         custody.store.revoke(self.live / "api", "a")
