@@ -2,6 +2,7 @@
 """Run the offline Track A capture and deliver its versioned evidence to a local inbox."""
 import argparse
 from contextlib import ExitStack, closing
+import fcntl
 import hashlib
 import json
 import os
@@ -24,6 +25,9 @@ CHECK = BIN / "syneqis-track-a-check" if INSTALLED else HERE / "check.py"
 sys.path.insert(0, str(SHARE))
 import recipient
 
+ROLES = frozenset({"grant", "owner", "lifecycle", "observer", "review", "ledger"})
+SCENARIOS = ("allow", "refuse", "revoked", "in-flight")
+
 
 def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
@@ -39,11 +43,24 @@ def write(path, value):
         file.flush()
         os.fsync(file.fileno())
         os.link(file.name, path)
-    fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+    sync_directory(path.parent)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def retain(path, value):
+    """Only an exact prior publication can be reused after interruption."""
+    if path.is_file() and not path.is_symlink():
+        if path.read_bytes() != encode(value):
+            raise ValueError(f"changed observation {path.name}")
+    else:
+        write(path, value)
 
 
 def native(*args):
@@ -137,7 +154,16 @@ def capture(root, label, scenario, profile):
     if snapshot.read_bytes() != again.read_bytes() or grant_state(store) != lifecycle[-1]["state"]:
         raise ValueError("retry changed the source cut")
     observer = {"window": "START_THROUGH_RETRY_EXIT", "first": events, "retry": retry}
-    write(root / "callback.json", observer)
+    # This boundary is after both child exits. No resumed projection dispatches
+    # a callback or fabricates a zero-call observation from an unfinished run.
+    completed = {"label": label, "scenario": scenario, "profile": sha(encode(profile)),
+                 "observer": observer, "lifecycle": lifecycle, "facts": facts,
+                 "snapshot": sha(snapshot.read_bytes()), "ledger": source_ledger(store)}
+    write(root / "observed.json", completed)
+    return reconstruct(root, label, scenario, profile)
+
+
+def source_ledger(store):
     # Independently read the persisted bytes and columns. A wire native_digest
     # alone only commits to the whole request in the historical fixture.
     ledger = []
@@ -147,7 +173,29 @@ def capture(root, label, scenario, profile):
         row["previous"] = previous
         previous = sha(encode(row))
         ledger.append(row)
-    write(root / "ledger.json", ledger)
+    return ledger
+
+
+def reconstruct(root, label, scenario, profile):
+    record = json.loads((root / "observed.json").read_bytes())
+    store = root / "source.sqlite"
+    snapshot = root / "initial.json"
+    case = profile["cases"][scenario]
+    lifecycle, observer, ledger = record["lifecycle"], record["observer"], record["ledger"]
+    facts = record["facts"]
+    initial = lifecycle[0]["state"]
+    if (record["label"] != label or record["scenario"] != scenario or
+            record["profile"] != sha(encode(profile)) or
+            any(sha(p.read_bytes()) != record["snapshot"] for p in (snapshot, root / "retry.json")) or
+            encode(source_ledger(store)) != encode(ledger) or grant_state(store) != lifecycle[-1]["state"]):
+        raise ValueError("execution changed after observation")
+    before = json.loads((root / "before.json").read_bytes())
+    owner = before["owner"]
+    if before["grant"] != initial or before["request"] != facts["incoming_request"]:
+        raise ValueError("initial evidence changed")
+    previous = sha(encode(ledger[-1]))
+    retain(root / "callback.json", observer)
+    retain(root / "ledger.json", ledger)
     request = facts["incoming_request"]
     scope = dict(facts["scope"], workspace=request["workspace"])
     identity = {k: scope[k] for k in ("source_system", "tenant", "workspace")}
@@ -158,15 +206,24 @@ def capture(root, label, scenario, profile):
                                 "expected_stage": "ACCEPT" if case["calls"] else "SCOPE_CHECK",
                                 "required_links": []}],
                 "required_predicates": [], "observer_id": "track-a-lab", "freeze_time": profile["clock"]}
-    write(root / "expected.json", expected)
-    write(root / "policy.json", profile["disclosure"])
+    retain(root / "expected.json", expected)
+    retain(root / "policy.json", profile["disclosure"])
     bundle = root / "wire"
-    exported = native("export", "--snapshot", snapshot, "--expected", root / "expected.json",
-                      "--disclosure", root / "policy.json", "--out", bundle)
-    manifest = json.loads((bundle / "manifest.json").read_bytes())
-    if exported["bundle_digest"]["hex"] != sha(encode(manifest)):
-        raise ValueError("manifest mismatch")
-    records = [json.loads((bundle / m["path"]).read_bytes()) for m in manifest["members"]]
+    # Regenerate from the checked cut in isolation. Never follow member paths
+    # supplied by a partial or substituted operator copy.
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        rebuilt = Path(temp) / "wire"
+        exported = native("export", "--snapshot", snapshot, "--expected", root / "expected.json",
+                          "--disclosure", root / "policy.json", "--out", rebuilt)
+        manifest = json.loads((rebuilt / "manifest.json").read_bytes())
+        if exported["bundle_digest"]["hex"] != sha(encode(manifest)):
+            raise ValueError("manifest mismatch")
+        records = [json.loads((rebuilt / m["path"]).read_bytes()) for m in manifest["members"]]
+        if bundle.exists():
+            if bundle.is_symlink() or inventory(rebuilt) != inventory(bundle):
+                raise ValueError("wire projection changed")
+        else:
+            rebuilt.rename(bundle)
     review = {"identity": facts["synthetic_source_review_id"], "role": "SYNTHETIC_REVIEW",
               "reviewer": profile["source_reviewer"], "request": identity, "ledger_head": previous}
     for entry in lifecycle:
@@ -178,6 +235,16 @@ def capture(root, label, scenario, profile):
             "journal": {"manifest": manifest, "records": records, "expected": expected},
             "witnesses": {"owner": owner, "grant": initial, "lifecycle": lifecycle, "ledger": ledger,
                           "observer": observer, "review": review}}
+
+
+def inventory(root):
+    digests = {}
+    for path in root.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError("unexpected projection entry")
+        if path.is_file():
+            digests[str(path.relative_to(root))] = sha(path.read_bytes())
+    return digests
 
 
 def attest(packet):
@@ -250,32 +317,136 @@ def project(root, label, withheld, revision, previous, pin):
             "profile": source["profile"], "intake": receipt["intake"]}
 
 
+def read_plan(path, pin):
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate plan field")
+        return dict(pairs)
+
+    with path.open("rb") as stream:
+        raw = stream.read(32769)
+    if len(raw) > 32768 or sha(raw) != pin:
+        raise ValueError("plan digest or length differs")
+    plan = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    if (not isinstance(plan, dict) or set(plan) != {"schema", "jobs"}
+            or plan["schema"] != "track-a/plan/1" or not isinstance(plan["jobs"], list)
+            or not 1 <= len(plan["jobs"]) <= 32):
+        raise ValueError("invalid pilot plan")
+    names = set()
+    for job in plan["jobs"]:
+        if (not isinstance(job, dict) or set(job) != {"id", "scenario", "withhold"}
+                or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", job["id"]) or job["id"] in names
+                or job["scenario"] not in SCENARIOS or not isinstance(job["withhold"], list)
+                or len(job["withhold"]) != len(set(job["withhold"]))
+                or not set(job["withhold"]) <= ROLES):
+            raise ValueError("invalid or duplicate pilot job")
+        names.add(job["id"])
+    return plan["jobs"]
+
+
+def run_plan(root, path, pin):
+    """One bounded local scheduling pass, safe to resume with the original plan."""
+    jobs = read_plan(path, pin)
+    root.mkdir(exist_ok=True, mode=0o700)
+    with (root / "worker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        binding = root / "plan.json"
+        if not binding.exists() and any(p.name != "worker.lock" for p in root.iterdir()):
+            raise ValueError("supply a fresh plan directory")
+        retain(binding, {"plan_sha256": pin, "jobs": jobs})
+        return run_jobs(root, jobs, pin)
+
+
+def run_jobs(root, jobs, pin):
+    outbox, inbox = root / "outbox.sqlite", root / "inbox.sqlite"
+    profile = json.loads((SHARE / "profile.json").read_bytes())
+    # A reservation is durable before the native process starts, including
+    # when capture has not yet created the case directory.
+    state = root / ".reservations"
+    state.mkdir(mode=0o700, exist_ok=True)
+    sync_directory(root)
+    results = []
+    for job in jobs:
+        label, scenario, withheld = job["id"], job["scenario"], job["withhold"]
+        folder = root / label
+        ticket = state / (label + ".json")
+        if state.is_symlink() or folder.is_symlink() or ticket.is_symlink():
+            raise ValueError("invalid pilot path")
+        if not ticket.exists():
+            if folder.exists():
+                raise ValueError("unreserved source directory")
+            write(ticket, job)
+            row = start(root, label, scenario, withheld)
+        else:
+            retain(ticket, job)
+            if not (folder / "observed.json").is_file():
+                results.append({"id": label, "state": "RECONCILE", "calls": None})
+                continue
+            original = reconstruct(folder, label, scenario, profile)
+            anchors = attest(original)
+            retain(folder / "original.json", {"source": original, "anchors": anchors})
+            row = project(root, label, withheld, 1, None, sha(encode(anchors)))
+        results.append(dict(row, state="QUEUED"))
+    scheduled = {r["id"]: r["intent"] for r in results if "intent" in r}
+    if scheduled:
+        with recipient.connection(outbox, False) as db:
+            queued = dict(db.execute("SELECT subject,intent FROM versions WHERE revision=1"))
+            if queued != scheduled or db.execute("SELECT 1 FROM versions WHERE revision<>1").fetchone():
+                raise ValueError("unexpected outbox revision")
+        recipient.transfer(outbox, inbox, check)
+        received = recipient.status(inbox)
+        if len(received) != len(scheduled) or {r["id"]: r["intent"] for r in received} != scheduled:
+            raise ValueError("inbox disagrees with plan")
+        acks = {r["id"]: r["ack_sha256"] for r in received}
+        for row in results:
+            if row["state"] == "QUEUED":
+                row.update(state="ACKNOWLEDGED", ack_sha256=acks[row["id"]])
+    return {"plan_sha256": pin, "jobs": results, "complete": len(scheduled) == len(jobs),
+            "partner_assessment": "NOT_ASSESSED", "authority_granted": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("demo", "capture", "project", "deliver", "status", "review", "report"):
+    for name in ("demo", "capture", "project", "deliver", "status", "review", "report", "claims", "rely", "run"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--work", type=Path, required=True)
-        if name in ("capture", "project", "review"):
+        if name == "run":
+            cmd.add_argument("--plan", type=Path, required=True)
+            cmd.add_argument("--plan-sha256", required=True)
+        if name in ("report", "status", "claims"):
+            cmd.add_argument("--as-of", type=int)
+        if name in ("capture", "project", "review", "rely"):
             cmd.add_argument("--id", required=True)
         if name in ("capture", "project"):
             cmd.add_argument("--withhold", action="append", default=[],
-                             choices=["grant", "owner", "lifecycle", "observer", "review", "ledger"])
+                             choices=sorted(ROLES))
         if name == "capture":
-            cmd.add_argument("--scenario", required=True, choices=["allow", "refuse", "revoked", "in-flight"])
+            cmd.add_argument("--scenario", required=True, choices=SCENARIOS)
         if name == "project":
             cmd.add_argument("--revision", required=True, type=int)
             cmd.add_argument("--previous")
             cmd.add_argument("--anchor-sha256", required=True)
-        if name == "review":
+        if name in ("review", "rely"):
             cmd.add_argument("--ack-sha256", required=True)
-            cmd.add_argument("--previous-review")
             cmd.add_argument("--actor", required=True)
             cmd.add_argument("--reason", required=True)
+        if name == "rely":
+            cmd.add_argument("--review-head", required=True)
+            cmd.add_argument("--previous-reliance")
+            cmd.add_argument("--action", required=True, choices=["RELY", "WITHDRAW"])
+        if name == "review":
+            cmd.add_argument("--previous-review")
             cmd.add_argument("--action", required=True, choices=["REVIEWED", "WITHDRAWN", "CHALLENGED"])
     args = parser.parse_args()
     root = args.work.resolve()
     outbox, inbox = root / "outbox.sqlite", root / "inbox.sqlite"
+    if args.command == "run":
+        result = run_plan(root, args.plan, args.plan_sha256)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["complete"] else 10
+    if args.command in ("capture", "project", "deliver") and (root / "plan.json").exists():
+        raise ValueError("use run with the pinned plan in this directory")
     if args.command == "demo":
         root.mkdir(mode=0o700)
         for label in ("allow", "refuse", "revoked", "in-flight", "missing-review"):
@@ -303,17 +474,22 @@ def main():
     elif args.command == "deliver":
         result = recipient.transfer(outbox, inbox, check)
     elif args.command == "status":
-        result = recipient.status(inbox)
+        result = recipient.status(inbox, args.as_of)
+    elif args.command == "claims":
+        result = recipient.claims(inbox, args.as_of)
+    elif args.command == "rely":
+        result = recipient.rely(inbox, args.id, args.ack_sha256, args.actor, args.action, args.reason,
+                                args.review_head, args.previous_reliance)
     elif args.command == "review":
         result = recipient.review(inbox, args.id, args.ack_sha256, args.actor, args.action, args.reason, args.previous_review)
     else:
-        print(recipient.render(inbox))
+        print(recipient.render(inbox, args.as_of))
         return
     print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"Local operation incomplete. Reconcile retained state before retry. {error}")
