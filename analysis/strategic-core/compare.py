@@ -144,10 +144,14 @@ def compare(plan_path, plan_pin, evidence_path, evidence_pin, predecessor=None):
         return report
     if prior is not None:
         changed = [key for key in ("objective", "constraints") if prior[key] != plan[key]]
+        old, new = set(prior["options"]), set(plan["options"])
+        if old != new:
+            changed.append("options")
+            report["option_changes"] = {"added": sorted(new - old), "removed": sorted(old - new)}
         if changed:
             report["status"] = "REOPEN_REQUIRED"
             report["gaps"] = [f"{key.upper()}_CHANGED" for key in changed]
-            report["previous"] = {key: prior[key] for key in ("objective", "constraints")}
+            report["previous"] = {key: prior[key] for key in ("objective", "constraints", "options")}
             return report
     alternatives, status, recommendation = rank(plan, measurements)
     return {**report, "status": status, "alternatives": alternatives, "recommendation": recommendation}

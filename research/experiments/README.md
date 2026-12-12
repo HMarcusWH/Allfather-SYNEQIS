@@ -26,3 +26,9 @@ each executed trial's observations and limits alongside its outcome. Selected
 fixture bindings on an executed trial also check the retained runner and input
 digests. An execution with no bound analytical dimensions reports those
 dimensions as `NOT_SELECTED`.
+
+## Read the denominator
+
+Use `coverage` on each dimension and on the whole report. For the selected fixture rows, `bound = observed + unobserved` and `selected = bound + binding_failed + unavailable`. `observed_failures` and `from_rejected_trials` overlap these counts. Check `distinct_observed_cases` when two fixture names point to the same trial, case and lane.
+
+`source_and_input` distinguishes a runner and input checked in the executed trial from pins declared only in the plan. `checked_observations` counts observations backed by those execution checks. The archived `OBSERVED` dimension status means at least one observation was available, subject to binding errors. `all_selected_observed` requires a nonempty selection in which every row was observed. Neither field requires a passing case. An empty fixture list gives zero observed cases even when all planned trials replay successfully.

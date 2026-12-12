@@ -12,3 +12,5 @@ syneqis-opica-compare --scope finite-count shared --claim-id finite-claim \
 ```
 
 `python3 -B research/opica/test_comparison.py --install /path/to/install --schema /path/to/research-result.schema.json` checks preserved inputs and assumptions, statement disagreement, repeated source refusal and scope refusal.
+
+The report compares the service and release, operation and revision, target, model, input and assumptions. Any changed field in this basis yields `INCOMPARABLE` with the affected names in `different_basis`. For matching bases, statement equality yields `AGREE` and inequality yields `DISAGREE`. Both reports remain in the output. Independent control of the two sources still needs external evidence.

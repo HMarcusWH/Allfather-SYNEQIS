@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 from typing import NamedTuple
 
@@ -385,6 +386,85 @@ def coverage_sample(verifier, full, root):
     return coverage(declared, observed)
 
 
+def effect_sample(directory, manifest_pin, revision, sample):
+    plan_path, plan_pin, snapshot = sample
+    plan = pinned_document(Path(plan_path), plan_pin)
+    require(plan["revision"] == revision and plan["install_manifest_sha256"] == manifest_pin,
+            "The local effect plan and core sample require the same installation")
+    manifest = pinned_document(directory / "install-manifest.json", manifest_pin)
+    command = "bin/syneqis-rfsa-local-effect"
+    model = "share/syneqis/rfsa/local-effect-model.json"
+    executable = directory / command
+    require(raw_sha(regular(executable, 1 << 20)) == exact_sha(manifest["files"][command]["sha256"]),
+            "Installed local effect witness differs")
+    model_pin = exact_sha(manifest["files"][model]["sha256"])
+    result = invoke(executable, "observe", "--model", directory / model, "--model-sha256", model_pin,
+                    "--plan", plan_path, "--plan-sha256", plan_pin, "--snapshot", snapshot)
+    require(result["schema"] == "syneqis-rfsa-local-effect-check/v1" and result["revision"] == revision
+            and result["model_sha256"] == model_pin and result["observation_plan_sha256"] == plan_pin
+            and result["snapshot_sha256"] == plan["snapshot_sha256"] and result["model"]["status"] == "FIXED_POINT_CHECKED",
+            "The local effect witness does not match the retained plan")
+    expected = {"written": 1, "denied": 0, "revoked": 0, "withheld": 0, "wrong_workspace": 0}
+    require(len(result["observations"]) == len(expected) and
+            {row["case"]: row["observed"]["effect_count"] for row in result["observations"]} == expected,
+            "Incomplete local effect sample")
+    return result
+
+
+def correspondence(report):
+    """Separate evidence for each scoped obligation from adoption and deployment."""
+    effects = report.get("local_effect")
+    rows = {}
+    for key, statement, source, residual in (
+        ("F1", "Owner epoch bounds the current session", ["authority_model", "authority"],
+         "Full capability mediation and credential custody"),
+        ("F2", "Exact approval precedes the synthetic record write", ["local_effect"],
+         "All other tools and effect paths"),
+        ("F3", "An exact retry preserves one record effect", ["local_effect"],
+         "Concurrent stores, crash and restore schedules"),
+        ("F4", "Session revocation and supersession block later session use", ["authority"],
+         "In-flight acceptance and downstream reliance"),
+        ("F5", "Both T04 projections reconcile to three source revisions", ["export"],
+         "Other source populations and disclosure policies"),
+        ("F6", "All four retained export traces have their expected verdict", ["coverage_observations"],
+         "Independent adoption of the violation predicate and completeness of the observer"),
+    ):
+        available = {name: raw_sha(canonical(report[name])) for name in source if report.get(name) is not None}
+        rows[key] = {"statement": statement, "observed_sha256": available, "residual": residual,
+                     "status": "BOUNDED_SAMPLE_OBSERVED" if len(available) == len(source) else "UNOBSERVED"}
+        if key in ("F2", "F3") and effects is not None:
+            rows[key]["model_sha256"] = effects["model_sha256"]
+            rows[key]["snapshot_sha256"] = effects["snapshot_sha256"]
+    return rows
+
+
+def review_basis(report):
+    host = os.uname()
+    return {"revision": report["revision"], "installation": report["install_manifest_sha256"],
+            "checker": report["checker_sha256"], "profile": report["profile_sha256"],
+            "effect_model": (report.get("local_effect") or {}).get("model_sha256"),
+            "host": {"os": host.sysname, "kernel": host.release, "machine": host.machine,
+                     "python": list(sys.version_info[:3]), "sqlite": sqlite3.sqlite_version},
+            "assumptions": ["trusted-local-filesystem", "trusted-clock", "serialized-local-state",
+                            "reviewer-retained-inputs"]}
+
+
+def review_status(report, previous=None):
+    reasons = []
+    missing = [k for k, row in report["correspondence"].items() if row["status"] == "UNOBSERVED"]
+    if missing:
+        reasons.append("MISSING_OBSERVATIONS")
+    if previous is not None:
+        require(previous.get("schema") == REPORT and previous.get("correspondence") == correspondence(previous),
+                "Prior report lacks matching scoped observations")
+        changes = [k for k, v in report["basis"].items() if previous["basis"].get(k) != v]
+        reasons.extend(k.upper() + "_CHANGED" for k in changes)
+        if previous["correspondence"] != report["correspondence"]:
+            reasons.append("OBSERVATIONS_CHANGED")
+    return {"current_reliance": "SUSPENDED_PENDING_REVIEW" if reasons else "NOT_ASSESSED",
+            "missing_obligations": missing, "review_reasons": reasons, "deployment": "NOT_ASSESSED"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", type=Path, default=Path(__file__).resolve().parents[1])
@@ -392,6 +472,10 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--profile-sha256", required=True)
+    parser.add_argument("--effect-sample", nargs=3, metavar=("PLAN", "PLAN_SHA256", "SNAPSHOT"),
+                        help="include the pinned local approval and effect observations for F2 and F3")
+    parser.add_argument("--prior-report", nargs=2, metavar=("REPORT", "SHA256"),
+                        help="compare this scoped correspondence with an independently retained report")
     args = parser.parse_args()
     try:
         require(pinned_document(args.profile, args.profile_sha256) == PROFILE, "Declared RFSA profile changed")
@@ -407,6 +491,18 @@ def main():
                   "install_manifest_sha256": args.install_manifest_sha256, "profile_sha256": args.profile_sha256,
                   "status": "BOUNDED_LOCAL_OBSERVATIONS_CHECKED", "authority_model": model, "authority": authority,
                   "export": export, "coverage_observations": observed, "formal_target_adoption": "D-013_OPEN"}
+        if args.effect_sample:
+            report["local_effect"] = effect_sample(args.install.resolve(), args.install_manifest_sha256,
+                                                   args.revision, args.effect_sample)
+        report["correspondence"] = correspondence(report)
+        report["basis"] = review_basis(report)
+        previous = None
+        if args.prior_report:
+            prior_path, prior_pin = args.prior_report
+            previous = pinned_document(Path(prior_path), prior_pin)
+            require(isinstance(previous, dict) and isinstance(previous.get("basis"), dict), "Invalid prior basis")
+            report["prior_report_sha256"] = prior_pin
+        report["review"] = review_status(report, previous)
         print(canonical(report).decode("ascii"))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error, subprocess.SubprocessError) as error:
         parser.exit(20, f"{error}\n")

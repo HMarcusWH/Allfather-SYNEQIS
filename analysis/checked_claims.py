@@ -44,7 +44,7 @@ def parse(raw):
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
 
 
-def read(path, expected=None):
+def read_pinned(path, expected=None):
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
     with os.fdopen(os.open(path, flags), "rb") as file:
         info = os.fstat(file.fileno())
@@ -53,9 +53,20 @@ def read(path, expected=None):
         raw = file.read(OBJECT_LIMIT + 1)
     if len(raw) != info.st_size:
         raise ValueError("Analytical object changed")
-    if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
-        raise ValueError("Analytical object does not match the R00 receipt")
-    return parse(raw)
+    pin = hashlib.sha256(raw).hexdigest()
+    if expected is not None and pin != expected:
+        raise ValueError("Analytical object does not match the retained digest")
+    return parse(raw), pin
+
+
+def read(path, expected=None):
+    return read_pinned(path, expected)[0]
+
+
+def commitment(value):
+    """Hash the canonical JSON subset admitted by the analytical profiles."""
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
 
 
 def scope(value):
@@ -88,6 +99,9 @@ def load_claim(checker, bundle, catalogue_pin, report_pin):
     report = read(bundle / "report.json", report_pin)
     if report["output"] is None:
         raise RejectedClaim("R00_CLAIM_OUTPUT_MISSING")
+    policy_pin = raw_digest(report["policy"])
+    policy = closed(read(bundle / "payloads" / policy_pin, policy_pin),
+                    ("type", "model", "operation_revision", "declared_input", "assumptions"))
     output_pin = raw_digest(report["output"])
     claim = closed(read(bundle / "payloads" / output_pin, output_pin), ("schema", "claim_id", "scope", "statement"))
     statement = claim["statement"]
@@ -100,6 +114,8 @@ def load_claim(checker, bundle, catalogue_pin, report_pin):
         "catalogue_wire": catalogue_pin, "report_raw": report_pin,
         "request_wire": digest(comparison["request_wire"]), "result_wire": digest(comparison["result_wire"]),
         "checker_source_raw": raw_digest(report["checker_source"]),
+        "policy_raw": policy_pin, "input_raw": raw_digest(report["input"]),
+        "target_raw": raw_digest(report["target"]), "model_raw": raw_digest(policy["model"]["digest"]),
     }
 
 

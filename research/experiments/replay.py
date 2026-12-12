@@ -162,26 +162,55 @@ def replay_trial(binary, database, plan, trial):
 
 def fixture_result(fixture, trial):
     if trial["status"] != "REPLAYED":
-        return {**fixture, "status": "TRIAL_UNAVAILABLE"}
-    case = next((row for row in trial["comparison"]["cases"] if row["id"] == fixture["case"]), None)
+        return {**fixture, "status": "TRIAL_UNAVAILABLE", "source_and_input": "UNAVAILABLE"}
+    row = {**fixture, "status": "FIXTURE_BINDING_FAILED", "source_and_input": "PLAN_ONLY",
+           "trial_outcome": trial["comparison"]["outcome"]}
+    case = next((c for c in trial["comparison"]["cases"] if c["id"] == fixture["case"]), None)
     if case is None:
-        return {**fixture, "status": "FIXTURE_BINDING_FAILED"}
-    observed = case[fixture["lane"]]
-    if observed.get("stdout_sha256") != fixture["stdout_sha256"]:
-        return {**fixture, "status": "FIXTURE_BINDING_FAILED"}
+        return row
     if "execution" in trial:
         execution = trial["execution"]
         probe = execution["lanes"][fixture["lane"]][execution["cases"][fixture["case"]]]
         if (probe["input_sha256"], execution["runner_sha256"]) != (fixture["input_sha256"], fixture["source_sha256"]):
-            return {**fixture, "status": "FIXTURE_BINDING_FAILED"}
+            return {**row, "source_and_input": "MISMATCH"}
+        row["source_and_input"] = "CHECKED_EXECUTION"
+    observed = case[fixture["lane"]]
+    row["case_status"] = observed.get("status")
+    if observed.get("stdout_sha256") != fixture["stdout_sha256"]:
+        return row
     if fixture["stdout_sha256"] is None:
-        status = "UNOBSERVED" if observed.get("status") == "UNOBSERVED" else "FIXTURE_BINDING_FAILED"
-    else:
-        status = "OBSERVED"
-    return {**fixture, "status": status, "case_status": observed.get("status")}
+        if row["case_status"] == "UNOBSERVED":
+            row["status"] = "UNOBSERVED"
+    elif row["case_status"] in ("MATCH", "MISMATCH", "WRONG_EXIT", "INVALID_OUTPUT"):
+        row["status"] = "OBSERVED"
+    return row
+
+
+def coverage(rows):
+    observed = [r for r in rows if r["status"] == "OBSERVED"]
+    unobserved = sum(r["status"] == "UNOBSERVED" for r in rows)
+    # Counts refer to fixture bindings. A repeated observation cited by two
+    # fixture IDs is still only one observed trial/case/lane.
+    return {
+        "selected": len(rows), "observed": len(observed), "unobserved": unobserved,
+        "bound": len(observed) + unobserved,
+        "binding_failed": sum(r["status"] == "FIXTURE_BINDING_FAILED" for r in rows),
+        "unavailable": sum(r["status"] == "TRIAL_UNAVAILABLE" for r in rows),
+        "observed_failures": sum(r["case_status"] != "MATCH" for r in observed),
+        "from_rejected_trials": sum(r.get("trial_outcome") == OUTCOMES[1] for r in rows),
+        "checked_observations": sum(r["source_and_input"] == "CHECKED_EXECUTION" for r in observed),
+        "distinct_observed_cases": len({(r["trial"], r["case"], r["lane"]) for r in observed}),
+        "all_selected_observed": bool(rows) and len(observed) == len(rows),
+    }
 
 
 def experiment_report(plan, pin, replayed):
+    expected = [(t["id"], t["record_sha256"]) for t in plan["trials"]]
+    require([(r["id"], r["record_sha256"]) for r in replayed] == expected, "Different ordered trial population")
+    for row in replayed:
+        require(row["status"] == "REPLAY_FAILED" and "comparison" not in row
+                or row["status"] == "REPLAYED" and row["comparison"]["outcome"] in OUTCOMES,
+                "Invalid replay status")
     indexed = {trial["id"]: trial for trial in replayed}
     fixtures = [fixture_result(fixture, indexed[fixture["trial"]]) for fixture in plan["fixtures"]]
     dimensions = {}
@@ -193,7 +222,7 @@ def experiment_report(plan, pin, replayed):
             status = "OBSERVED"
         else:
             status = "UNOBSERVED" if selected else "NOT_SELECTED"
-        dimensions[dimension] = {"status": status, "fixtures": selected}
+        dimensions[dimension] = {"status": status, "fixtures": selected, "coverage": coverage(selected)}
     counts = {outcome: sum(row.get("comparison", {}).get("outcome") == outcome for row in replayed) for outcome in OUTCOMES}
     counts["REPLAY_FAILED"] = sum(row["status"] == "REPLAY_FAILED" for row in replayed)
     complete = not counts["REPLAY_FAILED"] and all(
@@ -203,6 +232,7 @@ def experiment_report(plan, pin, replayed):
         "schema": REPORT_SCHEMA, "experiment_id": plan["experiment_id"], "plan_sha256": pin,
         "tenant": plan["tenant"], "workspace": plan["workspace"], "comparison": plan["comparison"],
         "trials": replayed, "counts": counts, "dimensions": dimensions, "complete_replay": complete,
+        "coverage": coverage(fixtures),
     }
 
 

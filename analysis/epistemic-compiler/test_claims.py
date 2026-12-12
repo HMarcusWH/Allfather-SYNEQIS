@@ -1,6 +1,7 @@
 """Exercise the local or installed analytical commands with native R00 input checks."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -15,7 +16,7 @@ from finite_count import canonical, digest, example, wire, write_bundle
 
 
 def claim_bundle(folder, schema, claim_id, context, statement, checker, observation, *, status="CHECKED_SCOPED",
-                 input_count=2, assumptions=(), checker_source=None):
+                 input_count=2, assumptions=(), checker_source=None, model=None, target=None, operation_revision="1"):
     output = {"schema": "syneqis-analytical-claim/v1", "claim_id": claim_id,
               "scope": {"domain": "finite-count", "context": context}, "statement": statement}
     docs, blobs, _ = example(schema, output_bytes=512, output_value=canonical(output), status=status)
@@ -30,10 +31,19 @@ def claim_bundle(folder, schema, claim_id, context, statement, checker, observat
     request = docs["request"]
     request["input"]["digest"] = raw(canonical({"count": input_count}))
     policy = json.loads(blobs[request["policy"]["digest"]["hex"]])
-    policy.update(declared_input=request["input"], assumptions=list(assumptions))
+    if model is not None:
+        policy["model"]["digest"] = raw(model)
+    if target is not None:
+        request["target"]["digest"] = raw(target)
+        for key in ("report", "receipt"):
+            docs[key]["target"] = request["target"]["digest"]
+        docs["result"]["target_digest"] = request["target"]["digest"]
+    policy.update(declared_input=request["input"], assumptions=list(assumptions),
+                  operation_revision=operation_revision)
     request["policy"]["digest"] = raw(canonical(policy))
     input_pin = request["input"]["digest"]
-    docs["catalogue"]["entries"][0].update(checker=checker, checker_source=source)
+    docs["catalogue"]["entries"][0].update(checker=checker, checker_source=source,
+                                            operation_revision=operation_revision)
     docs["result"].update(checker_release=checker, receipt_refs=["sha256:" + obs["hex"]],
                           input_digest=input_pin, assumptions=list(assumptions))
     result_digest = wire(docs["result"])
@@ -97,6 +107,51 @@ def check(compose, project, schema, root):
         assert ("claim" in substituted_premises["alpha"]) == (reason == "DIFFERENT_VERSION")
     missing = run(compose, "--plan", plan, "--premise", "beta", *beta)
     assert missing["conclusions"][0]["unsupported_premises"] == {"alpha": "MISSING"}
+
+    # v2 pins the complete R00 evidence behind each observed result.
+    required = [{k: v for k, v in premises[x]["claim"].items() if k not in ("scope", "statement")}
+                for x in ("alpha", "beta")]
+    graph = {"schema": "syneqis-aec-plan/v2", "scope": premises["alpha"]["claim"]["scope"],
+             "audience": "internal", "conclusions": [{"id": "both", "requires": required},
+             {"id": "same-basis", "requires": required}, {"id": "second", "requires": required[1:]}]}
+    plan.write_bytes(canonical(graph))
+    plan_pin = hashlib.sha256(plan.read_bytes()).hexdigest()
+    run(compose, "--plan", plan, error="detached plan digest")
+    run(compose, "--plan", plan, "--plan-sha256", "0" * 64, error="retained digest")
+
+    def reviewed(submission, *flags, pin=plan_pin):
+        return run(compose, "--plan", plan, "--plan-sha256", pin, "--premise", "alpha", *submission,
+                   "--premise", "beta", *beta, *flags)
+
+    cold = reviewed(alpha)
+    assert cold["detached_pin_checked"] and cold["plan_sha256"] == plan_pin
+    assert cold["unique_conjunctions"] == 2 and cold["current_reliance"] == "NOT_ASSESSED"
+    first, alias, second = cold["conclusions"]
+    assert alias["conjunction_sha256"] == first["conjunction_sha256"]
+    assert all(x["status"] == "SUPPORTED" for x in cold["conclusions"])
+    for key, field in (("checker_source", "checker_source_raw"), ("model", "model_raw")):
+        changed, original_result, _ = claim_bundle(root / key, schema, "alpha", "shared",
+            premises["alpha"]["claim"]["statement"], "length-checker", observation, **{key: b"revised"})
+        assert original_result == alpha_pin
+        result = reviewed(changed)
+        assert field in result["premises"]["alpha"]["changed"]
+        assert [x["status"] for x in result["conclusions"]] == ["UNSUPPORTED", "UNSUPPORTED", "SUPPORTED"]
+        assert result["conclusions"][2] == second
+    withheld = reviewed(alpha, "--withdrawn", "alpha")
+    assert withheld["premise_nodes"] == cold["premise_nodes"]
+    assert [x["status"] for x in withheld["conclusions"]] == ["UNSUPPORTED", "UNSUPPORTED", "SUPPORTED"]
+    method = ([Path(compose[0]).with_name("syneqis-method-review")] if len(compose) == 1
+              else [sys.executable, "-B", HERE.parent / "method_review.py"])
+    held = root / "held.json"
+    held.write_bytes(canonical(withheld))
+    summary = run(method, "--record", held, hashlib.sha256(held.read_bytes()).hexdigest())
+    assert summary["records"][0]["conclusions"][0]["withdrawn"] == ["alpha"]
+    assert summary["records"][0]["status"] == "PREMISE_GAPS"
+    assert reviewed(alpha) == cold
+    graph["audience"] = "external"
+    plan.write_bytes(canonical(graph))
+    other = reviewed(alpha, pin=hashlib.sha256(plan.read_bytes()).hexdigest())
+    assert other["conclusions"][0]["conjunction_sha256"] != first["conjunction_sha256"]
 
     result = run(project, "--observation", observation_pin, "--claim", *alpha, "--claim", *scoped)
     assert [claim["scope"]["context"] for claim in result["claims"]] == ["narrow", "shared"]

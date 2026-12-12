@@ -26,3 +26,11 @@ The example selects `chunked` by comparing the fixed observed counts and
 costs. These fixture measurements support a deterministic comparison under
 the declared inputs. A native effect or adoption uses the product decision,
 approval and execution records.
+
+## Reopen changed choices
+
+A change to the set of options requires a new comparison decision. `option_changes` lists additions and removals. Reordering the same options leaves the choice set unchanged. A change to measurements alone still receives a fresh ranking under the existing objective.
+
+## Review distinct method outcomes
+
+`syneqis-method-review --record REPORT RETAINED_SHA256` summarizes 1–16 distinct reports in the order supplied. Repeat the flag for each report. It reads RACR, finite transition-path, software queue, strategic comparison and v2 epistemic comparison records. Keep each full report with its independently retained digest. This summary records reasons, thresholds or costs where applicable, unresolved choices, excluded premises and scope. A branch candidate still has no observed branch execution. A successful command means that the supplied dispositions could be read. The summary performs no independent execution or authorization.
