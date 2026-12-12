@@ -18,8 +18,10 @@ VERIFIER = BIN / "syneqis-verifier"
 sys.path.insert(0, str(ROOT / "product/exchange/recurring"))
 sys.path.insert(0, str(ROOT / "tools"))
 import exchange
-sys.path.insert(0, str(ROOT / "apps/workbench"))
-import governance as bench
+# Track A also has a top-level governance module in this test process.
+# Resolve the workbench by its full name regardless of discovery order.
+sys.path.insert(0, str(ROOT))
+from apps.workbench import governance as bench
 import check_n10_intake as fixture
 
 FULL, LIMITED = fixture.AUDIENCES
