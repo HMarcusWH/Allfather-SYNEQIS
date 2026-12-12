@@ -12,6 +12,8 @@ pub struct LocalDisclosure { pub envelope: Option<Envelope>, pub withheld: Vec<I
 
 mod alias_index;
 pub use alias_index::AudienceAliases;
+mod scoped_metadata;
+pub use scoped_metadata::{AliasCustody, MetadataAuthorization, ReconciliationPins};
 mod bundle;
 mod coverage;
 mod disclosure;

@@ -21,7 +21,7 @@ pub struct AudienceAliases {
     pub assignments: Vec<(NativeRef, [u8; 16])>,
 }
 
-fn pinned(pin: &Digest, document: &dyn WireRead) -> bool {
+pub(crate) fn pinned(pin: &Digest, document: &dyn WireRead) -> bool {
     matches!(pin.profile, DigestProfile::Wire) && pin.sha256 == WireV1::digest_checked_wire(document).sha256
 }
 
@@ -34,6 +34,15 @@ impl ExportV1 {
         snapshot: &Snapshot,
         policy: &DisclosurePolicy,
         aliases: &AudienceAliases,
+    ) -> Outcome<Vec<u8>> {
+        Self::render_metadata(snapshot, policy, aliases, "METADATA_PREVIEW_ONLY")
+    }
+
+    pub(crate) fn render_metadata(
+        snapshot: &Snapshot,
+        policy: &DisclosurePolicy,
+        aliases: &AudienceAliases,
+        basis: &'static str,
     ) -> Outcome<Vec<u8>> {
         if !pinned(&aliases.snapshot, snapshot) || !pinned(&aliases.policy, policy) {
             return Err(fault(FaultCode::Conflict));
@@ -113,7 +122,7 @@ impl ExportV1 {
             .count();
         let view = object([
             ("profile", text(version)),
-            ("basis", text("METADATA_PREVIEW_ONLY")),
+            ("basis", text(basis)),
             ("records", Value::Array(rows.into_values().collect())),
             ("omissions", Value::Array(omissions.into_values().collect())),
             ("unresolved", Value::Array(unresolved.into_iter().map(|name| text(name)).collect())),
@@ -252,5 +261,118 @@ mod tests {
         assert!(ExportV1::preview_aliases(&s, &p, &a).is_err());
         a.assignments.pop();
         assert!(ExportV1::preview_aliases(&s, &p, &a).is_err());
+    }
+    fn authorize(audience: &str, s: &Snapshot, p: &DisclosurePolicy) -> crate::MetadataAuthorization {
+        crate::MetadataAuthorization {
+            audience: Id::try_from_text(audience).ok().unwrap(),
+            snapshot: WireV1::digest_checked_wire(s),
+            policy: WireV1::digest_checked_wire(p),
+        }
+    }
+
+    fn published_view(dir: &std::path::Path) -> Value {
+        let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>();
+        assert_eq!(files, ["metadata.json"]);
+        let bytes = std::fs::read(dir.join("metadata.json")).unwrap();
+        let data = std::str::from_utf8(&bytes).unwrap();
+        assert!(data.contains("SCOPED_METADATA_ONLY"));
+        for canary in [
+            "private-",
+            "2030-",
+            "digest",
+            "envelope",
+            "position",
+            "source_ref",
+            "policy_id",
+            "audience",
+            &crate::disclosure::hex(&WireV1::digest_bytes(b"private-evidence")),
+        ] {
+            assert!(!data.contains(canary));
+        }
+        WireV1::parse_strict(&bytes, &hard_limits()).ok().unwrap()
+    }
+
+    fn first_field<'a>(view: &'a Value, key: &str) -> &'a Value {
+        array(field(view, key).ok().unwrap()).ok().unwrap().first().unwrap()
+    }
+    fn first_alias<'a>(view: &'a Value, key: &str) -> &'a str {
+        as_text(field(first_field(view, key), "alias").ok().unwrap()).ok().unwrap()
+    }
+
+    #[test]
+    fn published_aliases_require_owner_pairing_and_exact_inventory() {
+        use std::fs;
+        let (s, p, _) = sample("private-full", "alias-links-v1", 1);
+        let (t, q, _) = sample("private-limited", "alias-index-v1", 3);
+        let full = ExportV1::prepare_scoped_metadata(&s, &p, &authorize("private-full", &s, &p)).ok().unwrap();
+        let limited =
+            ExportV1::prepare_scoped_metadata(&t, &q, &authorize("private-limited", &t, &q)).ok().unwrap();
+        let root = std::env::temp_dir().join(format!("alias-views-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let left = root.join("first");
+        let right = root.join("second");
+        full.publish(&left).ok().unwrap();
+        limited.publish(&right).ok().unwrap();
+        assert!(limited.publish(&left).is_err());
+        let a = published_view(&left);
+        let b = published_view(&right);
+        let disclosed = first_alias(&a, "records");
+        let omitted = first_alias(&b, "omissions");
+        let unresolved = as_text(first_field(&a, "unresolved")).ok().unwrap();
+        let other_unresolved = as_text(first_field(&b, "unresolved")).ok().unwrap();
+        assert_eq!(unresolved, as_text(first_field(first_field(&a, "records"), "links")).ok().unwrap());
+        assert_ne!(unresolved, other_unresolved);
+        assert_ne!(disclosed, omitted);
+        assert!(array(field(&b, "records").ok().unwrap()).ok().unwrap().is_empty());
+        for hidden in [disclosed, unresolved] {
+            assert!(!fs::read_to_string(right.join("metadata.json")).unwrap().contains(hidden));
+        }
+        let pair = crate::ReconciliationPins { from: full.digest(), to: limited.digest() };
+        let reverse = crate::ReconciliationPins { from: limited.digest(), to: full.digest() };
+        let resolve = |token| full.reconcile_alias(&left, token, &limited, &right, &pair);
+        assert_eq!(resolve(disclosed).ok(), Some(omitted));
+        assert_eq!(resolve(unresolved).ok(), Some(other_unresolved));
+        assert_eq!(limited.reconcile_alias(&right, omitted, &full, &left, &reverse).ok(), Some(disclosed));
+        assert!(resolve(omitted).is_err());
+        assert!(full.reconcile_alias(&left, disclosed, &limited, &right, &reverse).is_err());
+        assert!(full.reconcile_alias(&right, disclosed, &limited, &left, &pair).is_err());
+        fs::write(right.join("private-extra"), b"private-unexpected").unwrap();
+        assert!(resolve(disclosed).is_err());
+        fs::remove_file(right.join("private-extra")).unwrap();
+        fs::write(right.join("metadata.json"), b"{}").unwrap();
+        assert!(resolve(disclosed).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn metadata_release_binds_exact_cut_policy_and_audience() {
+        let (s, p, _) = sample("private-a", "alias-index-v1", 1);
+        let (t, q, _) = sample("private-b", "alias-index-v1", 1);
+        let a = authorize("private-a", &s, &p);
+        assert!(ExportV1::prepare_scoped_metadata(&t, &p, &a).is_err());
+        assert!(ExportV1::prepare_scoped_metadata(&s, &q, &a).is_err());
+        assert!(ExportV1::prepare_scoped_metadata(&s, &p, &authorize("private-b", &s, &p)).is_err());
+        let mut wrong_profile = authorize("private-a", &s, &p);
+        wrong_profile.snapshot.profile = DigestProfile::Raw;
+        assert!(ExportV1::prepare_scoped_metadata(&s, &p, &wrong_profile).is_err());
+        let (_, legacy, _) = sample("private-a", "1", 1);
+        assert!(matches!(
+            ExportV1::prepare_scoped_metadata(&s, &legacy, &authorize("private-a", &s, &legacy)),
+            Err(Fault { code: FaultCode::Unsupported, .. })
+        ));
+        let first = ExportV1::prepare_scoped_metadata(&s, &p, &a).ok().unwrap();
+        let retry = ExportV1::prepare_scoped_metadata(&s, &p, &a).ok().unwrap();
+        assert_ne!(first.digest().sha256, retry.digest().sha256);
+        let data =
+            std::str::from_utf8(t.canonical_wire_bytes()).unwrap().replace("private-case", "private-changed");
+        let changed = Snapshot::try_from_wire(data.as_bytes(), &hard_limits()).ok().unwrap();
+        let other =
+            ExportV1::prepare_scoped_metadata(&changed, &q, &authorize("private-b", &changed, &q)).ok().unwrap();
+        let pair = crate::ReconciliationPins { from: first.digest(), to: other.digest() };
+        let dir = std::path::Path::new(".");
+        assert!(matches!(
+            first.reconcile_alias(dir, "unknown", &other, dir, &pair),
+            Err(Fault { code: FaultCode::Scope, .. })
+        ));
     }
 }

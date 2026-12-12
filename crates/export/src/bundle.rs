@@ -95,7 +95,7 @@ fn staging(parent: &Path) -> Outcome<Staging> {
     Err(fault(FaultCode::Busy))
 }
 
-fn publish(out: &Path, files: &BTreeMap<String, Vec<u8>>) -> Outcome<()> {
+pub(crate) fn publish(out: &Path, files: &BTreeMap<String, Vec<u8>>) -> Outcome<()> {
     let raw = out.as_os_str().as_bytes();
     let final_part = raw.rsplit(|&byte| byte == b'/').find(|part| !part.is_empty());
     if matches!(final_part, None | Some(b"." | b"..")) || raw.contains(&0) {
@@ -218,7 +218,7 @@ impl PreparedBundle {
     }
 }
 
-fn confirm_files(out: &Path, files: &BTreeMap<String, Vec<u8>>) -> Outcome<bool> {
+pub(crate) fn confirm_files(out: &Path, files: &BTreeMap<String, Vec<u8>>) -> Outcome<bool> {
     match fs::symlink_metadata(out) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(io_fault(e)),

@@ -129,7 +129,11 @@ mod tests {
 
     fn package(count: usize) -> Outcome<FrozenPackage> {
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("coverage-{}-{count}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "coverage-{}-{:?}-{count}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         fs::create_dir(&dir).unwrap();
         let mut members = vec![];
         for i in 1..=count {
@@ -322,6 +326,72 @@ mod tests {
             } else {
                 assert!(matches!(links[0].status, Status::Valid));
             }
+        }
+    }
+    // Run each size in a fresh test process for Linux VmHWM. The measured
+    // peak includes test fixture construction, capture, coverage and receipt.
+    // It is not the allocation size of just the borrowed map.
+    #[test]
+    fn coverage_receipt() {
+        use crate::Api75FC300C36DF;
+        use syneqis_wire::{ReceiptInputs, Timestamp, ValidatedText};
+        let count = std::env::var("SYNEQIS_RSS_REFS").map_or(32, |s| s.parse::<usize>().unwrap());
+        assert!(matches!(count, 1 | 32 | 1024 | 4096));
+        let captured = count.min(1024);
+        let package = package(captured).ok().unwrap();
+        let case = obj([
+            ("case_id", text("demo")),
+            ("request_ref", identity(1)),
+            ("required_event_refs", Value::Array((1..=count).rev().map(identity).collect())),
+            ("expected_mock_count", Value::Integer(0)),
+            ("expected_stage", text("demo")),
+            ("required_links", Value::Array(vec![])),
+        ]);
+        let request = obj([
+            ("schema_version", text("1.0")),
+            ("set_id", text("test")),
+            ("version", text("1")),
+            ("scope", scope()),
+            ("observer_id", text("review")),
+            ("freeze_time", text("2030-01-02T09:30:00.000Z")),
+            ("required_predicates", Value::Array(vec![])),
+            ("case_specs", Value::Array(vec![case])),
+        ]);
+        let raw = WireV1::canonical_wire(&request, &HARD).ok().unwrap();
+        let expected = ExpectedSet::try_from_wire(&raw, &HARD).ok().unwrap();
+        let inputs = ReceiptInputs {
+            bundle: WireV1::digest_checked_wire(package.manifest()),
+            expected: WireV1::digest_checked_wire(&expected),
+            policy: wire_digest(&scope()).ok().unwrap(),
+            trust: None,
+            verifier: id(crate::receipt::RELEASE).ok().unwrap(),
+            at: Timestamp::try_from_text("2030-01-02T09:30:00.000Z").ok().unwrap(),
+        };
+        let observed = |index: MemberIndex<'_>| {
+            let coverage = index.compare(&expected, &[]).ok().unwrap();
+            assert_eq!(coverage.present.len(), captured);
+            assert_eq!(coverage.missing.len(), count - captured);
+            let checks = [check(count + 1, "UNVERIFIED")];
+            let receipt = VerifierV1::make_receipt(&checks, &coverage, &inputs, &[]).ok().unwrap();
+            WireV1::digest_checked_wire(&receipt).sha256
+        };
+        let mode = std::env::var("SYNEQIS_RSS_MODE").unwrap_or_else(|_| "both".into());
+        let digest = match mode.as_str() {
+            "linear" => observed(MemberIndex { package: &package, entries: None }),
+            "adaptive" => observed(MemberIndex::new(&package)),
+            "both" => {
+                let digest = observed(MemberIndex::new(&package));
+                assert_eq!(digest, observed(MemberIndex { package: &package, entries: None }));
+                digest
+            }
+            _ => panic!("invalid RSS mode"),
+        };
+        #[cfg(target_os = "linux")]
+        if mode != "both" {
+            let stats = std::fs::read_to_string("/proc/self/status").unwrap();
+            let peak =
+                stats.lines().find(|line| line.starts_with("VmHWM:")).unwrap().split_whitespace().nth(1).unwrap();
+            println!("RSS {mode} {captured} {count} {peak} {}", crate::verify::hex(&digest));
         }
     }
 }
