@@ -16,6 +16,11 @@ pub(crate) fn decision(store: &dyn SourceStore, request: &Request, context: &Fix
         return refused("EXECUTION_GRANT_NOT_FOUND");
     }
     let Some(stored) = store.inspect(&grant.identity)? else { return refused("EXECUTION_GRANT_NOT_FOUND"); };
+    if !matches!(stored.kind, RecordKind::GrantDefinition) || !stored.identity.same_identity(&grant.identity) {
+        return Err(fault(FaultCode::Identity));
+    }
+    ProducerV1::validate_scoped_ref(&request.scope, &request.identity, RecordKind::Request,
+        &ScopeEligibility { tenant_wide_kinds: Vec::new() })?;
     if super::grants::persisted_revocation(&stored) {
         return refused(super::grants::REVOKED_REASON);
     }
@@ -23,11 +28,25 @@ pub(crate) fn decision(store: &dyn SourceStore, request: &Request, context: &Fix
     if !matches!(ProducerV1::check_owner_decision(owner, grant)?, Decision::Allow) {
         return refused("EXECUTION_OWNER_DECISION_INELIGIBLE");
     }
-    if !matches!(ProducerV1::grant_status(grant, &context.history, &context.at.at)?, GrantStatus::Active)
-        || grant.purpose.as_str() != request.purpose.as_str() || grant.principal.as_str() != request.principal.as_str()
+    let (state, basis) = super::grants::status_and_basis(grant, &context.history, &context.at.at)?;
+    match state {
+        GrantStatus::Revoked => return refused(super::grants::REVOKED_REASON),
+        GrantStatus::Suspended => return refused("EXECUTION_GRANT_SUSPENDED"),
+        GrantStatus::Expired => return refused("EXECUTION_GRANT_EXPIRED"),
+        GrantStatus::NotYetValid => return refused("EXECUTION_GRANT_NOT_YET_VALID"),
+        GrantStatus::Proposed => return refused("EXECUTION_GRANT_PROPOSED"),
+        GrantStatus::Active if !basis.is_some_and(|id| id.same_identity(&owner.identity)) =>
+            return refused("EXECUTION_OWNER_DECISION_INELIGIBLE"),
+        GrantStatus::Active => (),
+    }
+    if grant.purpose.as_str() != request.purpose.as_str() || grant.principal.as_str() != request.principal.as_str()
+        || !matches!(grant.configuration.profile, DigestProfile::NativeCanonical)
+        || !matches!(request.configuration.profile, DigestProfile::NativeCanonical)
+        || !matches!(request.request_digest.profile, DigestProfile::NativeCanonical)
         || grant.configuration.sha256 != request.configuration.sha256
         || !request.grant.as_ref().is_some_and(|id| id.same_identity(&grant.identity))
-        || !context.bound_request_digest.as_ref().is_some_and(|digest| digest.sha256 == request.request_digest.sha256)
+        || !context.bound_request_digest.as_ref().is_some_and(|digest| matches!(digest.profile, DigestProfile::NativeCanonical)
+            && digest.sha256 == request.request_digest.sha256)
         || context.prior_spent_units >= grant.attempt_cap
     {
         return refused("EXECUTION_GRANT_BINDING_MISMATCH");

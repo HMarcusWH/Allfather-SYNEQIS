@@ -31,6 +31,67 @@ fn scoped(scope: &Scope) -> Outcome<Vec<SqlValue>> {
         sql_text(scope.workspace.as_ref().ok_or_else(|| fault(FaultCode::Scope))?.as_str())])
 }
 
+// The caller holds either the snapshot read transaction or the reservation
+// writer lock. Check the same cut's lengths before transferring BLOBs through
+// the SQLite worker. A v1 snapshot is a single bounded wire object.
+fn bounded_rows(sql: &dyn SqlSession, scope: &Scope, reservations: bool) -> Outcome<Vec<(i64, i64, Vec<u8>)>> {
+    let limits = limits();
+    let mut keys = scoped(scope)?;
+    keys.push(SqlValue::Integer(i64::from(limits.members) + 1));
+    let predicate = if reservations { "record_kind='ATTEMPT_RESERVATION'" } else { "version='1'" };
+    let select = format!(
+        "FROM fixture_rows WHERE source_system=? AND tenant=? AND workspace=? AND {predicate} ORDER BY position LIMIT ?"
+    );
+    let sizes = one(sql.statement(
+        &format!("SELECT COUNT(*),COALESCE(SUM(size),0) FROM (SELECT length(envelope) AS size {select})"),
+        &keys,
+    )?)?;
+    let Some([SqlValue::Integer(count), SqlValue::Integer(bytes)]) = sizes.as_deref() else {
+        return Err(fault(FaultCode::Storage));
+    };
+    if *count > i64::from(limits.members) || *bytes > limits.object_bytes as i64 {
+        return Err(fault(FaultCode::Limit));
+    }
+    let rows = sql.statement(&format!("SELECT position,units,envelope {select}"), &keys)?;
+    if rows.len() as i64 != *count { return Err(fault(FaultCode::InconsistentCut)); }
+    rows.into_iter().map(|mut row| {
+        let Some(SqlValue::Blob(raw)) = row.pop() else { return Err(fault(FaultCode::Storage)); };
+        match row.as_slice() {
+            [SqlValue::Integer(position), SqlValue::Integer(units)] => Ok((*position, *units, raw)),
+            _ => Err(fault(FaultCode::Storage)),
+        }
+    }).collect()
+}
+
+// The v1 table has no grant column. Recover the exact six-part reference
+// from each immutable reservation and reconcile its committed spend. Never
+// silently discard a malformed reservation or charge another grant for it.
+fn spent_units(sql: &dyn SqlSession, grant: &Grant) -> Outcome<i64> {
+    let mut spent = 0i64;
+    let exact = ScopeEligibility { tenant_wide_kinds: Vec::new() };
+    for (position, units, bytes) in bounded_rows(sql, &grant.scope, true)? {
+        let row = parse(&Envelope::try_from_wire(&bytes, &limits())?)?;
+        let source = WireV1::canonical_wire(field(&row, "source_ref")?, &limits())?;
+        let attempt = NativeRef::try_from_wire(&source, &limits())?;
+        let reservation = crate::reconciliation::reservation_row(&row, &attempt)
+            .ok_or_else(|| fault(FaultCode::Conflict))?;
+        ProducerV1::validate_scoped_ref(&grant.scope, &attempt, RecordKind::AttemptReservation, &exact)?;
+        ProducerV1::validate_scoped_ref(&grant.scope, &reservation.grant, RecordKind::GrantDefinition, &exact)?;
+        if u64::try_from(position).ok() != Some(reservation.position)
+            || units != 1 || reservation.units != 1
+            || string(field(&row, "position")?)? != position.to_string()
+            || string(field(field(&row, "disclosed_digest")?, "hex")?)?
+                != hex(&WireV1::digest_wire_value(field(&row, "payload")?, &limits())?)
+        {
+            return Err(fault(FaultCode::Conflict));
+        }
+        if grant.identity.same_identity(&reservation.grant) {
+            spent = spent.checked_add(units).ok_or_else(|| fault(FaultCode::OutOfRange))?;
+        }
+    }
+    Ok(spent)
+}
+
 fn native_fields(reference: &NativeRef) -> Outcome<(Vec<SqlValue>, String)> {
     let value = parse(reference)?;
     let str = |key| string(field(&value, key)?);
@@ -123,6 +184,8 @@ impl FixtureStore {
             return Err(fault(FaultCode::Storage));
         };
         if status != "ADMITTED" || principal != seed.request.principal.as_str()
+            || from != seed.valid_from.as_str() || until != seed.valid_until.as_str()
+            || bound != &hex(&seed.bound_request_digest)
             || seed.at.as_str() < from.as_str() || seed.at.as_str() >= until.as_str()
             || bound != &hex(&seed.request.request_digest) || u64::try_from(*cap).ok() != Some(seed.attempt_cap)
         {
@@ -211,7 +274,8 @@ impl SourceStore for FixtureStore {
 
     fn invoke_local_mock(&mut self, dispatch: &ScopedNativeId, attempt: &NativeRef, request: &Digest) -> Outcome<()> {
         let seed = self.seed()?;
-        if !Self::match_seed_dispatch(dispatch, seed) || hex(request) != hex(&seed.request.request_digest)
+        if !Self::match_seed_dispatch(dispatch, seed) || !matches!(request.profile, DigestProfile::NativeCanonical)
+            || request.sha256 != seed.request.request_digest.sha256
             || !attempt.same_identity(&reference(&seed.request.scope, RecordKind::AttemptReservation, "AT-1")?)
         {
             return Err(fault(FaultCode::Identity));
@@ -293,6 +357,15 @@ impl SourceTx for Transaction<'_> {
                 } else { Err(fault(FaultCode::Conflict)) };
             }
         }
+        // Repeat the final authority check under the same writer transaction
+        // as a new acceptance. Historical outcomes already returned above.
+        if matches!(row.kind, RecordKind::Outcome) {
+            let status = string(field(field(&data, "payload")?, "outcome_status")?)?;
+            if optional(field(&data, "outcome")?)? != Some(status) {
+                return Err(fault(FaultCode::Conflict));
+            }
+            if status == "ACCEPTED" { self.store.verified_grant(seed)?; }
+        }
         let position = self.store.next_position()?;
         if row.sequence != 0 && u64::try_from(position).ok() != Some(row.sequence) { return Err(fault(FaultCode::Conflict)); }
         let envelope = make_envelope(row, position, &self.store.release, &data)?;
@@ -313,12 +386,22 @@ impl SourceTx for Transaction<'_> {
         if !matches!(admission.decision, Decision::Allow) || !FixtureStore::match_seed_dispatch(dispatch, seed)
             || !admission.request.same_identity(&seed.request.identity) || admission.binding.sha256 != request.sha256
             || seed.request.request_digest.sha256 != request.sha256
+            || !matches!(admission.binding.profile, DigestProfile::NativeCanonical)
+            || !matches!(request.profile, DigestProfile::NativeCanonical)
         {
             return Ok(SameKey::Conflict);
         }
         let checkpoint = reference(&seed.request.scope, RecordKind::Checkpoint, "CK-1")?;
-        if !admission.observation.same_identity(&checkpoint) || self.store.inspect(&checkpoint)?.is_none() {
-            return Err(fault(FaultCode::MissingPrerequisite));
+        let stored = self.store.inspect(&checkpoint)?.ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;
+        let data = from_native(&stored.fields)?;
+        let payload = field(field(&data, "envelope")?, "payload")?;
+        if !admission.observation.same_identity(&checkpoint) || admission.checkpoint.as_str() != "CK-1"
+            || string(field(&data, "request_digest")?)? != hex(request)
+            || string(field(payload, "decision")?)? != "ALLOW"
+            || string(field(payload, "checkpoint_id")?)? != admission.checkpoint.as_str()
+            || WireV1::canonical_wire(field(payload, "request_ref")?, &limits())? != admission.request.canonical_wire_bytes()
+        {
+            return Ok(SameKey::Conflict);
         }
         self.store.verified_grant(seed)?;
         let claim_ref = reference(&seed.request.scope, RecordKind::DispatchClaim, "CL-1")?;
@@ -346,6 +429,16 @@ impl SourceTx for Transaction<'_> {
             || !grant.identity.same_identity(&reference(&seed.scope, RecordKind::GrantDefinition, &seed.grant_id)?)
             || !attempt.same_identity(&reference(&seed.request.scope, RecordKind::AttemptReservation, "AT-1")?)
             || at.at.as_str() != seed.at.as_str() || grant.attempt_cap != seed.attempt_cap
+            || !claim.identity.same_identity(&reference(&seed.scope, RecordKind::DispatchClaim, "CL-1")?)
+            || !matches!(claim.digest.profile, DigestProfile::NativeCanonical)
+            || !matches!(grant.definition.profile, DigestProfile::NativeCanonical)
+            || grant.definition.sha256 != seed.bound_request_digest.sha256
+            || !matches!(grant.configuration.profile, DigestProfile::NativeCanonical)
+            || grant.configuration.sha256 != seed.request.configuration.sha256
+            || grant.principal.as_str() != seed.binding_principal
+            || grant.purpose.as_str() != seed.request.purpose.as_str()
+            || grant.valid_from.as_str() != seed.valid_from.as_str()
+            || grant.valid_until.as_str() != seed.valid_until.as_str()
         {
             return Ok(SameKey::Conflict);
         }
@@ -360,13 +453,18 @@ impl SourceTx for Transaction<'_> {
             let Some(SqlValue::Text(existing_digest)) = record.get(1) else { return Err(fault(FaultCode::Storage)) };
             if existing_digest != &hex(&claim.digest) { return Ok(SameKey::Conflict); }
             let row = unpack(&record, &parse(attempt)?, "ATTEMPT_RESERVATION")?;
-            return Ok(SameKey::Existing(reservation(seed, grant, row.identity, row.sequence)?));
+            let fields = from_native(&row.fields)?;
+            let previous = crate::reconciliation::reservation_row(field(&fields, "envelope")?, &row.identity)
+                .ok_or_else(|| fault(FaultCode::Conflict))?;
+            if !previous.grant.same_identity(&grant.identity) || previous.position != row.sequence
+                || previous.units != 1 || !FixtureStore::match_seed_dispatch(&previous.dispatch, seed)
+            {
+                return Ok(SameKey::Conflict);
+            }
+            return Ok(SameKey::Existing(previous));
         }
-        let total = one(self.store.sql.statement("SELECT COALESCE(SUM(units),0) FROM fixture_rows WHERE source_system=? AND tenant=? AND workspace=? AND record_kind='ATTEMPT_RESERVATION'", &scoped(&seed.request.scope)?)?)?;
-        match total.as_deref() {
-            Some([SqlValue::Integer(spent)]) if *spent >= 0 && *spent < cap => (),
-            Some([SqlValue::Integer(_)]) => return Err(fault(FaultCode::InvalidTransition)),
-            _ => return Err(fault(FaultCode::Storage)),
+        if spent_units(self.store.sql.as_ref(), grant)? >= cap {
+            return Err(fault(FaultCode::InvalidTransition));
         }
         let position = self.store.next_position()?;
         let row = seed.row(Event { kind: RecordKind::AttemptReservation, id: "AT-1", parent: Some(("CL-1", &claim.identity)),
@@ -416,13 +514,9 @@ struct FixtureReader<'a> { store: &'a FixtureStore, scope: Scope }
 impl Reader for FixtureReader<'_> {
     fn freeze(&mut self) -> Outcome<Snapshot> {
         self.store.sql.statement("BEGIN", &[])?;
-        let rows = self.store.sql.statement("SELECT position,envelope FROM fixture_rows WHERE source_system=? AND tenant=? AND workspace=? AND version='1' ORDER BY position", &scoped(&self.scope)?);
-        let finish = self.store.sql.statement(if rows.is_ok() { "COMMIT" } else { "ROLLBACK" }, &[]);
-        let ordered = rows?.into_iter().map(|row| match row.as_slice() {
-            [SqlValue::Integer(position), SqlValue::Blob(bytes)] => Ok((*position, bytes.clone())),
-            _ => Err(fault(FaultCode::Storage)),
-        }).collect::<Outcome<Vec<_>>>()?;
-        finish?;
+        let rows = bounded_rows(self.store.sql.as_ref(), &self.scope, false);
+        self.store.sql.statement(if rows.is_ok() { "COMMIT" } else { "ROLLBACK" }, &[])?;
+        let ordered = rows?.into_iter().map(|(position, _, bytes)| (position, bytes)).collect();
         crate::snapshot::build(&self.scope, &self.store.release, ordered)
     }
 }

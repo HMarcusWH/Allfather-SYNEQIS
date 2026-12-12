@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use crate::coverage::MemberIndex;
 use crate::error::{fault, shape};
 use crate::verify::{array, decoded, field, id, native_ref, object, string};
 use crate::{Api57473E71B434, VerifierV1};
-use syneqis_wire::{Basis, Check, FaultCode, FrozenPackage, Gap, NativeRef, Outcome, Scope, Status, Value, WireRead};
+use syneqis_wire::{Basis, Check, FaultCode, FrozenPackage, Gap, NativeRef, Outcome, Scope, Status, Value};
 
 fn nullable_text(value: &Value) -> Outcome<Option<&str>> {
     match value {
@@ -62,9 +62,14 @@ pub(crate) fn linked(envelope: &Value, identity: &NativeRef) -> Outcome<bool> {
 
 impl Api57473E71B434 for VerifierV1 {
     fn check_references(package: &FrozenPackage, scope: &Scope) -> Outcome<Vec<Check>> {
+        MemberIndex::new(package).reference_checks(scope)
+    }
+}
+
+impl MemberIndex<'_> {
+    pub(crate) fn reference_checks(&self, scope: &Scope) -> Outcome<Vec<Check>> {
+        let package = self.package;
         check_scope(&decoded(package.manifest())?, scope)?;
-        let member_ids: BTreeSet<&[u8]> = package.members().iter()
-            .map(|member| member.identity().canonical_wire_bytes()).collect();
         let mut refs = Vec::new();
         let mut missing_target = None;
         for member in package.members() {
@@ -90,7 +95,7 @@ impl Api57473E71B434 for VerifierV1 {
             refs.push(identity);
             for link in array(field(&envelope, "links")?)? {
                 let link = native_ref(link)?;
-                if missing_target.is_none() && !member_ids.contains(link.canonical_wire_bytes()) {
+                if missing_target.is_none() && self.get(&link).is_none() {
                     missing_target = Some(link);
                 }
             }

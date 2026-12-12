@@ -10,6 +10,8 @@ pub struct ExportReceipt { pub bundle: Digest, pub directory: PathBuf, pub count
 
 pub struct LocalDisclosure { pub envelope: Option<Envelope>, pub withheld: Vec<Id> }
 
+mod alias_index;
+pub use alias_index::AudienceAliases;
 mod bundle;
 mod coverage;
 mod disclosure;

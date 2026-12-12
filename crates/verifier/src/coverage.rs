@@ -1,41 +1,276 @@
-use crate::verify::{array, decoded, field, native_ref};
-use crate::{ApiC9CB5F1064A2, VerifierV1};
-use syneqis_wire::{Check, Coverage, ExpectedSet, FrozenPackage, NativeRef, Outcome, Status};
+use std::collections::{BTreeMap, BTreeSet};
 
-fn contains(list: &[NativeRef], identity: &NativeRef) -> bool {
-    list.iter().any(|existing| existing.same_identity(identity))
+use crate::error::fault;
+use crate::verify::{array, decoded, field, native_ref, HARD};
+use crate::{ApiC9CB5F1064A2, VerifierV1};
+use syneqis_wire::{
+    Check, Coverage, ExpectedSet, FaultCode, FromCheckedWire, FrozenMember, FrozenPackage, NativeRef, Outcome,
+    Status, WireRead,
+};
+
+// Wire capture already enforces six-field uniqueness. Keep tiny fixture
+// packages on the linear path, and borrow canonical bytes for larger ones.
+// No lookup can outlive the captured package to which it refers.
+pub(crate) struct MemberIndex<'a> {
+    pub(crate) package: &'a FrozenPackage,
+    entries: Option<BTreeMap<&'a [u8], &'a FrozenMember>>,
+}
+
+impl<'a> MemberIndex<'a> {
+    pub(crate) fn new(package: &'a FrozenPackage) -> Self {
+        let entries = (package.members().len() > 8).then(|| {
+            package.members().iter().map(|member| (member.identity().canonical_wire_bytes(), member)).collect()
+        });
+        Self { package, entries }
+    }
+
+    pub(crate) fn get(&self, identity: &NativeRef) -> Option<&'a FrozenMember> {
+        match &self.entries {
+            Some(entries) => entries.get(identity.canonical_wire_bytes()).copied(),
+            None => self.package.members().iter().find(|m| m.identity().same_identity(identity)),
+        }
+    }
+
+    pub(crate) fn compare(&self, expected: &ExpectedSet, checks: &[Check]) -> Outcome<Coverage> {
+        let value = decoded(expected)?;
+        let mut coverage = Coverage {
+            expected: Vec::new(),
+            present: Vec::new(),
+            missing: Vec::new(),
+            withheld: Vec::new(),
+            unexpected: Vec::new(),
+            unresolved: Vec::new(),
+        };
+        let mut expected_ids = BTreeSet::new();
+        let gaps = gap_index(checks)?;
+        for case in array(field(&value, "case_specs")?)? {
+            for identity in array(field(case, "required_event_refs")?)? {
+                let checked = native_ref(identity)?;
+                let key = checked.canonical_wire_bytes();
+                if !expected_ids.insert(key.to_vec()) {
+                    continue;
+                }
+                if expected_ids.len() > HARD.members as usize {
+                    return Err(fault(FaultCode::Limit));
+                }
+                let bucket = if self.get(&checked).is_some() {
+                    &mut coverage.present
+                } else {
+                    match gaps.get(key) {
+                        Some((_, "WITHHELD")) => &mut coverage.withheld,
+                        Some((Status::Unverified, _)) => &mut coverage.unresolved,
+                        _ => &mut coverage.missing,
+                    }
+                };
+                bucket.push(NativeRef::try_from_wire(key, &HARD)?);
+                coverage.expected.push(checked);
+            }
+        }
+        // Preserve the frozen manifest order rather than sorting the result.
+        for member in self.package.members() {
+            let key = member.identity().canonical_wire_bytes();
+            if !expected_ids.contains(key) {
+                coverage.unexpected.push(NativeRef::try_from_wire(key, &HARD)?);
+            }
+        }
+        Ok(coverage)
+    }
+}
+
+fn gap_index(checks: &[Check]) -> Outcome<BTreeMap<&[u8], (&Status, &str)>> {
+    if checks.len() > HARD.members as usize {
+        return Err(fault(FaultCode::Limit));
+    }
+    let mut gaps = BTreeMap::new();
+    for check in checks {
+        if let Some(gap) = &check.gap {
+            if let Some(identity) = &gap.reference {
+                // Preserve the first matching check even when later checks disagree.
+                gaps.entry(identity.canonical_wire_bytes()).or_insert((&check.status, gap.code.as_str()));
+            }
+        }
+    }
+    Ok(gaps)
 }
 
 impl ApiC9CB5F1064A2 for VerifierV1 {
     fn compare_expected(expected: &ExpectedSet, package: &FrozenPackage, checks: &[Check]) -> Outcome<Coverage> {
-        let value = decoded(expected)?;
-        let mut coverage = Coverage { expected: Vec::new(), present: Vec::new(), missing: Vec::new(), withheld: Vec::new(), unexpected: Vec::new(), unresolved: Vec::new() };
-        for case in array(field(&value, "case_specs")?)? {
-            for identity in array(field(case, "required_event_refs")?)? {
-                let checked_identity = native_ref(identity)?;
-                if contains(&coverage.expected, &checked_identity) {
-                    continue;
+        MemberIndex::new(package).compare(expected, checks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::{digest_value, id, obj, text, wire_digest};
+    use syneqis_wire::{
+        Api43BE90E95A9E, ApiC3938B54D1E7, Basis, CaptureDirectory, Digest, DigestProfile, Gap, Value, WireV1,
+    };
+
+    fn identity(version: usize) -> Value {
+        obj([
+            ("source_system", text("demo")),
+            ("tenant", text("test")),
+            ("workspace", text("lab")),
+            ("kind", text("REQUEST")),
+            ("native_id", text("same")),
+            ("version", text(&version.to_string())),
+        ])
+    }
+
+    fn scope() -> Value {
+        obj([
+            ("source_system", text("demo")),
+            ("tenant", text("test")),
+            ("workspace", text("lab")),
+            ("audience", text("review")),
+        ])
+    }
+
+    fn package(count: usize) -> Outcome<FrozenPackage> {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("coverage-{}-{count}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut members = vec![];
+        for i in 1..=count {
+            let digest = || digest_value(&Digest { profile: DigestProfile::NativeCanonical, sha256: [0; 32] });
+            let payload = obj([
+                ("operation_id", text("demo")),
+                ("request_ref", identity(i)),
+                ("request_digest", digest()),
+                ("configuration_digest", digest()),
+            ]);
+            let row = obj([
+                ("schema_version", text("1.0")),
+                ("profile", text("b02-native-v1")),
+                ("producer_release", text("demo")),
+                ("envelope_id", text(&format!("row-{i}"))),
+                ("case_id", text("case")),
+                ("source_ref", identity(i)),
+                ("record_kind", text("REQUEST")),
+                ("transport_class", text("SYNTHETIC")),
+                ("native_digest", Value::Null),
+                ("disclosed_digest", digest_value(&wire_digest(&payload)?)),
+                ("payload", payload),
+                (
+                    "links",
+                    Value::Array(vec![identity(if count == 500 && i == count { count + 40 } else { count })]),
+                ),
+                ("limitations", Value::Array(vec![])),
+            ]);
+            let raw = WireV1::canonical_wire(&row, &HARD)?;
+            let path = format!("request-{i:04}.json");
+            fs::write(dir.join(&path), &raw).unwrap();
+            members.push(obj([
+                ("identity", identity(i)),
+                ("path", text(&path)),
+                ("byte_count", Value::Integer(raw.len() as i64)),
+                ("digest", digest_value(&WireV1::digest_bytes(&raw))),
+            ]));
+        }
+        let pin = digest_value(&wire_digest(&scope())?);
+        let manifest = obj([
+            ("schema_version", text("1.0")),
+            ("wire_profile", text("syneqis-wire-v1")),
+            ("exporter_release", text("demo")),
+            ("producer_release", text("demo")),
+            ("bundle_id", text("example")),
+            ("snapshot_id", text("snapshot")),
+            ("scope", scope()),
+            ("streams", Value::Array(vec![])),
+            ("expected_set_id", text("test")),
+            ("expected_set_digest", pin),
+            ("members", Value::Array(members)),
+            ("omissions", Value::Array(vec![])),
+            ("transforms", Value::Array(vec![])),
+            ("policy_digest", digest_value(&wire_digest(&scope())?)),
+        ]);
+        fs::write(dir.join("manifest.json"), WireV1::canonical_wire(&manifest, &HARD)?).unwrap();
+        let result = WireV1::capture_directory(&dir, &HARD);
+        fs::remove_dir_all(&dir).unwrap();
+        result
+    }
+
+    fn check(version: usize, code: &str) -> Check {
+        Check {
+            id: id("reason").ok().unwrap(),
+            status: Status::Unverified,
+            basis: Basis::Unrecomputed,
+            refs: vec![],
+            gap: Some(Gap {
+                code: id(code).ok().unwrap(),
+                detail: "demo".into(),
+                affected_predicates: vec![],
+                reference: Some(native_ref(&identity(version)).ok().unwrap()),
+            }),
+        }
+    }
+
+    #[test]
+    fn exact_identity_first_gap_and_order_survive_both_lookup_paths() {
+        for count in [1, 100, 500] {
+            let withheld = count + 41;
+            let unresolved = count + 42;
+            let package = package(count).ok().unwrap();
+            let index = MemberIndex::new(&package);
+            let case = |name, refs| {
+                obj([
+                    ("case_id", text(name)),
+                    ("request_ref", identity(1)),
+                    ("required_event_refs", Value::Array(refs)),
+                    ("expected_mock_count", Value::Integer(0)),
+                    ("expected_stage", text("demo")),
+                    ("required_links", Value::Array(vec![])),
+                ])
+            };
+            let expected = obj([
+                ("schema_version", text("1.0")),
+                ("set_id", text("test")),
+                ("version", text("1")),
+                ("scope", scope()),
+                ("observer_id", text("review")),
+                ("freeze_time", text("2030-01-02T09:30:00.000Z")),
+                ("required_predicates", Value::Array(vec![])),
+                (
+                    "case_specs",
+                    Value::Array(vec![
+                        case("first", vec![identity(count), identity(withheld), identity(unresolved)]),
+                        case("second", vec![identity(1), identity(count + 40), identity(withheld)]),
+                    ]),
+                ),
+            ]);
+            let expected =
+                ExpectedSet::try_from_wire(&WireV1::canonical_wire(&expected, &HARD).ok().unwrap(), &HARD)
+                    .ok()
+                    .unwrap();
+            let gaps = [check(withheld, "WITHHELD"), check(withheld, "later"), check(unresolved, "unknown")];
+            let coverage = index.compare(&expected, &gaps).ok().unwrap();
+            let verify = |list: &[NativeRef], ids: &[usize]| {
+                assert_eq!(list.len(), ids.len());
+                for (value, version) in list.iter().zip(ids) {
+                    assert!(value.same_identity(&native_ref(&identity(*version)).ok().unwrap()));
                 }
-                if package.members().iter().any(|member| member.identity().same_identity(&checked_identity)) {
-                    coverage.present.push(native_ref(identity)?);
-                } else {
-                    let explicit = checks.iter().find(|check| {
-                        check.gap.as_ref().and_then(|gap| gap.reference.as_ref()).is_some_and(|target| target.same_identity(&checked_identity))
-                    });
-                    match explicit.and_then(|check| check.gap.as_ref().map(|gap| (&check.status, gap.code.as_str()))) {
-                        Some((_, "WITHHELD")) => coverage.withheld.push(native_ref(identity)?),
-                        Some((Status::Unverified, _)) => coverage.unresolved.push(native_ref(identity)?),
-                        _ => coverage.missing.push(native_ref(identity)?),
-                    }
-                }
-                coverage.expected.push(checked_identity);
+            };
+            verify(&coverage.withheld, &[withheld]);
+            verify(&coverage.unresolved, &[unresolved]);
+            verify(&coverage.missing, &[count + 40]);
+            if count == 1 {
+                verify(&coverage.expected, &[1, withheld, unresolved, 41]);
+                verify(&coverage.present, &[1]);
+            } else {
+                verify(&coverage.expected, &[count, withheld, unresolved, 1, count + 40]);
+                verify(&coverage.present, &[count, 1]);
+            }
+            verify(&coverage.unexpected, &(2..count).collect::<Vec<_>>());
+            let scoped = crate::references::scope_value(&scope()).ok().unwrap();
+            let links = index.reference_checks(&scoped).ok().unwrap();
+            if count == 500 {
+                assert!(matches!(links[0].status, Status::Incomplete));
+                let gap = links[0].gap.as_ref().unwrap();
+                assert!(gap.reference.as_ref().unwrap().same_identity(&coverage.missing[0]));
+            } else {
+                assert!(matches!(links[0].status, Status::Valid));
             }
         }
-        for member in package.members() {
-            if !contains(&coverage.expected, member.identity()) && !contains(&coverage.unexpected, member.identity()) {
-                coverage.unexpected.push(native_ref(&decoded(member.identity())?)?);
-            }
-        }
-        Ok(coverage)
     }
 }

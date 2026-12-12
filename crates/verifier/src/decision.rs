@@ -1,3 +1,4 @@
+use crate::coverage::MemberIndex;
 use crate::native::aggregate;
 use crate::verify::{array, decoded, field, native_ref, read_digest, same_digest, string};
 use crate::{Api34A8A09ACF34, NativeProofInput, VerifierV1};
@@ -19,9 +20,10 @@ fn matches_kind(kind: &RecordKind, name: &str) -> bool {
 fn gates_match(row: &Value, package: &FrozenPackage) -> Outcome<bool> {
     let payload = field(row, "payload")?;
     let request = native_ref(field(payload, "request_ref")?)?;
+    let members = MemberIndex::new(package);
     for gate in array(field(payload, "gate_refs")?)? {
         let gate = native_ref(gate)?;
-        let target = package.members().iter().find(|member| member.identity().same_identity(&gate));
+        let target = members.get(&gate);
         let Some(target) = target else { return Ok(false); };
         let gate_body = decoded(target.envelope())?;
         let gate_payload = field(&gate_body, "payload")?;

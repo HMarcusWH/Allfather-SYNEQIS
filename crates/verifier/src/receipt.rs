@@ -47,6 +47,9 @@ fn check(value: &Check) -> Outcome<Value> {
 
 impl Api75FC300C36DF for VerifierV1 {
     fn make_receipt(checks: &[Check], coverage: &Coverage, inputs: &ReceiptInputs, residuals: &[Gap]) -> Outcome<Receipt> {
+        if inputs.verifier.as_str() != RELEASE {
+            return Err(crate::error::fault(syneqis_wire::FaultCode::Identity));
+        }
         let coverage = obj([
             ("expected", refs(&coverage.expected)?),
             ("present", refs(&coverage.present)?),
@@ -72,5 +75,29 @@ impl Api75FC300C36DF for VerifierV1 {
             fields.insert("receipt_id".to_owned(), text(&format!("vr-{digest}")));
         }
         Receipt::try_from_wire(&WireV1::canonical_wire(&receipt, &HARD)?, &HARD)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syneqis_wire::{Api43BE90E95A9E, Fault, FaultCode, Id, Timestamp, ValidatedText};
+
+    #[test]
+    fn caller_cannot_replace_the_verifier_release() {
+        let inputs = ReceiptInputs {
+            bundle: WireV1::digest_bytes(b"bundle"),
+            expected: WireV1::digest_bytes(b"expected"),
+            policy: WireV1::digest_bytes(b"policy"),
+            trust: None,
+            verifier: Id::try_from_text("different-release").ok().unwrap(),
+            at: Timestamp::try_from_text("2030-01-02T09:30:00.000Z").ok().unwrap(),
+        };
+        let empty = Coverage {
+            expected: vec![], present: vec![], missing: vec![],
+            withheld: vec![], unexpected: vec![], unresolved: vec![],
+        };
+        assert!(matches!(VerifierV1::make_receipt(&[], &empty, &inputs, &[]),
+            Err(Fault { code: FaultCode::Identity, .. })));
     }
 }

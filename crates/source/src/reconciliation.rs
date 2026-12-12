@@ -90,7 +90,7 @@ fn claim_row(row: &Value, expected_dispatch: &str) -> Option<Claim> {
     })
 }
 
-fn reservation_row(row: &Value, attempt: &NativeRef) -> Option<Reservation> {
+pub(crate) fn reservation_row(row: &Value, attempt: &NativeRef) -> Option<Reservation> {
     let payload = payload_kind(row, "ATTEMPT_RESERVATION")?;
     if !matches_ref(field(payload, "attempt_ref").ok()?, attempt)
         || !matches_ref(field(row, "source_ref").ok()?, attempt)

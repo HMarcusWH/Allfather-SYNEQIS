@@ -150,6 +150,7 @@ fn append(store: &mut dyn SourceStore, row: &NativeRow) -> Outcome<()> {
 }
 
 fn current(store: &dyn SourceStore, seed: &Seed) -> Outcome<Option<&'static str>> {
+    if !same_scope(&seed.scope, &seed.request.scope) { return Ok(Some(NO_GRANT)); }
     let lookup = reference(&seed.request.scope, RecordKind::GrantDefinition, &seed.grant_id)?;
     let Some(row) = store.inspect(&lookup)? else { return Ok(Some(NO_GRANT)) };
     let facts = from_native(&row.fields)?;
@@ -158,6 +159,9 @@ fn current(store: &dyn SourceStore, seed: &Seed) -> Outcome<Option<&'static str>
         || string(field(&facts, "principal")?)? != seed.request.principal.as_str()
         || string(field(&facts, "bound_digest")?)? != digest
         || digest != hex(&seed.bound_request_digest)
+        || string(field(&facts, "valid_from")?)? != seed.valid_from.as_str()
+        || string(field(&facts, "valid_until")?)? != seed.valid_until.as_str()
+        || u64::try_from(number(field(&facts, "attempt_cap")?)?).ok() != Some(seed.attempt_cap)
     {
         return Ok(Some(BINDING));
     }
@@ -171,11 +175,6 @@ fn current(store: &dyn SourceStore, seed: &Seed) -> Outcome<Option<&'static str>
         return Ok(Some(BINDING));
     }
     Ok(None)
-}
-
-pub(crate) fn still_current(store: &dyn SourceStore, seed: &Seed) -> Outcome<()> {
-    if current(store, seed)?.is_some() { return Err(fault(FaultCode::InvalidTransition)); }
-    Ok(())
 }
 
 fn outcome(seed: &Seed, parent: (&str, &NativeRef), dispatch: Option<&str>, stage: &str, status: &str, reason: &str) -> Outcome<NativeRow> {
@@ -243,11 +242,19 @@ pub(crate) fn run(spec: &CaseSpec, stimulus: &SourceStimulus, store: &mut dyn So
         SameKey::Created(reservation) => reservation,
         SameKey::Existing(_) | SameKey::Conflict => return Err(fault(FaultCode::Conflict)),
     };
-    still_current(store, &seed)?;
+    if let Some(reason) = current(store, &seed)? {
+        append(store, &outcome(&seed, ("AT-1", &reservation.attempt), Some("D-1"), "MOCK", "REFUSED", reason)?)?;
+        return ProducerV1::open_snapshot(store, &seed.request.scope);
+    }
     ProducerV1::observe_mock(store, &claim, &reservation, &Id::try_from_text("fixture-observer")?)?;
-    still_current(store, &seed)?;
+    // The local callback is independent. A revocation while it was running
+    // leaves its reservation and observation intact but prevents acceptance.
+    let (status, reason) = match current(store, &seed)? {
+        Some(reason) => ("REFUSED", reason),
+        None => ("ACCEPTED", ALLOW),
+    };
     let observation = reference(&seed.request.scope, RecordKind::MockObservation, "MO-1")?;
-    append(store, &outcome(&seed, ("MO-1", &observation), Some("D-1"), "ACCEPT", "ACCEPTED", ALLOW)?)?;
+    append(store, &outcome(&seed, ("MO-1", &observation), Some("D-1"), "ACCEPT", status, reason)?)?;
     ProducerV1::open_snapshot(store, &seed.request.scope)
 }
 
