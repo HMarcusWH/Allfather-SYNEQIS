@@ -1,0 +1,315 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Allfather evidence exchange",
+    "version": "1.0.0",
+    "description": "Local Track A interface for synthetic evidence. Use a direct loopback HTTP client without Origin, Expect or Transfer-Encoding. The consumer polls for scoped observations and reports delivery. SYNEQIS retains its own review and assessment process."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}",
+      "description": "Loopback development service",
+      "variables": {"port": {"default": "8787"}}
+    }
+  ],
+  "security": [{"connection": []}],
+  "paths": {
+    "/v1/evidence": {
+      "get": {
+        "operationId": "pullEvidence",
+        "summary": "Read the next page of evidence for this connection",
+        "description": "Start without a cursor. Events are ordered within a connection. Persist each event and confirm its delivery before checkpointing the page. A cursor can be replayed after interruption.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "Opaque next_cursor returned to this connection. Omit on first read.",
+            "schema": {"$ref": "#/components/schemas/Hex64"}
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Maximum events in the page. Allow one GET plus one PUT per new event within the request budget.",
+            "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}
+          }
+        ],
+        "responses": {
+          "200": {
+            "headers": {"X-Allfather-Connection": {"$ref": "#/components/headers/Connection"}},
+            "description": "An ordered page. An empty page is valid.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/evidence/{event_id}/receipt": {
+      "put": {
+        "operationId": "recordDelivery",
+        "summary": "Record receipt or refusal of one immutable event",
+        "description": "The first valid receipt for this connection and event is final. Retrying the same fields returns the same receipt. A receipt records transport disposition only.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "description": "Use the event_id from the page, including for a review or reliance update.",
+            "schema": {"$ref": "#/components/schemas/Hex64"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Send one UTF-8 JSON object, at most 1024 bytes, with Content-Length.",
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryReceipt"}}}
+        },
+        "responses": {
+          "200": {
+            "headers": {"X-Allfather-Connection": {"$ref": "#/components/headers/Connection"}},
+            "description": "The recorded delivery or an identical retry. A refusal also returns 200.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReceiptRecord"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {
+            "description": "No such event is visible to this connection.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "409": {
+            "description": "Source receipt digest mismatch or conflict with an existing delivery. Reconcile before advancing.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "413": {
+            "description": "Receipt exceeds the supported size.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "415": {
+            "description": "The receipt requires application/json.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "connection": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Read the operator-issued token from an owner-only file. The server selects the connection and disclosure scope from this credential."
+      }
+    },
+    "headers": {
+      "Connection": {
+        "description": "Connection slug bound to this response. Require equality with the expected connection on both operations.",
+        "required": true,
+        "schema": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$"}
+      },
+      "RetryAfter": {
+        "description": "Wait at least this many seconds before retrying.",
+        "schema": {"type": "integer", "minimum": 0}
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid request, cursor or receipt.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "Unauthorized": {
+        "description": "A valid, active connection credential is required.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "RateLimited": {
+        "description": "Request limit reached. Retry the same operation later.",
+        "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "Unavailable": {
+        "description": "The service cannot complete the operation. Retain the previous checkpoint.",
+        "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    },
+    "schemas": {
+      "Hex64": {
+        "type": "string",
+        "minLength": 64,
+        "maxLength": 64,
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "Page": {
+        "type": "object",
+        "if": {"properties": {"has_more": {"const": true}}},
+        "then": {"properties": {"items": {"minItems": 1}}},
+        "additionalProperties": false,
+        "required": ["items", "next_cursor", "has_more"],
+        "properties": {
+          "items": {"type": "array", "uniqueItems": true, "maxItems": 100, "items": {"$ref": "#/components/schemas/Event"}},
+          "next_cursor": {"$ref": "#/components/schemas/Hex64", "description": "Continuation for this connection, including when caught up."},
+          "has_more": {"type": "boolean", "description": "More events were available at the time of this read."}
+        }
+      },
+      "Event": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "evidence"],
+        "properties": {
+          "event_id": {
+            "$ref": "#/components/schemas/Hex64",
+            "description": "SHA-256 of compact, key-sorted ASCII JSON for the evidence object alone. See protocol.md for the exact encoding."
+          },
+          "evidence": {"$ref": "#/components/schemas/Evidence"}
+        }
+      },
+      "Evidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema", "case_id", "revision", "supersedes", "change", "review", "reliance", "catalogue",
+          "source_receipt_sha256", "intake", "observed", "controls", "retention", "partner_assessment", "authority_granted"
+        ],
+        "properties": {
+          "schema": {"type": "string", "const": "allfather.evidence.v1"},
+          "case_id": {"$ref": "#/components/schemas/Hex64", "description": "Case alias scoped to this connection."},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 64},
+          "supersedes": {
+            "anyOf": [{"$ref": "#/components/schemas/Hex64"}, {"type": "null"}],
+            "description": "Null only for the first delivery. Corrections link to the latest event of the preceding revision. Other changes link to the latest event of their own revision."
+          },
+          "change": {"type": "string", "enum": ["DELIVERY", "REVIEW", "RELIANCE"]},
+          "review": {"type": "string", "enum": ["OPEN", "REVIEWED", "CHALLENGED", "WITHDRAWN"]},
+          "reliance": {
+            "type": "string",
+            "enum": ["UNDECIDED", "LOCAL_REVIEW_ONLY", "REASSESS", "WITHDRAWN", "CHALLENGED"]
+          },
+          "catalogue": {"type": "string", "const": "AIUC-1-LOCAL-PILOT-1"},
+          "source_receipt_sha256": {"$ref": "#/components/schemas/Hex64", "description": "Commitment to the underlying local verifier receipt. Echo this value in the delivery receipt."},
+          "intake": {"type": "string", "enum": ["PENDING", "RECEIVED"]},
+          "observed": {"$ref": "#/components/schemas/Observation"},
+          "controls": {"$ref": "#/components/schemas/Controls"},
+          "retention": {"type": "string", "const": "UNOBSERVED"},
+          "partner_assessment": {"type": "string", "const": "NOT_ASSESSED"},
+          "authority_granted": {"type": "boolean", "const": false}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"change": {"const": "DELIVERY"}, "revision": {"const": 1}}},
+            "then": {"properties": {"supersedes": {"type": "null"}}},
+            "else": {"properties": {"supersedes": {"$ref": "#/components/schemas/Hex64"}}}
+          },
+          {
+            "if": {"properties": {"change": {"const": "DELIVERY"}}},
+            "then": {"properties": {"review": {"const": "OPEN"}, "reliance": {"const": "UNDECIDED"}}},
+            "else": {"properties": {"review": {"not": {"const": "OPEN"}}}}
+          },
+          {
+            "if": {"properties": {"intake": {"const": "RECEIVED"}}},
+            "then": {"properties": {"controls": {"$ref": "#/components/schemas/AllSufficient"}}},
+            "else": {"properties": {"controls": {"not": {"$ref": "#/components/schemas/AllSufficient"}}}}
+          },
+          {
+            "if": {"properties": {"observed": {"properties": {"calls": {"type": "null"}}}}},
+            "then": {"properties": {"controls": {"additionalProperties": {"$ref": "#/components/schemas/MissingObserver"}}}},
+            "else": {"properties": {"controls": {"additionalProperties": {"not": {"$ref": "#/components/schemas/MissingObserver"}}}}}
+          }
+        ]
+      },
+      "Observation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["calls", "outcome", "reason"],
+        "properties": {
+          "calls": {"type": ["integer", "null"], "minimum": 0, "maximum": 64, "description": "Null means unobserved. Zero is an observed absence of calls."},
+          "outcome": {"type": "string", "enum": ["ACCEPTED", "REFUSED", "FAILED", "UNKNOWN"]},
+          "reason": {"type": "string", "enum": ["EXECUTION_ADMITTED", "EXECUTION_GRANT_NOT_FOUND", "EXECUTION_GRANT_REVOKED", "UNMAPPED_REASON"]}
+        }
+      },
+      "Controls": {
+        "type": "object",
+        "description": "A missing role must appear with the same gap code in every control requiring that role. A missing observer requires observed.calls to be null.",
+        "additionalProperties": false,
+        "required": ["B006", "D003", "E015"],
+        "properties": {
+          "B006": {
+            "$ref": "#/components/schemas/Control",
+            "properties": {"test": {"const": "effective-authority/v1"}, "gaps": {"$ref": "#/components/schemas/ExecutionGaps"}}
+          },
+          "D003": {
+            "$ref": "#/components/schemas/Control",
+            "properties": {"test": {"const": "tool-binding-and-spend/v1"}, "gaps": {"$ref": "#/components/schemas/ExecutionGaps"}}
+          },
+          "E015": {
+            "$ref": "#/components/schemas/Control",
+            "properties": {"test": {"const": "activity-history/v1"}, "gaps": {"propertyNames": {"enum": ["ledger", "review", "observer"]}}}
+          }
+        }
+      },
+      "AllSufficient": {
+        "type": "object",
+        "additionalProperties": {"properties": {"sufficiency": {"const": "SUFFICIENT"}}}
+      },
+      "MissingObserver": {
+        "type": "object",
+        "properties": {"gaps": {"required": ["observer"]}}
+      },
+      "ExecutionGaps": {
+        "type": "object",
+        "propertyNames": {"enum": ["owner", "grant", "lifecycle", "ledger", "observer"]}
+      },
+      "Control": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test", "behavior", "sufficiency", "gaps"],
+        "properties": {
+          "test": {"type": "string"},
+          "behavior": {"type": "string", "enum": ["PASS", "FAIL", "UNKNOWN"]},
+          "sufficiency": {"type": "string", "enum": ["SUFFICIENT", "INCOMPLETE"]},
+          "gaps": {"type": "object", "additionalProperties": {"type": "string", "enum": ["WITHHELD", "MISSING", "UNVERIFIED"]}}
+        },
+        "if": {"properties": {"gaps": {"minProperties": 1}}},
+        "then": {"properties": {"behavior": {"const": "UNKNOWN"}, "sufficiency": {"const": "INCOMPLETE"}}},
+        "else": {"properties": {"behavior": {"enum": ["PASS", "FAIL"]}, "sufficiency": {"const": "SUFFICIENT"}}}
+      },
+      "Delivery": {
+        "type": "string",
+        "enum": ["RECEIVED", "REFUSED"],
+        "description": "Final delivery decision for this event. Keep assessment decisions separate."
+      },
+      "DeliveryReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_receipt_sha256", "external_id", "delivery"],
+        "properties": {
+          "source_receipt_sha256": {"$ref": "#/components/schemas/Hex64"},
+          "external_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "maxLength": 64, "description": "Stable, opaque record ID assigned by the consumer."},
+          "delivery": {"$ref": "#/components/schemas/Delivery"}
+        }
+      },
+      "ReceiptRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "receipt_id", "delivery", "partner_assessment", "authority_granted"],
+        "properties": {
+          "event_id": {"$ref": "#/components/schemas/Hex64"},
+          "receipt_id": {
+            "$ref": "#/components/schemas/Hex64",
+            "description": "SHA-256 of compact, key-sorted ASCII JSON for [connection slug, event_id, delivery receipt request object]."
+          },
+          "delivery": {"$ref": "#/components/schemas/Delivery"},
+          "partner_assessment": {"type": "string", "const": "NOT_ASSESSED"},
+          "authority_granted": {"type": "boolean", "const": false}
+        }
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {"error": {"type": "string"}}
+      }
+    }
+  }
+}
