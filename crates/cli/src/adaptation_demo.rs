@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 
 use syneqis_identity::local::adaptation::{Candidate, Content, Finding, Pins, SelectionPlan};
 use syneqis_identity::local::adjudication::{PinnedProposal, Recommendation};
-use syneqis_identity::local::admission::EvidenceInput;
+use syneqis_identity::local::admission::{ConfigurationUse, EvidenceInput};
 use syneqis_identity::local::approval::{Action, Command};
 use syneqis_identity::local::{IssuedSession, LocalAuthority, SessionSecret};
 use syneqis_kernel::{OperatorId, ProductScope, RawDigest, SourceSystemId, TenantId, WorkspaceId};
 use syneqis_wire::{ApiC3938B54D1E7, CliReply, FaultCode, Outcome, Value, WireV1};
 
-use super::adjudication_demo::{input, object, prepare_named, review, text, DemoInput, Mission, Operators};
+use super::adjudication_demo::{input, object, prepare_named, review, review_with_configuration, text, DemoInput, Mission, Operators};
 use super::approval_demo::{POLICY, POLICY_PIN};
 use super::demo_authority::open_new_at;
 use super::{fault, hex, limits, success};
@@ -97,6 +97,7 @@ impl Demo {
                 concat!(
                     "{\"role_id\":\"producer\",\"permission_key\":\"adaptation.stage\"},",
                     "{\"role_id\":\"producer\",\"permission_key\":\"adaptation.apply\"},",
+                    "{\"role_id\":\"producer\",\"permission_key\":\"adaptation.read\"},",
                     "{\"role_id\":\"observer\",\"permission_key\":\"adaptation.assess\"},",
                     "{\"role_id\":\"observer\",\"permission_key\":\"adaptation.read\"},",
                     "{\"role_id\":\"observer\",\"permission_key\":\"decision.verify_integrity\"}",
@@ -151,6 +152,38 @@ impl Demo {
         require(command.execute(&mut self.authority, &self.evaluator.secret)?.finding,
                 if pass { "ASSESSMENT_PASSED" } else { "ASSESSMENT_FAILED" })?;
         Ok(Evaluated { candidate, byte_pins, assessment, report })
+    }
+
+    fn note(&mut self, name: &str, selection: RawDigest, pins: Pins) -> Outcome<(RawDigest, i64, RawDigest)> {
+        let scope = &self.mission.scope;
+        let actor = &self.users.producer.secret;
+        let version = resolve(&mut self.authority, actor, scope, Some(selection), pins)?
+            .selected.ok_or_else(missing)?;
+        let usage = ConfigurationUse {
+            slot: SLOT, selection, configuration: pins.configuration, prompt: pins.prompt,
+            provider: pins.provider, schema: pins.schema,
+        };
+        let reviewed = review_with_configuration(
+            &mut self.authority, &self.users, &self.mission,
+            (name, &version.prompt, "Check the selected local note template."), Recommendation::ProceedToReview,
+            Some(usage),
+        )?;
+        let action = Action {
+            proposal: PinnedProposal { id: &reviewed.id, digest: &reviewed.proposal_pin },
+            verdict: &reviewed.verdict_pin,
+            bytes: &version.prompt,
+            digest: &pins.prompt,
+        };
+        let request = self.authority.approval(actor, scope, Command::Request {
+            action, ttl_seconds: 180,
+        })?.request_digest.ok_or_else(missing)?;
+        let approval = self.authority.approval(&self.human.secret, scope, Command::Approve {
+            action, request: &request,
+        })?;
+        if approval.reason != "APPROVED" { return Err(missing()); }
+        let receipt = self.authority.approval(actor, scope, Command::Consume { action, request: &request })?;
+        if receipt.reason != "LOCAL_RECORD_WRITTEN" { return Err(missing()); }
+        Ok((request, receipt.sequence.ok_or_else(missing)?, receipt.entry_digest.ok_or_else(missing)?))
     }
 
     fn apply(
@@ -256,12 +289,15 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     let before = resolve(&mut first.authority, observer, scope, None, v1.byte_pins)?;
     if before.finding.reason != "SELECTION_NOT_FOUND" { return Err(missing()); }
     let first_event = require(first.apply("activate-v1", &v1, None, None, "ACTIVATED")?, "ACTIVATED")?;
+    let (original_note, _, _) = first.note("note-original", first_event, v1.byte_pins)?;
     let second_event = require(first.apply("activate-v2", &v2, Some(first_event), None, "ACTIVATED")?, "ACTIVATED")?;
+    let (updated_note, _, _) = first.note("note-updated", second_event, v2.byte_pins)?;
     let stale = first.apply("stale-selection", &v1, Some(first_event), None, "STALE_SELECTION")?;
     if stale.digest.is_some() { return Err(missing()); }
     let adverse = first.apply("failed-assessment", &failed, Some(second_event), None, "ASSESSMENT_NOT_PASSING")?;
     if adverse.digest.is_some() { return Err(missing()); }
     let rollback = require(first.apply("restore-v1", &v1, Some(second_event), Some(first_event), "ROLLED_BACK")?, "ROLLED_BACK")?;
+    let (restored_note, sequence, tip) = first.note("note-restored", rollback, v1.byte_pins)?;
     drop(first.authority);
     let mut reopened = LocalAuthority::open(&first.path)?;
     let scope = &first.mission.scope;
@@ -307,6 +343,13 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     second.authority.revoke_session(&second.evaluator.session_id)?;
     success(object([
         ("command", text("adaptation-demo")),
+        ("configured_requests", object([
+            ("original", raw_pin(original_note)),
+            ("updated", raw_pin(updated_note)),
+            ("restored", raw_pin(restored_note)),
+        ])),
+        ("decision_sequence", Value::Integer(sequence)),
+        ("decision_tip_sha256", raw_pin(tip)),
         ("tenant_a_active", text(&active.version)),
         ("tenant_a_history", text(&past.version)),
         ("tenant_b_active", text(&own_resolved.version)),

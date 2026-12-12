@@ -309,7 +309,7 @@ def observe_release(cli, directory):
     observe_receiving(cli,root,directory/"recipient-observation")
 
 
-def check(install, tmp, require_schemas=False, require_browser=False):
+def check(install, tmp, require_schemas=False, require_browser=False, retain_review_input=None):
     binaries = install / "bin"
     assets = install / "share/syneqis"
     cli = binaries / "syneqis-cli"
@@ -467,6 +467,9 @@ def check(install, tmp, require_schemas=False, require_browser=False):
             "Review input differs from the original observations or claims qualification")
     require(original == run(*review_args, "--check-review-input", retained, hashlib.sha256(original).hexdigest()),
             "Installed RFSA review replay changed")
+    if retain_review_input is not None:
+        with retain_review_input.open("xb") as stream:
+            stream.write(original)
     source = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, "-B", source / "tools/check_evolution_fixtures.py", install],
                    check=True, timeout=180)
@@ -500,11 +503,12 @@ def check(install, tmp, require_schemas=False, require_browser=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("install", type=Path)
+    parser.add_argument("--retain-review-input", type=Path, help="retain a new bounded RFSA input outside the install")
     parser.add_argument("--require-schemas", action="store_true", help="fail if analytical schemas are unavailable")
     parser.add_argument("--require-browser", action="store_true", help="fail if browser inputs are unavailable")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        check(args.install.resolve(), Path(temp), args.require_schemas, args.require_browser)
+        check(args.install.resolve(), Path(temp), args.require_schemas, args.require_browser, args.retain_review_input)
     print("Five installed math receipts checked through council and human approval. "
           "A separate verifier observed 5 single effects and 20 zero-effect requests. "
           "Scheduled intake retained 5 original captures and 5 corrections, and withheld 5 revisions.")

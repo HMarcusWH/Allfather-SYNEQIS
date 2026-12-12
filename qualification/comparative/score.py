@@ -122,7 +122,9 @@ def decode_protocol(plan):
         digest = pin(case["input_sha256"])
         split = choice(case["split"], SPLITS, "INVALID_SPLIT")
         require(family_split.setdefault(family, split) == split, "FAMILY_SPLIT_LEAK")
-        require(input_family.setdefault(digest, family) == family, "INPUT_FAMILY_SUBSTITUTION")
+        require(input_family.get(digest, family) == family, "INPUT_FAMILY_SUBSTITUTION")
+        require(digest not in input_family, "DUPLICATE_INPUT")
+        input_family[digest] = family
         require(type(case["mandatory_negative"]) is bool, "SHAPE")
         require(not case["mandatory_negative"] or split == "HELD_OUT", "COUNTERMODEL_SPLIT")
         cases[case_id] = case

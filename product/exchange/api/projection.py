@@ -53,9 +53,10 @@ def _dependencies(checker, profile_sha256):
     _, checker_pin = checked("bin/syneqis-track-a-check", 1 << 20)
     _, verifier_pin = checked("bin/syneqis-verifier", 32 << 20)
     checked("share/syneqis/track-a/recipient.py", 1 << 20)
+    _, loader_pin = checked("share/syneqis/track-a/profiles.py", 1 << 20)
     profile, _ = checked("share/syneqis/track-a/profile.json", 32768)
     _require(recipient.digest(json.loads(profile)) == profile_sha256)
-    return checker_pin, verifier_pin, profile_sha256
+    return checker_pin, verifier_pin, profile_sha256, loader_pin
 
 
 def _snapshot(inbox):
@@ -90,7 +91,7 @@ def _verify(row, checker, dependencies):
         if key in _verified:
             _verified.move_to_end(key)
             return
-    checker_pin, _, profile_pin = dependencies
+    checker_pin, _, profile_pin, _ = dependencies
     item = row["content"]
     receipt = item["receipt"]
     _require(receipt["checker"] == checker_pin and

@@ -41,7 +41,7 @@ For a schema transition, [replay the briefing](../modules/intelligence/feedback/
 
 ## Open qualification and integration work
 
-- **Independent qualification.** Preserve the [historical D0 inputs](build-freeze.md), failed observations and private reviewer custody. The P06 campaign has 46 schedules and 286 expected facts. A product build by itself cannot establish their disposition. The [claim limits](claim-ceilings.md) apply separately to each qualification item.
+- **Independent qualification.** Preserve the [historical D0 inputs](build-freeze.md), failed observations and private reviewer custody. The P06 campaign has 46 schedules and 286 expected facts. The [release index](../release/full-product/README.md#verify-completion-and-prepare-the-independent-review) binds separately supplied observations to a completed build and keeps omissions visible. The [claim limits](claim-ceilings.md) apply separately to each qualification item.
 - **Partner integration (NATIVE).** Obtain versioned partner examples, expected control interpretations and acceptance decisions from SYNEQIS. Local synthetic acknowledgements and reviewer actions cannot supply them.
 - **Deployment.** Verify the selected host, identity provider, operating limits, source and delivery routes, and recovery procedures before any separately authorized activation. Current public workflows exclude live provider calls, production data and partner writes.
 

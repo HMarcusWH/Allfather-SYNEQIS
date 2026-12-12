@@ -1,16 +1,19 @@
 """Coordinated closed recovery keeps source, projections and receipts together."""
 
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import runpy
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 API = Path(__file__).resolve().parents[1] / "product/exchange/api"
 sys.path.insert(0, str(API))
@@ -193,7 +196,120 @@ class ExchangeCustody(unittest.TestCase):
             custody.transfer(self.live, self.backup)
         with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
             db.execute("UPDATE settings SET stopped=1")
+        # A stopped bit on a partial imitation of the queue is insufficient.
+        with self.assertRaises(ValueError):
+            custody.transfer(self.live, self.backup)
+        shutil.rmtree(queue)
+        worker = runpy.run_path(str(custody.WORKER))
+        worker["init"](queue, api.parent, **{k: v[0] for k, v in worker["LIMITS"].items()})
+        with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+            db.execute("UPDATE settings SET stopped=1")
         self.assertEqual(custody.transfer(self.live, self.backup)["track_stores"], 1)
+
+    def test_client_and_server_cuts_and_missing_required_consumer(self):
+        state = self.live / "api"
+        client = self.live / "reader.sqlite"
+        self.live.chmod(0o700)
+        peer = self.live.parent / "reader.token"
+        scope = ("tenant-a", "lab-a", "review-lab", ["test"], 0)
+        custody.store.issue(state, "reader", peer, 3600, scope)
+        with custody.database(state / "exchange.sqlite") as db:
+            profile, = db.execute("SELECT profile FROM metadata").fetchone()
+        checker = Path(os.environ["SYNEQIS_INSTALL"]) / "bin/syneqis-track-a-check"
+        rows = custody.projection.read_events(self.live / "pilot/inbox.sqlite", checker, profile)
+        custody.store.publish(state, "test", rows)
+        prior = self.live.parent / "prior"
+        shutil.copyfile(state / "exchange.sqlite", prior)
+        class LocalService:
+            lose_reply = True
+
+            def request(self, method, route, payload=None):
+                with custody.store.transaction(state, method == "PUT") as db:
+                    conn = custody.store.authenticate(db, peer.read_text().strip())
+                    if method == "GET":
+                        args = parse_qs(urlsplit(route).query)
+                        return "reader", custody.store.page(db, conn, args.get("cursor", [None])[0],
+                                                           int(args["limit"][0]))
+                    ack = custody.store.acknowledge(db, conn, route.split("/")[-2],
+                                                    custody.store.decode(payload))
+                if self.lose_reply:
+                    raise ConnectionError
+                return "reader", ack
+
+        def refused():
+            with self.assertRaises(ValueError):
+                custody.transfer(self.live, self.backup, required_clients=["reader"])
+            self.assertFalse(self.backup.exists())
+
+        refused()
+        service = LocalService()
+        with self.assertRaises(ConnectionError):
+            custody.connector.sync(service, client, "reader")
+        refused()  # server receipt ahead of the confirmed consumer prefix
+        service.lose_reply = False
+        custody.connector.sync(service, client, "reader")
+        current = self.live.parent / "current"
+        shutil.copyfile(state / "exchange.sqlite", current)
+        shutil.copyfile(prior, state / "exchange.sqlite")
+        refused()  # consumer ahead of the restored service
+        shutil.copyfile(current, state / "exchange.sqlite")
+        copy = self.live.parent / "intact"
+        shutil.copyfile(client, copy)
+        with closing(sqlite3.connect(client)) as db, db:
+            db.execute("DELETE FROM inbox WHERE seq=(SELECT MAX(seq) FROM inbox)")
+        refused()
+        shutil.copyfile(copy, client)
+        summary = custody.transfer(self.live, self.backup, required_clients=["reader"])
+        self.assertEqual(summary["client_stores"], 1)
+        recovered = custody.transfer(self.backup, self.restored, pin=summary["manifest_sha256"],
+                                     required_clients=["reader"])
+        self.assertEqual(recovered["client_stores"], 1)
+        self.assertEqual(client.read_bytes(), (self.restored / client.name).read_bytes())
+
+    def test_detached_n22_snapshot_is_exercised_in_the_same_cut(self):
+        install = Path(os.environ["SYNEQIS_INSTALL"]).resolve()
+        binary = install / "bin"
+
+        def command(*args):
+            return json.loads(subprocess.check_output(args, timeout=90))
+
+        # Select an actual local installation, distinct from the zero-pin unit fixture.
+        state = self.live / "api"
+        shutil.rmtree(state)
+        manifest = hashlib.sha256((install / "install-manifest.json").read_bytes()).hexdigest()
+        api = binary / "syneqis-exchange-api"
+        command(api, "init", "--state", state, "--manifest-sha256", manifest)
+        command(api, "authorize", "--state", state, "--connection", "reader",
+                "--tenant", "tenant-a", "--workspace", "lab-a", "--audience", "review-lab",
+                "--source", "test", "--token-file", self.live.parent / "token")
+        command(api, "sync", "--state", state, "--source", "test", "--inbox", self.live / "pilot/inbox.sqlite")
+        fixture = self.live.parent / "demo"
+        demo = command(binary / "syneqis-cli", "adaptation-demo", "--out", fixture)
+        source = fixture / "authority.sqlite3"
+        with closing(sqlite3.connect(source)) as db:
+            seq, tip = db.execute("SELECT seq,digest FROM record_ledger ORDER BY seq DESC LIMIT 1").fetchone()
+        checkpoint = self.live.parent / "checkpoint.json"
+        checkpoint.write_bytes(custody.recipient.encode({"schema": "syneqis-authority-recovery-checkpoint/v1",
+            "scope": {"source_system": "demo", "tenant": "synthetic", "workspace": "council-lab"},
+            "slot": "briefing", "selection_head_sha256": demo["rollback_sha256"],
+            "decision_sequence": seq, "decision_tip_sha256": tip.hex()}))
+        captured = command(binary / "syneqis-authority-recovery", "snapshot", "--install", install,
+                           "--manifest-sha256", manifest, "--database", source, "--checkpoint", checkpoint,
+                           "--checkpoint-sha256", hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+                           "--out", self.live / "authority")
+        pin = captured["receipt_sha256"]
+        for wrong in (None, "0" * 64):
+            with self.assertRaises(ValueError):
+                custody.transfer(self.live, self.backup, authority_pin=wrong)
+            self.assertFalse(self.backup.exists())
+        receipt = custody.transfer(self.live, self.backup, authority_pin=pin)
+        self.assertEqual(receipt["authority"]["snapshot_sha256"], captured["snapshot_sha256"])
+        with self.assertRaises(ValueError):
+            custody.transfer(self.backup, self.restored, pin=receipt["manifest_sha256"], authority_pin="0" * 64)
+        self.assertFalse(self.restored.exists())
+        replay = custody.transfer(self.backup, self.restored, pin=receipt["manifest_sha256"], authority_pin=pin)
+        self.assertEqual(receipt["authority"], replay["authority"])
+        self.assertFalse(any(self.restored.rglob("authority.sqlite3")))
 
     def test_competing_publication_never_replaces_destination(self):
         publish = custody.publish_directory

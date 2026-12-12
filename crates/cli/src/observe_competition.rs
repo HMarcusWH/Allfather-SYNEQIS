@@ -19,7 +19,8 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
             ("usage", text("syneqis-cli observe-competition --authority-db DB --competition-db DB --command FILE --command-sha256 HEX")),
             ("session", text("Read the current operator session as lowercase hex from stdin.")),
             ("schema", text("syneqis-competition-command/v1")),
-            ("operations", Value::Array(["CAPTURE", "READ_BRIEFING"].into_iter().map(text).collect())),
+            ("recurring_schema", text("syneqis-competition-command/v2")),
+            ("operations", Value::Array(["CAPTURE", "READ_BRIEFING", "CAPTURE_OCCURRENCE"].into_iter().map(text).collect())),
         ]));
     }
     execute(args, &read_session()?)
@@ -46,9 +47,11 @@ pub(super) fn execute(args: &[String], session: &SessionSecret) -> Outcome<CliRe
     let Value::Object(input) = WireV1::parse_strict(&bytes, &limits())? else {
         return Err(fault(FaultCode::Shape));
     };
-    if string(&input, "schema")? != "syneqis-competition-command/v1" {
-        return Err(fault(FaultCode::Unsupported));
-    }
+    let recurring = match string(&input, "schema")? {
+        "syneqis-competition-command/v1" => false,
+        "syneqis-competition-command/v2" => true,
+        _ => return Err(fault(FaultCode::Unsupported)),
+    };
     let Some(Value::Object(scope)) = input.get("scope") else {
         return Err(fault(FaultCode::Shape));
     };
@@ -61,16 +64,23 @@ pub(super) fn execute(args: &[String], session: &SessionSecret) -> Outcome<CliRe
         workspace: Some(WorkspaceId::parse(string(scope, "workspace")?)?),
     };
     match string(&input, "operation")? {
-        "CAPTURE" if input.len() == 5 => {
+        op if (op == "CAPTURE" && !recurring && input.len() == 5)
+            || (op == "CAPTURE_OCCURRENCE" && recurring && input.len() == 6) => {
+            let occurrence = if recurring {
+                let Some(Value::Integer(number)) = input.get("occurrence") else {
+                    return Err(fault(FaultCode::Shape));
+                };
+                Some(u32::try_from(*number).map_err(|_| fault(FaultCode::OutOfRange))?)
+            } else { None };
             let request = RawDigest::from_hex(string(&input, "request_sha256")?)?;
             let previous = match input.get("expected_predecessor_sha256") {
                 Some(Value::Null) => None,
                 Some(Value::Text(value)) => Some(RawDigest::from_hex(value)?),
                 _ => return Err(fault(FaultCode::Shape)),
             };
-            capture(authority, competition, &scope, session, &pin, &request, previous.as_ref())
+            capture(authority, competition, &scope, session, &pin, &request, previous.as_ref(), occurrence)
         }
-        "READ_BRIEFING" if input.len() == 4 => {
+        "READ_BRIEFING" if !recurring && input.len() == 4 => {
             let signal = RawDigest::from_hex(string(&input, "signal_sha256")?)?;
             briefing(authority, competition, &scope, session, &pin, &signal)
         }
@@ -80,12 +90,16 @@ pub(super) fn execute(args: &[String], session: &SessionSecret) -> Outcome<CliRe
 
 fn capture(
     authority: &Path, competition: &Path, scope: &ProductScope, session: &SessionSecret,
-    command: &RawDigest, request: &RawDigest, predecessor: Option<&RawDigest>,
+    command: &RawDigest, request: &RawDigest, predecessor: Option<&RawDigest>, occurrence: Option<u32>,
 ) -> Outcome<CliReply> {
+    let (op, tick) = match occurrence {
+        Some(occurrence) => ("CAPTURE_OCCURRENCE", Command::TickOccurrence { request, occurrence }),
+        None => ("CAPTURE", Command::Tick { request }),
+    };
     let (finding, capture) = LocalAuthority::open(authority)?
-        .monitor_with_capture(session, scope, Command::Tick { request })?;
+        .monitor_with_capture(session, scope, tick)?;
     let Some(capture) = capture else {
-        return result("CAPTURE", command, finding.authority_position, &finding.reason, false,
+        return result(op, command, finding.authority_position, &finding.reason, false,
             [("request_sha256", digest(request))]);
     };
     if finding.capture_sha256 != Some(capture.capture_sha256)
@@ -103,14 +117,20 @@ fn capture(
         ObservationResult::Replayed(receipt) => ("OBSERVATION_REPLAYED", receipt),
         ObservationResult::RepeatedSource(receipt) => ("SOURCE_ALREADY_OBSERVED", receipt),
     };
-    result("CAPTURE", command, finding.authority_position, reason, true, [
+    let details = [
         ("request_sha256", digest(request)),
         ("capture_reason", text(&finding.reason)),
         ("capture_sha256", digest(&capture.capture_sha256)),
         ("stored_capture_sha256", digest(&receipt.capture)),
         ("predecessor_sha256", receipt.predecessor.as_ref().map(digest).unwrap_or(Value::Null)),
         ("signal_sha256", receipt.signal.as_ref().map(digest).unwrap_or(Value::Null)),
-    ])
+    ];
+    if let Some(index) = occurrence {
+        let mut fields = Vec::from(details);
+        fields.push(("occurrence", Value::Integer(i64::from(index))));
+        return result(op, command, finding.authority_position, reason, true, fields);
+    }
+    result(op, command, finding.authority_position, reason, true, details)
 }
 
 fn briefing(
@@ -139,12 +159,16 @@ fn briefing(
     ])
 }
 
-fn result<const N: usize>(
+fn result<'a>(
     operation: &str, command: &RawDigest, position: i64, reason: &str, accepted: bool,
-    details: [(&str, Value); N],
+    details: impl IntoIterator<Item = (&'a str, Value)>,
 ) -> Outcome<CliReply> {
     let fields = [
-        ("schema", text("syneqis-competition-command-result/v1")),
+        ("schema", text(if operation == "CAPTURE_OCCURRENCE" {
+            "syneqis-competition-command-result/v2"
+        } else {
+            "syneqis-competition-command-result/v1"
+        })),
         ("operation", text(operation)),
         ("command_sha256", digest(command)),
         ("authority_position", Value::Integer(position)),

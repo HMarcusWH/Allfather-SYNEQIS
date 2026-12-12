@@ -67,3 +67,16 @@ An authorized READ_BRIEFING returns the original bytes with a separate
 `use_status`. A later capture reopens review. Expiry of either source
 limits use to historical inspection. The local v2 review profile does
 not extend the v1 publication contract.
+
+## Capture a particular recurring occurrence
+
+With a previously approved and registered finite schedule, use the same
+`observe-competition` flags. Pin a `syneqis-competition-command/v2` document
+containing operation `CAPTURE_OCCURRENCE`, the same scope, request and
+expected predecessor fields as v1, plus an integer `occurrence` starting at 1.
+The command uses the registered schedule's slot and returns the occurrence,
+its native capture digest and the stored observation digest. Early, expired
+and unapproved occurrences cannot create an observation. A retry of a
+captured occurrence reuses its receipt, even after a separate N12 failure.
+The reader checks the shifted UTC start inclusively and expiry exclusively,
+including date changes. The v1 command remains available for one-shot reads.

@@ -49,14 +49,19 @@ def _row(conn, row, latest):
         <code>{links}</code></details></td></tr>"""
 
 
-def render(state, name, target):
+def render(state, name, target, receipt_alert=None):
     store.slug(name)
     now = int(time.time())
     with store.transaction(state) as db:
         conn = db.execute("SELECT * FROM connections WHERE connection_id=?", (name,)).fetchone()
         store.check(conn, "Unknown connection")
         access = "Revoked" if conn["revoked"] else "Expired" if conn["expires_at"]<=now else "Active"
-        total = conn["published"]
+        try:
+            snapshot = store.snapshot(db, True, now, receipt_alert)
+        except ValueError as error:
+            raise ValueError(f"Exchange report refused: {error}") from error
+        totals = next(row for row in snapshot["connections"] if row["connection"] == name)
+        total = totals["published"]
         expiry = stamp(conn["expires_at"])
         source_states = []
         for source in db.execute("""SELECT g.source, g.processed, s.* FROM grants g
@@ -82,7 +87,13 @@ def render(state, name, target):
             parts.append(_row(conn,row,case not in seen))
             seen.add(case)
         store.check(len(rows)==min(200,total), "Feed gap")
-        pending = total - conn["acked"]
+        pending = totals["pending"]
+        age = totals["oldest_pending_seconds"]
+        age_label = "No pending deliveries" if age is None else f"Oldest pending delivery is {age} seconds old"
+        if totals["receipt_alert"]:
+            age_label += " · Receipt alert"
+        longest = totals["max_receipt_seconds"]
+        latency = "" if longest is None else f" · Longest time to receipt was {longest} seconds"
     html = """<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -95,7 +106,8 @@ def render(state, name, target):
     .vPASS{color:#106447}.vUNKNOWN,.vFAIL{color:#9e3e12}code{overflow-wrap:anywhere}summary{cursor:pointer;color:#166954}
     </style>"""
     html += f"""<header>ALLFATHER &nbsp; / &nbsp; LOCAL EXCHANGE
-        <h1>Delivery history · {escape(name)}</h1>{stamp(now)} · {total} events · {pending} awaiting a receipt</header>
+        <h1>Delivery history · {escape(name)}</h1>{stamp(now)} · {total} events · {totals['received']} received · {totals['refused']} refused · {pending} awaiting a receipt
+        <p>{age_label}{latency}</p></header>
         <main><strong>{access} connection · token expiry {expiry}</strong>
         <p>{'<br>'.join(source_states)}</p>
         <p>These are local AIUC-1 pilot observations. A receipt records delivery only. The partner assessment
@@ -106,4 +118,5 @@ def render(state, name, target):
         {''.join(parts)}</tbody></table></article></main></html>"""
     with os.fdopen(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),"wb") as file:
         file.write(html.encode())
-    return {"events":total,"shown":len(rows),"awaiting_receipt":pending,"access":access}
+    return {**totals, "events":total, "shown":len(rows), "awaiting_receipt":pending, "access":access,
+            "verified": True, "audit_head": snapshot["audit_head"]}

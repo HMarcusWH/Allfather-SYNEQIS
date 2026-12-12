@@ -66,3 +66,20 @@ remain `PENDING_NATIVE_CONTRACT`. Views return no adapter or activation action.
 Run `python3 -B tools/check_assurance_views.py --install INSTALL` from the exact
 source checkout to replay the installed synthetic profiles against the native
 recipient, evidence history and case-work commands.
+
+## Inspect a synthetic retention history
+
+`bin/syneqis-retention-check` reads one pinned schedule and an optional independent observation log. It reports supplied evidence and contradictions. It never changes a record, authorizes disposal, updates E015 or establishes operational compliance.
+
+```sh
+bin/syneqis-retention-check --schedule schedule.json --schedule-sha256 "$SCHEDULE_PIN" \
+  --observations log.json --observations-sha256 "$LOG_PIN"
+```
+
+Both pins cover the exact UTF-8 file bytes. A schedule alone returns `UNKNOWN`. Each input is limited to 1 MiB. Use lowercase SHA-256 and UTC timestamps with milliseconds. The source checkout includes examples of missing logs, active holds and observed disposal in `tests/test_retention.py`.
+
+- The `synthetic-retention/schedule/1` document has `schema`, `scope` (source_system, tenant, workspace, audience), `document_sha256`, nullable `approval_sha256`, boolean `applicable`, inclusive `effective_from`, exclusive `effective_until` and `written_retention_days` from 1 to 36,500.
+- The `synthetic-retention/log/1` document has `schema`, the same `scope`, `schedule_sha256`, one `artifact_sha256`, an exclusive `cutoff` and up to 1,024 ordered `events`. Each has a consecutive integer `position` starting at 1, timestamp `at`, `operation`, unique `receipt_sha256` and nullable `reference`.
+- Record `STORED`, `RETRIEVED`, `DISCLOSURE_ALLOWED`, `DISCLOSURE_DENIED` and `DISPOSAL_REFUSED` separately. `HOLD` blocks disposal. This example supports one active hold. `CLEAR` cites that hold's receipt or records a clear check with null when no hold is open. `DISPOSED` must cite the latest unrevoked `DISPOSAL_AUTHORIZED` receipt. Other references are null.
+
+The synthetic interval starts at storage and uses 24-hour days. A disposal observation needs a clear hold check, applicable approved schedule and authorization at or after that interval, all within the effective window. Missing evidence, conflicting observations and unknown status return exit 10. Invalid files or pins return 20. Exit 0 reports a classified observation, including an active hold. A zero observation count leaves that operation unverified. Policy approval and log provenance still require independent owner evidence.

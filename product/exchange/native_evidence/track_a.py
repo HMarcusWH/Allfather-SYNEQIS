@@ -24,6 +24,8 @@ BIN = HERE if INSTALLED else Path(os.environ.get(
 CHECK = BIN / "syneqis-track-a-check" if INSTALLED else HERE / "check.py"
 sys.path.insert(0, str(SHARE))
 import recipient
+import profiles
+import governance
 
 ROLES = frozenset({"grant", "owner", "lifecycle", "observer", "review", "ledger"})
 SCENARIOS = ("allow", "refuse", "revoked", "in-flight")
@@ -146,7 +148,12 @@ def capture(root, label, scenario, profile):
              "actor": profile["owner"], "basis": "SYNTHETIC_SEED",
              "state": facts["grant_status"], "request": facts["grant_bound_request"]}
     lifecycle = [{"position": 1, "boundary": "PREPARE", "state": initial}]
-    write(root / "before.json", {"owner": owner, "grant": initial, "request": facts["incoming_request"]})
+    before = {"owner": owner, "grant": initial, "request": facts["incoming_request"]}
+    if "selection" in profile:
+        # Fixture ledgers can be byte-identical across separate native calls.
+        # Commit the capture identity before the first invocation.
+        before["execution"] = {"id": label, "instance": os.urandom(16).hex()}
+    write(root / "before.json", before)
     if case["revoke"] == "BEFORE_CHECK":
         revoke(store, "BEFORE_CHECK", lifecycle)
     events, snapshot = invoke(root, store, case, lifecycle, False)
@@ -159,6 +166,8 @@ def capture(root, label, scenario, profile):
     completed = {"label": label, "scenario": scenario, "profile": sha(encode(profile)),
                  "observer": observer, "lifecycle": lifecycle, "facts": facts,
                  "snapshot": sha(snapshot.read_bytes()), "ledger": source_ledger(store)}
+    if "selection" in profile:
+        completed["execution"] = before["execution"]
     write(root / "observed.json", completed)
     return reconstruct(root, label, scenario, profile)
 
@@ -230,11 +239,16 @@ def reconstruct(root, label, scenario, profile):
         state = entry.pop("state")
         entry.update(grant_id=state["grant_id"], status=state["grant_state"],
                      state_sha256=sha(encode(state)))
-    return {"schema": "track-a/execution/1", "id": label, "scenario": scenario,
-            "profile": sha(encode(profile)), "request": request,
-            "journal": {"manifest": manifest, "records": records, "expected": expected},
-            "witnesses": {"owner": owner, "grant": initial, "lifecycle": lifecycle, "ledger": ledger,
-                          "observer": observer, "review": review}}
+    packet = {"schema": "track-a/execution/1", "id": label, "scenario": scenario,
+              "profile": sha(encode(profile)), "request": request,
+              "journal": {"manifest": manifest, "records": records, "expected": expected},
+              "witnesses": {"owner": owner, "grant": initial, "lifecycle": lifecycle, "ledger": ledger,
+                            "observer": observer, "review": review}}
+    if "selection" in profile:
+        if record["execution"] != before["execution"] or before["execution"]["id"] != label:
+            raise ValueError("capture identity changed")
+        packet.update(schema="track-a/execution/2", execution=record["execution"])
+    return packet
 
 
 def inventory(root):
@@ -248,20 +262,29 @@ def inventory(root):
 
 
 def attest(packet):
-    return {"schema": "track-a/anchors/1", "id": packet["id"], "scenario": packet["scenario"],
-            "profile": packet["profile"], "journal": sha(encode(packet["journal"])),
-            "request": sha(encode(packet["request"])),
-            "roots": {name: sha(encode(item)) for name, item in packet["witnesses"].items()}}
+    anchors = {"schema": "track-a/anchors/1", "id": packet["id"], "scenario": packet["scenario"],
+               "profile": packet["profile"], "journal": sha(encode(packet["journal"])),
+               "request": sha(encode(packet["request"])),
+               "roots": {name: sha(encode(item)) for name, item in packet["witnesses"].items()}}
+    if "execution" in packet:
+        anchors.update(schema="track-a/anchors/2", execution=sha(encode(packet["execution"])))
+    return anchors
 
 
-def check(packet, anchors):
+def check(packet, anchors, profile=None):
+    profile = profiles.load() if profile is None else profile
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         write(path / "packet", packet)
         write(path / "anchors", anchors)
+        options = []
+        if "selection" in profile:
+            write(path / "profile", profile)
+            options = ["--profile", path / "profile", "--issuer", profile["selection"]["issuer"]]
         result = subprocess.run([sys.executable, "-IB", CHECK, "--packet", path / "packet",
                                  "--anchors", path / "anchors", "--anchor-sha256", sha(encode(anchors)),
-                                 "--profile-sha256", packet["profile"]], capture_output=True, timeout=30)
+                                 "--profile-sha256", sha(encode(profile)), *options],
+                                capture_output=True, timeout=30)
         if result.returncode not in (0, 10):
             raise ValueError(f"independent replay refused: {result.stdout[:160]!r} {result.stderr[:100]!r}")
         return json.loads(result.stdout)
@@ -270,29 +293,66 @@ def check(packet, anchors):
 def publish(root, packet, anchors, profile, withheld, revision, previous):
     visible = dict(packet, witnesses={k: v for k, v in packet["witnesses"].items() if k not in withheld},
                    withheld=sorted(withheld))
-    receipt = check(visible, anchors)
+    receipt = check(visible, anchors, profile)
     intent = recipient.publish(root / "outbox.sqlite", visible, anchors, receipt, profile, revision, previous)
     return intent, visible, receipt
 
 
-def start(root, label, scenario, withheld):
+def check_selection(root, profile, label=None, revision=None):
+    """A single independently selected profile must replay the entire manual handoff."""
+    expected = sha(encode(profile))
+    for store in (root / "outbox.sqlite", root / "inbox.sqlite"):
+        if not store.exists():
+            continue
+        with recipient.connection(store, False) as db:
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table'").fetchone() is None:
+                continue  # An interrupted initial transaction may leave a blank database.
+            count, retry = 0, False
+            for subject, number, raw in db.execute("SELECT subject,revision,content FROM versions"):
+                if json.loads(raw)["packet"]["profile"] != expected:
+                    raise ValueError("use a separate work directory for each profile")
+                if revision is None and label == subject:
+                    raise ValueError("capture already published")
+                count += 1
+                retry |= (label, revision) == (subject, number)
+            if "selection" in profile and label and count >= 128 and not retry:
+                raise ValueError("selected handoff capacity reached")
+
+
+def start(root, label, scenario, withheld, profile=None, source_pin=None):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", label):
         raise ValueError("invalid subject")
+    profile = profiles.load() if profile is None else profile
+    execution = profiles.execution(profile, label, scenario)
+    check_selection(root, profile, label)
     root.mkdir(exist_ok=True, mode=0o700)
-    profile = json.loads((SHARE / "profile.json").read_bytes())
-    if sha(encode(profile)) != "cdba36a0ce7db24eb76167081093da6a813d0b924270bb03f2ee4eb12bfedc88":
-        raise ValueError("unexpected pilot profile")
-    original = capture(root / label, label, scenario, profile)
+    if execution == label:
+        if source_pin is not None:
+            raise ValueError("unexpected source reference")
+        original = capture(root / label, label, scenario, profile)
+    else:
+        # A second label is an independent disclosure of a retained execution.
+        # Do not start a new source or infer identity from an identical outcome.
+        prior = json.loads((root / execution / "original.json").read_bytes())
+        source = prior["source"]
+        if (source["id"] != execution or source["scenario"] != scenario
+                or sha(encode(profile)) != source["profile"] or attest(source) != prior["anchors"]
+                or sha(encode(prior["anchors"])) != source_pin):
+            raise ValueError("source disclosure mismatch")
+        original = dict(source, id=label)
+        (root / label).mkdir(mode=0o700)
     anchors = attest(original)
     # Publish both parts of the source cut in one durable record. A retry of
     # project() can recreate the detached operator copy without another call.
     write(root / label / "original.json", {"source": original, "anchors": anchors})
-    return project(root, label, withheld, 1, None, sha(encode(anchors)))
+    return project(root, label, withheld, 1, None, sha(encode(anchors)), profile)
 
 
-def project(root, label, withheld, revision, previous, pin):
+def project(root, label, withheld, revision, previous, pin, profile=None):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", label):
         raise ValueError("invalid subject")
+    profile = profiles.load() if profile is None else profile
+    check_selection(root, profile, label, revision)
     path = root / label
     original = json.loads((path / "original.json").read_bytes())
     source, anchors = original["source"], original["anchors"]
@@ -303,7 +363,6 @@ def project(root, label, withheld, revision, previous, pin):
         write(detached, anchors)
     if detached.read_bytes() != encode(anchors):
         raise ValueError("detached anchors changed")
-    profile = json.loads((SHARE / "profile.json").read_bytes())
     intent, packet, receipt = publish(root, source, anchors, profile, withheld, revision, previous)
     # These are operator copies. The transaction above retains the authoritative bytes.
     for name, value in [("packet", packet), ("receipt", receipt)]:
@@ -359,7 +418,7 @@ def run_plan(root, path, pin):
 
 def run_jobs(root, jobs, pin):
     outbox, inbox = root / "outbox.sqlite", root / "inbox.sqlite"
-    profile = json.loads((SHARE / "profile.json").read_bytes())
+    profile = profiles.load()
     # A reservation is durable before the native process starts, including
     # when capture has not yet created the case directory.
     state = root / ".reservations"
@@ -408,36 +467,53 @@ def run_jobs(root, jobs, pin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("demo", "capture", "project", "deliver", "status", "review", "report", "claims", "rely", "run"):
+    for name in ("demo", "capture", "project", "deliver", "status", "review", "report",
+                 "claims", "rely", "run", "govern", "audit-governance"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--work", type=Path, required=True)
+        if name in ("capture", "project", "deliver", "govern", "audit-governance"):
+            cmd.add_argument("--profile", type=Path, required=name in ("govern", "audit-governance"))
+            cmd.add_argument("--profile-sha256", required=name in ("govern", "audit-governance"))
+            cmd.add_argument("--issuer", required=name in ("govern", "audit-governance"))
+        if name == "audit-governance":
+            cmd.add_argument("--inbox-sha256", required=True)
+            cmd.add_argument("--outbox-sha256", required=True)
+            cmd.add_argument("--authority-db", type=Path, action="append", required=True)
+            cmd.add_argument("--authority-sha256", action="append", required=True)
         if name == "run":
             cmd.add_argument("--plan", type=Path, required=True)
             cmd.add_argument("--plan-sha256", required=True)
         if name in ("report", "status", "claims"):
             cmd.add_argument("--as-of", type=int)
-        if name in ("capture", "project", "review", "rely"):
+            cmd.add_argument("--evidence-at", type=profiles.timestamp)
+        if name in ("capture", "project", "review", "rely", "govern"):
             cmd.add_argument("--id", required=True)
         if name in ("capture", "project"):
             cmd.add_argument("--withhold", action="append", default=[],
                              choices=sorted(ROLES))
         if name == "capture":
             cmd.add_argument("--scenario", required=True, choices=SCENARIOS)
+            cmd.add_argument("--source-anchor-sha256")
         if name == "project":
             cmd.add_argument("--revision", required=True, type=int)
             cmd.add_argument("--previous")
             cmd.add_argument("--anchor-sha256", required=True)
-        if name in ("review", "rely"):
+        if name in ("review", "rely", "govern"):
             cmd.add_argument("--ack-sha256", required=True)
-            cmd.add_argument("--actor", required=True)
+            if name != "govern":
+                cmd.add_argument("--actor", required=True)
             cmd.add_argument("--reason", required=True)
         if name == "rely":
             cmd.add_argument("--review-head", required=True)
             cmd.add_argument("--previous-reliance")
             cmd.add_argument("--action", required=True, choices=["RELY", "WITHDRAW"])
-        if name == "review":
+        if name in ("review", "govern"):
             cmd.add_argument("--previous-review")
-            cmd.add_argument("--action", required=True, choices=["REVIEWED", "WITHDRAWN", "CHALLENGED"])
+            actions = ["REVIEWED", "WITHDRAWN", "CHALLENGED"]
+            if name == "govern":
+                actions.append("REGISTERED")
+                cmd.add_argument("--authority-db", required=True, type=Path)
+            cmd.add_argument("--action", required=True, choices=actions)
     args = parser.parse_args()
     root = args.work.resolve()
     outbox, inbox = root / "outbox.sqlite", root / "inbox.sqlite"
@@ -447,6 +523,8 @@ def main():
         return 0 if result["complete"] else 10
     if args.command in ("capture", "project", "deliver") and (root / "plan.json").exists():
         raise ValueError("use run with the pinned plan in this directory")
+    if args.command in ("capture", "project", "deliver", "govern", "audit-governance"):
+        profile = profiles.load(args.profile, args.profile_sha256, args.issuer)
     if args.command == "demo":
         root.mkdir(mode=0o700)
         for label in ("allow", "refuse", "revoked", "in-flight", "missing-review"):
@@ -468,22 +546,33 @@ def main():
             raise ValueError("pilot did not deliver all five cases")
         (root / "review.html").write_text(recipient.render(inbox), encoding="utf-8")
     elif args.command == "capture":
-        result = start(root, args.id, args.scenario, args.withhold)
+        result = start(root, args.id, args.scenario, args.withhold, profile, args.source_anchor_sha256)
     elif args.command == "project":
-        result = project(root, args.id, args.withhold, args.revision, args.previous, args.anchor_sha256)
+        result = project(root, args.id, args.withhold, args.revision, args.previous, args.anchor_sha256, profile)
     elif args.command == "deliver":
-        result = recipient.transfer(outbox, inbox, check)
+        check_selection(root, profile)
+        result = recipient.transfer(outbox, inbox, lambda p, a: check(p, a, profile))
+    elif args.command == "audit-governance":
+        result = governance.audit(inbox, outbox, args, profile, check)
+    elif args.command == "govern":
+        session = sys.stdin.buffer.read(66)
+        if not re.fullmatch(b"[0-9a-f]{64}\\n?", session):
+            raise ValueError("expected one local operator session")
+        result = recipient.review(inbox, args.id, args.ack_sha256, None, args.action,
+                                  args.reason, args.previous_review,
+                                  authorize=lambda item: governance.authorize(
+                                      item, profile, args.authority_db, session, args.action, BIN / "syneqis-cli", check))
     elif args.command == "status":
-        result = recipient.status(inbox, args.as_of)
+        result = recipient.status(inbox, args.as_of, args.evidence_at)
     elif args.command == "claims":
-        result = recipient.claims(inbox, args.as_of)
+        result = recipient.claims(inbox, args.as_of, args.evidence_at)
     elif args.command == "rely":
         result = recipient.rely(inbox, args.id, args.ack_sha256, args.actor, args.action, args.reason,
                                 args.review_head, args.previous_reliance)
     elif args.command == "review":
         result = recipient.review(inbox, args.id, args.ack_sha256, args.actor, args.action, args.reason, args.previous_review)
     else:
-        print(recipient.render(inbox, args.as_of))
+        print(recipient.render(inbox, args.as_of, args.evidence_at))
         return
     print(json.dumps(result, sort_keys=True))
 
@@ -491,5 +580,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError,
+            subprocess.SubprocessError) as error:
         sys.exit(f"Local operation incomplete. Reconcile retained state before retry. {error}")
