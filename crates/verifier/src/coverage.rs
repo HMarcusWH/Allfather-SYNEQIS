@@ -168,6 +168,11 @@ mod tests {
                 ("digest", digest_value(&WireV1::digest_bytes(&raw))),
             ]));
         }
+        // This profile uses a fixed-width path and digest. Version 1 is
+        // a shortest member. Its length alone proves a 4,096-member manifest
+        // would exceed the object ceiling even without commas or a header.
+        let minimum = WireV1::canonical_wire(&members[0], &HARD)?.len() as u64;
+        assert!(minimum * u64::from(HARD.members) > HARD.object_bytes);
         let pin = digest_value(&wire_digest(&scope())?);
         let manifest = obj([
             ("schema_version", text("1.0")),
@@ -206,9 +211,23 @@ mod tests {
         }
     }
 
+    fn same_coverage(first: &Coverage, second: &Coverage) {
+        for (lhs, rhs) in [
+            (&first.expected, &second.expected),
+            (&first.present, &second.present),
+            (&first.missing, &second.missing),
+            (&first.withheld, &second.withheld),
+            (&first.unexpected, &second.unexpected),
+            (&first.unresolved, &second.unresolved),
+        ] {
+            assert_eq!(lhs.len(), rhs.len());
+            assert!(lhs.iter().zip(rhs).all(|(a, b)| a.canonical_wire_bytes() == b.canonical_wire_bytes()));
+        }
+    }
+
     #[test]
     fn exact_identity_first_gap_and_order_survive_both_lookup_paths() {
-        for count in [1, 100, 500] {
+        for count in [1, 32, 100, 500, 1024] {
             let withheld = count + 41;
             let unresolved = count + 42;
             let package = package(count).ok().unwrap();
@@ -245,6 +264,9 @@ mod tests {
                     .unwrap();
             let gaps = [check(withheld, "WITHHELD"), check(withheld, "later"), check(unresolved, "unknown")];
             let coverage = index.compare(&expected, &gaps).ok().unwrap();
+            let linear = MemberIndex { package: &package, entries: None };
+            let baseline = linear.compare(&expected, &gaps).ok().unwrap();
+            same_coverage(&baseline, &coverage);
             let verify = |list: &[NativeRef], ids: &[usize]| {
                 assert_eq!(list.len(), ids.len());
                 for (value, version) in list.iter().zip(ids) {
@@ -262,6 +284,35 @@ mod tests {
                 verify(&coverage.present, &[count, 1]);
             }
             verify(&coverage.unexpected, &(2..count).collect::<Vec<_>>());
+            if count == 1024 {
+                // In v1 a 4,096-entry member manifest of this shape exceeds the
+                // 1,048,576-byte object cap even though the bundle permits 64 MiB.
+                // Exercise all 4,096 expected references and gap keys with a real
+                // 1,024-member package, preserving both independent byte limits.
+                let cap = HARD.members as usize;
+                let request = obj([
+                    ("schema_version", text("1.0")),
+                    ("set_id", text("test")),
+                    ("version", text("1")),
+                    ("scope", scope()),
+                    ("observer_id", text("review")),
+                    ("freeze_time", text("2030-01-02T09:30:00.000Z")),
+                    ("required_predicates", Value::Array(vec![])),
+                    ("case_specs", Value::Array(vec![case("all", (1..=cap).rev().map(identity).collect())])),
+                ]);
+                let raw = WireV1::canonical_wire(&request, &HARD).ok().unwrap();
+                let full = ExpectedSet::try_from_wire(&raw, &HARD).ok().unwrap();
+                let mut checks: Vec<_> = (1..=cap).map(|i| check(i, "WITHHELD")).collect();
+                let indexed = index.compare(&full, &checks).ok().unwrap();
+                let baseline = linear.compare(&full, &checks).ok().unwrap();
+                same_coverage(&baseline, &indexed);
+                assert_eq!(indexed.expected.len(), cap);
+                assert_eq!(indexed.present.len(), count);
+                assert_eq!(indexed.withheld.len(), cap - count);
+                assert!(indexed.unexpected.is_empty());
+                checks.push(check(cap + 1, "WITHHELD"));
+                assert!(matches!(gap_index(&checks), Err(syneqis_wire::Fault { code: FaultCode::Limit, .. })));
+            }
             let scoped = crate::references::scope_value(&scope()).ok().unwrap();
             let links = index.reference_checks(&scoped).ok().unwrap();
             if count == 500 {
