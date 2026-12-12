@@ -75,8 +75,44 @@ def total_variation(p, q):
 
 
 def push_forward(distribution, channel, output_labels):
-    return {y: sum((mass * channel[x].get(y, 0) for x, mass in distribution.items()), Fraction(0))
-            for y in output_labels}
+    # All channel labels have already been checked against this common support.
+    # A dense row can use direct lookup with one write per output.
+    if all(len(channel[x]) == len(output_labels) for x in distribution):
+        return {y: sum((mass * channel[x][y] for x, mass in distribution.items()), Fraction(0))
+                for y in output_labels}
+    result = dict.fromkeys(output_labels, Fraction(0))
+    for x, mass in distribution.items():
+        if mass:
+            for y, probability in channel[x].items():
+                if probability:
+                    result[y] += mass * probability
+    return result
+
+
+def identify(request):
+    """Enumerate a fixed deterministic observation channel on synthetic histories."""
+    if not isinstance(request, dict) or set(request) != {"channel", "histories", "observations"}:
+        raise Refusal("SHAPE")
+    histories, observed = request["histories"], request["observations"]
+    if (not valid_label(request["channel"]) or not isinstance(histories, list) or not 1 <= len(histories) <= 256
+            or not isinstance(observed, list) or not 1 <= len(observed) <= 64
+            or not all(map(valid_label, observed))):
+        raise Refusal("OBSERVATION_DOMAIN")
+    seen, answers = set(), set()
+    observations = set(observed)
+    count = 0
+    for row in histories:
+        if (not isinstance(row, dict) or set(row) != {"id", "visible", "answer"}
+                or not all(map(valid_label, row.values())) or row["id"] in seen):
+            raise Refusal("HISTORY")
+        seen.add(row["id"])
+        if observations == {row["visible"]}:
+            answers.add(row["answer"])
+            count += 1
+    return {"status": "INCONSISTENT" if not count else "DETERMINED" if len(answers) == 1 else "AMBIGUOUS",
+            "answer": next(iter(answers)) if len(answers) == 1 else None,
+            "channel": request["channel"], "compatible_histories": str(count),
+            "histories": str(len(seen)), "distinct_observations": str(len(observations))}
 
 
 def pair(q):
@@ -143,6 +179,9 @@ def parse(raw):
 
 
 def receipt(operation, raw):
+    if operation == "identify":
+        return {"profile": "syneqis.finite-history-identification.v1", "operation": operation,
+                "input_sha256": hashlib.sha256(raw).hexdigest(), "result": identify(parse(raw))}
     result = evaluate(operation, parse(raw))
     if not result["contraction"] or not result.get("bound", True):
         raise Refusal("BOUND_VIOLATED")
@@ -157,7 +196,7 @@ def canonical(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=tuple(THEOREMS))
+    parser.add_argument("operation", choices=(*THEOREMS, "identify"))
     parser.add_argument("input", type=Path)
     parser.add_argument("--check", type=Path, metavar="RECEIPT", help="recompute an existing receipt")
     args = parser.parse_args()

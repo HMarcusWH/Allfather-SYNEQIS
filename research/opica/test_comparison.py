@@ -36,6 +36,7 @@ def check(command, schema, root):
     result = run(command, *args, "--check", *second)
     assert result["same_statement"] and not result["same_input"] and not result["same_assumptions"]
     assert result["observation_raw"] == observation_pin
+    assert result["relation"] == "INCOMPARABLE" and result["different_basis"] == ["input", "assumptions"]
     left, right = result["checks"]
     for row, count, assumptions in ((left, 2, established), (right, 3, separate)):
         input_pin = hashlib.sha256(canonical({"count": count})).hexdigest()
@@ -45,6 +46,15 @@ def check(command, schema, root):
     assert left["claim"]["checker_source_raw"] != right["claim"]["checker_source_raw"]
     result = run(command, *args, "--check", *different)
     assert not result["same_statement"] and result["same_input"] and result["same_assumptions"]
+    assert result["relation"] == "DISAGREE"
+    for field, change in (("target", b"Different target"), ("model", b"Different model"),
+                          ("operation_revision", "2"), (None, None)):
+        other = claim_bundle(root / str(field), schema, "finite-claim", "shared", statement, "iteration-checker",
+                             raw, assumptions=established, **({field: change} if field else {}))[0]
+        comparison = run(command, *args, "--check", *other)
+        assert comparison["same_statement"] and comparison["independent_custody"] == "NOT_VERIFIED"
+        assert comparison["different_basis"] == ([field] if field else [])
+        assert comparison["relation"] == ("INCOMPARABLE" if field else "AGREE")
     run(command, *args, "--check", *first, error="same committed checker source")
     run(command, *args, "--check", *revised_checker, error="identify the same checker")
     run(command, *args, "--check", *other_scope, error="different scope, identity or observation")

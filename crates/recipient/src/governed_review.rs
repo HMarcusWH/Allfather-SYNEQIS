@@ -85,8 +85,10 @@ pub fn intent_id_for(audience:Audience,version:ReleaseVersion)->Outcome<String>{
 /// it cannot provide a review basis until an intent has been admitted.
 pub fn check_inbox(path: &Path) -> Outcome<()> {
     let namespace = audience::n10(Audience::Full.as_str())?;
-    crate::store::read_n10_intent(path,namespace,&subject(ReleaseVersion::V1)?)?;
-    Ok(())
+    crate::with_n10_snapshot(path, |snapshot| {
+        snapshot.intent(namespace, &subject(ReleaseVersion::V1)?)?;
+        Ok(())
+    })
 }
 
 fn fixed_binding(version:ReleaseVersion)->Outcome<Binding>{
@@ -121,10 +123,15 @@ impl Basis {
         Self::load_for(path,audience,ReleaseVersion::V1,receipt)
     }
     pub fn load_for(path:&Path,audience:Audience,version:ReleaseVersion,receipt:&Receipt)->Outcome<Self>{
+        crate::with_n10_snapshot(path, |snapshot| Self::load_at(snapshot,audience,version,receipt))
+    }
+    /// Reuse a single inbox read transaction across a bounded history.
+    pub fn load_at(snapshot:&mut crate::InboxSnapshot,audience:Audience,version:ReleaseVersion,
+        receipt:&Receipt)->Outcome<Self>{
         let namespace=audience::n10_for(audience.as_str(),version)?;
         let [subject_bytes,checkpoint,outcome]=version.refs();
         let subject=subject(version)?;
-        let intent=crate::store::read_n10_intent(path,namespace,&subject)?
+        let intent=snapshot.intent(namespace,&subject)?
             .ok_or_else(||fault(FaultCode::MissingPrerequisite))?;
         let (manifest_pin,expected_pin,policy_pin,full)=namespace.pins()?;
         let actual=WireV1::digest_checked_wire(receipt);

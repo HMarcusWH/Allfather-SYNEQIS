@@ -80,6 +80,15 @@ class ResidenceTest(unittest.TestCase):
         self.assertEqual(cert[r.TIES][0][3][0], ["wait"])  # only feasible control here
         self.assertEqual(r.check(raw, cert)["status"], "PASS")
 
+    def test_checker_visits_each_successor_once_per_nonterminal_monitor_and_time(self):
+        from unittest.mock import patch
+        for request in (sample(), path_request(), avoid(path_request(), "turn")):
+            witness = r.solve(request)
+            p = r.parse(request)
+            with patch.object(r.Problem, "advance", autospec=True, side_effect=r.Problem.advance) as move:
+                self.assertEqual(r.check(request, witness)["status"], "PASS")
+                self.assertEqual(move.call_count, len(p.states) * (1 + p.horizon * (len(p.statuses) - 2)))
+
     def test_path_semantics_and_inclusive_endpoints(self):
         raw = path_request()
         cases = [

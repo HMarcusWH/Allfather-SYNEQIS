@@ -7,7 +7,7 @@ use std::path::Path;
 
 pub use model::{hex, observation_bytes, Briefing, CaptureInput};
 use model::{briefing, fault, scope_bytes, Observation, MAX_BYTES};
-use syneqis_kernel::{ProductScope, RawDigest, WireRead};
+use syneqis_kernel::{ProductScope, RawDigest, Timestamp, ValidatedText, WireRead};
 use syneqis_storage::{SqlValue, SqliteSession};
 use syneqis_wire::{FaultCode, Outcome};
 
@@ -255,6 +255,21 @@ impl CompetitionStore {
 
     /// Recover and independently recompute the evidence-bound N04 briefing input.
     pub fn briefing(&mut self, signal: &RawDigest) -> Outcome<Option<Briefing>> {
+        self.read_briefing(signal, None).map(|result| result.map(|(report, _)| report))
+    }
+
+    /// Recompute the immutable historical signal and observe its stream head
+    /// in the same read transaction. Use an authenticated evaluation time.
+    pub fn briefing_at(
+        &mut self, signal: &RawDigest, at: &str,
+    ) -> Outcome<Option<(Briefing, Option<&'static str>)>> {
+        Timestamp::try_from_text(at)?;
+        self.read_briefing(signal, Some(at))
+    }
+
+    fn read_briefing(
+        &mut self, signal: &RawDigest, at: Option<&str>,
+    ) -> Outcome<Option<(Briefing, Option<&'static str>)>> {
         transaction(&mut self.db, "BEGIN", |db| {
             let Some(current) = read(db, &self.scope, Lookup::Signal(signal))? else {
                 return Ok(None);
@@ -267,12 +282,29 @@ impl CompetitionStore {
             {
                 return Err(storage());
             }
+            if at.is_some_and(|time| current.observation.observed_at.as_str() > time) {
+                return Err(fault(FaultCode::InconsistentCut));
+            }
+            let capture = current.observation.capture;
+            let stream = current.observation.stream()?;
             let report = briefing(&self.scope, before.observation, current.observation)?
                 .ok_or_else(storage)?;
             if report.digest() != *signal || Some(report.content()) != current.content.as_deref() {
                 return Err(storage());
             }
-            Ok(Some(report))
+            let status = if let (Some(at), Some(expires)) = (at, report.expires.as_deref()) {
+                let latest = read(db, &self.scope, Lookup::Head(&stream))?.ok_or_else(storage)?;
+                Some(if at >= expires {
+                    "HISTORICAL_ONLY_EXPIRED"
+                } else if latest.observation.capture != capture {
+                    "SUPERSEDED_REVIEW_REQUIRED"
+                } else {
+                    "CURRENT_LOCAL_REVIEW_ONLY"
+                })
+            } else {
+                None
+            };
+            Ok(Some((report, status)))
         })
     }
 }

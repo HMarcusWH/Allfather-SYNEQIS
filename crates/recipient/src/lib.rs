@@ -10,6 +10,7 @@ mod error;
 mod handoff;
 pub mod governed_review;
 pub use audience::ReleaseVersion;
+pub use store::{HandoffStatus, InboxSnapshot, with_n10_snapshot};
 mod inbox;
 mod mapping;
 mod receipt_binding;

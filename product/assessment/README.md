@@ -2,6 +2,8 @@
 
 This I02 slice recomputes an evidence-coverage metric and reconciles reports for a frozen synthetic population. It uses N03 authorization, the I01 recipient-backed case history and the N02 immutable record store. It preserves native assessment as `NOT_ASSESSED`. The output is a reproducible arithmetic and lineage record.
 
+Only the local `SYNTHETIC_T04` / `N10-T04` population or its historical example alias `fixture-edition-1` / `control-1` can cite a reviewed N10 event in the coverage metric. The binding itself selects the exact revision. For distinct local B006, D003 and E015 tests use the [execution profile](../exchange/native_evidence/README.md). The domain examples below illustrate lineage on fictional data. They cannot establish a supplier or retention claim.
+
 ## Inputs and result
 
 The local operator supplies the independently retained SHA-256 pin for each of the two raw JSON inputs. The scope and the audience must agree with the provisioned authority. The assessment window must have ended by the authority's observed clock. The upper endpoint is exclusive for I01 case events. Assessment reserves the I01 history before checking the N03 clock, using the same lock order as an I01 writer, so an earlier in-flight event settles before observation. A citation binds the exact case, event position, receipt SHA-256 and predicate. Citing an earlier event when a later event already existed at the cut fails. A later challenge can change a new cut while the earlier receipt remains reproducible.

@@ -49,3 +49,21 @@ syneqis-competition --out "$work/native" --native
 The first command runs a fixed typed fixture. With `--native`, the installed CLI issues two exact native N09 approvals, captures the original and corrected inputs, and reopens the corrected occurrence. N09 returns its exact checked receipt and source bytes under current authority. N12 retains those bytes, links their two native references and capture hashes, and emits one evidence-bound briefing input. The output directory preserves the owner capture store and `competition.sqlite3`. To follow a briefing through approval, publication and correction, run the `syneqis-feedback` example in `share/syneqis/feedback/README.md`. Richer feature detection, watchlists and battlecards remain open.
 
 Source behavior was traced to the BI P01 `change-detection.ts`, `company-signals.ts` and `acceptance-sf-p01.test.ts` files at `78d5a069`, and the Loopia P01 `Capture.php`, `ObservationHistory.php` and `ChangeDetection.php` files at `f0a622f5`. This implementation uses the existing native digest, scope and proposal contracts.
+
+## Review source permission and uncertainty
+
+An opt-in `syneqis-competition-observation/v2` stream has the same complete
+fact map and a closed `terms` object. The object contains
+`permission_sha256`, `purpose` (`LOCAL_COMPETITION_REVIEW`), UTC millisecond
+`valid_from`, `expires_at`, `effective_at` and an `uncertain` list of distinct
+fact names present in that map. The source permission and fact time must
+cover the N09 capture. Expiry is exclusive. The independently pinned
+observation records the declared permission reference. Its owner still
+determines actual rights. A stream cannot change profiles in place.
+
+A change to uncertainty alone is observable. Each v2 briefing retains both
+source positions, capture positions, capture times, terms and fact deltas.
+An authorized READ_BRIEFING returns the original bytes with a separate
+`use_status`. A later capture reopens review. Expiry of either source
+limits use to historical inspection. The local v2 review profile does
+not extend the v1 publication contract.

@@ -9,7 +9,8 @@ use syneqis_wire::{FaultCode, Outcome, Value};
 
 const USAGE: &str = "syneqis-history checkpoint DATABASE SOURCE TENANT WORKSPACE THROUGH\n\
                      syneqis-history rollup DATABASE SOURCE TENANT WORKSPACE THROUGH PREFIX_SHA256 START_UTC END_UTC\n\
-                     syneqis-history twins DATABASE SOURCE TENANT WORKSPACE THROUGH PREFIX_SHA256 START_UTC END_UTC";
+                     syneqis-history twins DATABASE SOURCE TENANT WORKSPACE THROUGH PREFIX_SHA256 START_UTC END_UTC\n\
+                     syneqis-history resolve DATABASE SOURCE TENANT WORKSPACE THROUGH PREFIX_SHA256 START_UTC END_UTC LABEL [KEY]";
 
 fn capture(db: &str, source: &str, tenant: &str, workspace: &str, through: &str) -> Outcome<Capture> {
     let scope = ProductScope {
@@ -34,6 +35,14 @@ fn run(args: &[String]) -> Outcome<Value> {
             let window = Window::parse(start, end)?;
             let snapshot = capture(db, source, tenant, workspace, through)?.reconstruct(expected, window)?;
             if command == "rollup" { snapshot.rollup() } else { syneqis_twins::project(&snapshot) }
+        }
+        [command, db, source, tenant, workspace, through, expected, start, end, label, keys @ ..]
+            if command == "resolve" && keys.len() <= 1 =>
+        {
+            let expected = RawDigest::from_hex(expected)?;
+            let window = Window::parse(start, end)?;
+            let snapshot = capture(db, source, tenant, workspace, through)?.reconstruct(expected, window)?;
+            syneqis_twins::resolve(&snapshot, label, keys.first().map(String::as_str))
         }
         _ => Err(fault(FaultCode::BadArguments)),
     }

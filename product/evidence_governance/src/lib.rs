@@ -238,6 +238,40 @@ impl AuthorityCut {
     }
 }
 
+/// A short-lived, read-only view over a single authorized history cut.
+/// Both the audience and the scope are fixed before any case can be read.
+pub struct SettledHistory<'a> {
+    history: &'a mut History,
+    authority: AuthorityCut,
+    key: Vec<u8>,
+    audience: Audience,
+    evaluated_at: Timestamp,
+}
+
+impl SettledHistory<'_> {
+    /// The authorized read and audience evaluations, in that order.
+    pub fn authority(&self) -> (&Evaluation, &Evaluation) {
+        (self.authority.action(), &self.authority.audience)
+    }
+
+    pub fn evaluated_at(&self) -> &Timestamp {
+        &self.evaluated_at
+    }
+
+    pub fn head(&mut self, case: &str) -> Outcome<Option<Event>> {
+        Id::try_from_text(case)?;
+        self.history.head(&self.key, self.audience, case)
+    }
+
+    pub fn page(&mut self, case: &str, after: i64, limit: u32) -> Outcome<Vec<Event>> {
+        Id::try_from_text(case)?;
+        if after < 0 || !(1..=64).contains(&limit) {
+            return Err(fault(FaultCode::BadArguments));
+        }
+        self.history.page(&self.key, self.audience, case, after, limit)
+    }
+}
+
 /// All paths are selected by the trusted local product host. Requesters only
 /// supply a scope, an audience, a command and their N03 session credential.
 pub struct Governance {
@@ -306,6 +340,26 @@ impl Governance {
                 disposition,
             })?;
             Ok(WriteResult { position, replay: false })
+        })
+    }
+
+    /// Reserve I01 in the same order used by apply, then evaluate N03.
+    /// A concurrent writer with an earlier timestamp must finish before
+    /// the first read. Later writers cannot backdate a row into this cut.
+    /// Reads under this callback never append evidence events.
+    pub fn with_history_cut<T>(
+        &mut self,
+        secret: &SessionSecret,
+        scope: &ProductScope,
+        audience: Audience,
+        project: impl FnOnce(SettledHistory<'_>) -> Outcome<T>,
+    ) -> Outcome<T> {
+        let key = scope_key(scope)?;
+        let authority = &mut self.authority;
+        self.history.write(|history| {
+            let cut = evaluate(authority, secret, scope, audience, "evidence.read")?;
+            let evaluated_at = Timestamp::try_from_text(&cut.action().evaluated_at)?;
+            project(SettledHistory { history, authority: cut, key, audience, evaluated_at })
         })
     }
 

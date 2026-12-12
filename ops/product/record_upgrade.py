@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -27,14 +29,25 @@ UPGRADE_RECEIPT = "upgrade-receipt.json"
 ROLLBACK_RECEIPT = "rollback-receipt.json"
 UPGRADE_SCHEMA = "syneqis-native-record-upgrade/v1"
 ROLLBACK_SCHEMA = "syneqis-native-record-rollback/v1"
+MAX_JSON = 1_048_576
+MAX_DATABASE = 268_435_456
+BACKUP_SECONDS = 15
 require = audit.require
 
 
 def sha256_file(path):
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), f"Not a regular file: {path.name}")
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= MAX_DATABASE,
+                f"Expected a bounded regular database: {path.name}")
+        digest = hashlib.sha256()
+        remaining = MAX_DATABASE
+        while chunk := stream.read(min(65536, remaining + 1)):
+            remaining -= len(chunk)
+            require(remaining >= 0, "Record database grew beyond the size limit")
+            digest.update(chunk)
+        return digest.hexdigest()
 
 
 def closed_database_digest(path):
@@ -47,7 +60,8 @@ def read_pinned_json(path, expected):
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
     with os.fdopen(os.open(path, flags), "rb") as stream:
         require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), f"Not a regular file: {path.name}")
-        raw = stream.read()
+        raw = stream.read(MAX_JSON + 1)
+    require(len(raw) <= MAX_JSON, f"Metadata exceeds size limit: {path.name}")
     require(audit.sha256(raw) == expected, f"SHA-256 differs: {path.name}")
     value = json.loads(raw)
     require(isinstance(value, dict), f"Expected a JSON record: {path.name}")
@@ -82,13 +96,47 @@ def checkpoint(install, database, expected):
     return rows
 
 
+def database_budget(database):
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = database.with_name(database.name + suffix)
+        if suffix and not os.path.lexists(path):
+            continue
+        metadata = path.lstat()
+        require(stat.S_ISREG(metadata.st_mode), f"Invalid native record file: {path.name}")
+        require(metadata.st_size <= MAX_DATABASE, f"Record database exceeds size limit: {path.name}")
+
+
 def backup(database, destination):
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source, \
-            closing(sqlite3.connect(destination)) as target:
-        source.backup(target)
-        mode = target.execute("PRAGMA journal_mode=DELETE").fetchone()
-        require(mode == ("delete",), "Unable to create a standalone SQLite backup")
-    destination.chmod(0o600)
+    database_budget(database)
+    deadline = time.monotonic() + BACKUP_SECONDS
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as source:
+        source.execute("PRAGMA trusted_schema=OFF")
+        page_size = source.execute("PRAGMA page_size").fetchone()[0]
+        size = page_size * source.execute("PRAGMA page_count").fetchone()[0]
+        require(size <= MAX_DATABASE, "Record database exceeds size limit")
+        require(shutil.disk_usage(destination.parent).free >= size, "Insufficient space for record backup")
+
+        def progress(_status, _remaining, total):
+            require(total * page_size <= MAX_DATABASE, "Record database exceeds size limit")
+            require(time.monotonic() < deadline, "Record backup exceeded time limit")
+
+        # Quarantine the copy until the journal is closed and SQLite verifies it.
+        with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+            path = Path(temp) / "backup"
+            with closing(sqlite3.connect(path, timeout=1)) as target:
+                source.backup(target, pages=128, progress=progress, sleep=0.025)
+                target.execute("PRAGMA trusted_schema=OFF")
+                mode = target.execute("PRAGMA journal_mode=DELETE").fetchone()
+                require(mode == ("delete",), "Unable to create a standalone SQLite backup")
+                target.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+                require(target.execute("PRAGMA integrity_check(1)").fetchall() == [("ok",)],
+                        "Record backup failed integrity check")
+                require(target.execute("PRAGMA foreign_key_check").fetchone() is None,
+                        "Record backup failed foreign key check")
+            closed_database_digest(path)
+            progress(None, None, 0)
+            path.chmod(0o600)
+            publish_directory(path, destination)
 
 
 def restore(install, source, destination, expected, rows):
@@ -127,7 +175,7 @@ def upgrade(args):
     candidate = audit_release(args.candidate_install, args.candidate_manifest_sha256)
     require(prior["commit"] != candidate["commit"], "Choose different prior and candidate releases")
     expected = args.checkpoint_sha256
-    require(stat.S_ISREG(args.database.lstat().st_mode), "Native record database is not a regular file")
+    database_budget(args.database)
     rows = checkpoint(args.prior_install, args.database, expected)
     with fresh_output(args.out, (args.prior_install, args.candidate_install)) as stage:
         prior_copy = stage / BACKUP

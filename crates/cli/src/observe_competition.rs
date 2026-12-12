@@ -121,10 +121,18 @@ fn briefing(
     if !finding.may_request() {
         return result("READ_BRIEFING", command, finding.position, &finding.reason, false, []);
     }
-    let report = CompetitionStore::open_read_only(competition, scope.clone())?.briefing(signal)?;
-    let Some(report) = report else {
+    let report = CompetitionStore::open_read_only(competition, scope.clone())?.briefing_at(signal, &finding.evaluated_at)?;
+    let Some((report, status)) = report else {
         return result("READ_BRIEFING", command, finding.position, "SIGNAL_NOT_FOUND", false, []);
     };
+    if let Some(status) = status {
+        return result("READ_BRIEFING", command, finding.position, "BRIEFING_OBSERVED", true, [
+            ("signal_sha256", digest(signal)),
+            ("briefing", WireV1::parse_strict(report.content(), &limits())?),
+            ("use_status", text(status)),
+            ("evaluated_at", text(&finding.evaluated_at)),
+        ]);
+    }
     result("READ_BRIEFING", command, finding.position, "BRIEFING_OBSERVED", true, [
         ("signal_sha256", digest(signal)),
         ("briefing", WireV1::parse_strict(report.content(), &limits())?),

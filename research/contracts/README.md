@@ -21,3 +21,29 @@ target/debug/syneqis-research-check /tmp/count-example "$catalogue" "$report"
 ```
 
 To run both process replays, set `SYNEQIS_RESULT_SCHEMA` to the staged result schema alongside `SYNEQIS_R00_VECTORS` and run `cargo test --frozen -p syneqis-research-contracts -- --include-ignored`.
+
+## Review a typed mathematical witness
+
+An installation with the pinned v1 schemas provides `syneqis-math-review`. The command runs a fixed local checker on the complete, digest-bound inputs. It prepares or reviews an R00 bundle. This is a separate profile alongside the existing numeric contracts. Its inputs are synthetic.
+
+| Operation | Input filenames | Witness in `witness.json` |
+|---|---|---|
+| `affine` | `proof.json`, `goal.json`, `policy.json` | Exact stdout of the planar affine checker |
+| `rational_add` | `request.json` | Exact stdout of rational-add |
+| `common_channel`, `binary_error` | `request.json` | Exact stdout of the corresponding FFBBP operation |
+| `residence` | `request.json` | A valid optimizer receipt checked against every Bellman inequality and tie set |
+
+The reviewer retains a JSON plan with exactly four fields. Set `schema` to `syneqis-math-plan/v1`, `operation` to one name above, and `context` to a lowercase analytical identifier. Put a map of exact raw file digests in `inputs`. The keys are the filename stems from the table, including `witness`. Retain the complete plan SHA-256 and the installation manifest SHA-256 separately.
+
+```bash
+args=(--manifest-sha256 "$MANIFEST_SHA256" --plan "$PLAN" --plan-sha256 "$PLAN_SHA256"
+      --inputs "$INPUTS" --bundle "$FRESH_BUNDLE")
+syneqis-math-review "${args[@]}"
+syneqis-math-review "${args[@]}" --pins "$CATALOGUE_WIRE" "$REPORT_RAW"
+```
+
+Preparation checks the mathematical result and native R00 comparison before writing the new bundle. The resulting `PREPARED` pins identify the artifact. The receiving reviewer must retain the intended catalogue and report pins independently. Review replays the mathematical operation from the retained input files, recomputes both identities, then invokes the installed native receiver on the existing bundle. The compact checked record binds the complete input inventory and is suitable for the local synthetic council demonstration. Add `--withdrawn` to an existing review to preserve its historical identity and return a withdrawal with exit 10. Missing inputs, unsupported profiles, changed pins and failed checks exit 20 without producing a checked review.
+
+The R00 input uses the eight big-endian unsigned words of the SHA-256 of the sorted compact JSON map of source input digests. The target binds the question separately from the witness. The observation binds the receipt, installation, checker script and full plan. The reviewer keeps the original files. The size limit is 1 MiB per input except that a residence witness can be up to 8 MiB. The checker budget is one bounded invocation, 30 seconds wall time, 256 MiB address space and 1 MiB of checker output. The host and the independently selected release remain trusted. No researcher, provider or external credential is selected by an input. Checking does not authorize an effect.
+
+Run `python3 -B research/contracts/tests/check_math_review.py --install "$INSTALL" --schema "$INSTALL/schemas/v1/research-result.schema.json"` for all five synthetic cases, council readback and refusal controls.

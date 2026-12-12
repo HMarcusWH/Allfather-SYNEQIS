@@ -57,6 +57,11 @@ pub fn discover_cases(
             args.extend([n(after), t(now), t(actor.as_str()), n(i64::from(limit) + 1)]);
             ("AND l.seq>?5 AND r.expires_at>?6 AND r.actor<>?7
               AND NOT EXISTS (SELECT 1 FROM record_decisions d WHERE d.request_digest=r.request_digest)
+              AND p.actor<>?7
+              AND NOT EXISTS (SELECT 1 FROM adjudication_assessments WHERE proposal_id=r.proposal_id AND actor=?7)
+              AND NOT EXISTS (SELECT 1 FROM adjudication_results WHERE proposal_id=r.proposal_id AND actor=?7)
+              AND NOT EXISTS (SELECT 1 FROM adjudication_verdicts WHERE proposal_id=r.proposal_id AND digest=r.verdict_digest AND actor=?7)
+              AND NOT EXISTS (SELECT 1 FROM adjudication_sessions WHERE proposal_id=r.proposal_id AND actor=?7)
               ORDER BY l.seq LIMIT ?8", limit as usize, false)
         }
         QueueQuery::Pending { .. } => return Err(fault(FaultCode::BadArguments)),
@@ -69,6 +74,7 @@ pub fn discover_cases(
     let mut after = None;
     let more = rows.len() > maximum;
     let mut cases = Vec::new();
+    let mut prefix = ledger::Prefix::new();
     for row in rows.into_iter().take(maximum) {
         let [SqlValue::Integer(seq), SqlValue::Text(proposal_id), SqlValue::Text(proposal),
             SqlValue::Text(verdict), SqlValue::Text(action), SqlValue::Text(request), SqlValue::Blob(bytes)] =
@@ -87,7 +93,7 @@ pub fn discover_cases(
             bytes: &bytes,
             digest: &action,
         };
-        let (case, mut envelope) = match inspect_exact(db, scope, actor, now, pos, artifact, &request)? {
+        let (case, mut envelope) = match inspect_exact(db, scope, actor, now, pos, artifact, &request, &mut prefix)? {
             Ok(case) => case,
             Err(reason) if reason == "APPROVER_NOT_INDEPENDENT" => continue,
             Err(_) => return Err(storage()),
@@ -118,7 +124,7 @@ pub fn inspect_case(
     action: Action<'_>,
     request: &RawDigest,
 ) -> Outcome<Result<ApprovalCase, String>> {
-    Ok(inspect_exact(db, scope, actor, now, pos, action, request)?.map(|(case, _)| case))
+    Ok(inspect_exact(db, scope, actor, now, pos, action, request, &mut ledger::Prefix::new())?.map(|(case, _)| case))
 }
 
 fn inspect_exact(
@@ -129,6 +135,7 @@ fn inspect_exact(
     pos: i64,
     action: Action<'_>,
     request: &RawDigest,
+    prefix: &mut ledger::Prefix,
 ) -> Outcome<Result<(ApprovalCase, BTreeMap<String, Value>), String>> {
     Command::Approve { action, request }.validate()?;
     let proposal = match checked_proposal(db, scope, action)? {
@@ -167,8 +174,7 @@ fn inspect_exact(
         return Err(storage());
     }
     let entry_digest = latest.entry_digest.ok_or_else(storage)?;
-    let (_, entry) = ledger::verify_prefix(db, scope, *sequence, &entry_digest)?;
-    let entry = entry.ok_or_else(storage)?;
+    let entry = prefix.through(db, scope, *sequence, &entry_digest)?;
     let envelope = decode(&entry)?;
     if get(&envelope, "event")? != state || get(&envelope, "request_sha256")? != hex(request) {
         return Err(storage());

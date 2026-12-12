@@ -86,6 +86,11 @@ fn make_basis(basis:&Basis,inputs:&RelianceInputs<'_>,ack:&Ack,expires_at:&str)-
 /// selection, current permission and durable decision remain separate.
 /// The trusted host owns the inbox and independently retains the pins.
 pub fn prepare(path:&Path,basis:&Basis,inputs:&RelianceInputs<'_>)->Outcome<PreparedBasis>{
+    crate::with_n10_snapshot(path, |snapshot| prepare_at(snapshot,basis,inputs))
+}
+/// Reuse immutable inbox rows while checking each event's own commitments.
+pub fn prepare_at(snapshot:&mut crate::InboxSnapshot,basis:&Basis,
+    inputs:&RelianceInputs<'_>)->Outcome<PreparedBasis>{
     if basis.audience!=Audience::Full || !matches!(basis.intent.state,IntakeState::Received)
         || basis.evidence_status()!="VALID"{
         return Err(fault(FaultCode::MissingPrerequisite));
@@ -126,14 +131,14 @@ pub fn prepare(path:&Path,basis:&Basis,inputs:&RelianceInputs<'_>)->Outcome<Prep
         return Err(fault(FaultCode::MissingPrerequisite));
     }
     let ns=audience::n10_for(basis.audience.as_str(),basis.version)?;
-    let ack=crate::store::read_n10_ack(path,ns,&basis.intent)?
+    let ack=snapshot.acknowledgement(ns,&basis.intent)?
         .ok_or_else(||fault(FaultCode::MissingPrerequisite))?;
-    require_wire_pin(&ack,inputs.acknowledgement_pin)?;
-    let ack_value=read(&ack)?;
+    require_wire_pin(ack,inputs.acknowledgement_pin)?;
+    let ack_value=read(ack)?;
     if as_text(field(&ack_value,"observed_time")?)?>FIXTURE_RELIANCE_AT{
         return Err(fault(FaultCode::MissingPrerequisite));
     }
-    make_basis(basis,inputs,&ack,expires_at)
+    make_basis(basis,inputs,ack,expires_at)
 }
 
 /// Independently checked facts from one audience's append-only authority
@@ -520,6 +525,27 @@ mod tests{
             ["intake_intents","intake_events","acknowledgements","review_records","reliance_events"]
                 .iter().map(|table|ok(db.execute(&format!("SELECT * FROM {table} ORDER BY 1"),&[]))).collect()
         }
+    }
+
+    #[test]
+    fn one_cut_keeps_pending_and_rechecks_every_pin_on_a_cached_ack(){
+        let f=Fixture::new(FIXTURE_END);
+        ok(crate::with_n10_snapshot(&f.path, |snapshot| {
+            assert!(matches!(prepare_at(snapshot,&f.basis,&f.inputs()),
+                Err(Fault{code:FaultCode::MissingPrerequisite,..})));
+            f.acknowledge();
+            assert!(matches!(prepare_at(snapshot,&f.basis,&f.inputs()),
+                Err(Fault{code:FaultCode::MissingPrerequisite,..})));
+            Ok(())
+        }));
+        ok(crate::with_n10_snapshot(&f.path, |snapshot| {
+            let first=prepare_at(snapshot,&f.basis,&f.inputs())?;
+            let wrong=Digest{profile:DigestProfile::Wire,sha256:[0;32]};
+            let changed=RelianceInputs{acknowledgement_pin:&wrong,..f.inputs()};
+            assert!(matches!(prepare_at(snapshot,&f.basis,&changed),Err(Fault{code:FaultCode::Identity,..})));
+            assert_eq!(first,prepare_at(snapshot,&f.basis,&f.inputs())?);
+            Ok(())
+        }));
     }
 
     #[test]

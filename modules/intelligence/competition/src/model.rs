@@ -115,11 +115,49 @@ pub fn observation_bytes(
     ]))
 }
 
-fn parse_observation(payload: &[u8]) -> Outcome<(String, Facts)> {
-    let fields = decode(payload)?;
-    if string(&fields, "schema")? != OBSERVATION_SCHEMA {
-        return Err(fault(FaultCode::Unsupported));
+const OBSERVATION_V2: &str = "syneqis-competition-observation/v2";
+
+/// Terms describe the declared source permission at capture. They cannot
+/// authorize acquisition, publication or any downstream effect.
+struct Terms {
+    raw: Vec<u8>,
+    uncertain: BTreeSet<String>,
+    expires: String,
+}
+
+fn parse_terms(raw: Fields, facts: &Facts, captured: &str) -> Outcome<Terms> {
+    if raw.len() != 6 || string(&raw, "purpose")? != "LOCAL_COMPETITION_REVIEW" {
+        return Err(fault(FaultCode::Scope));
     }
+    RawDigest::from_hex(string(&raw, "permission_sha256")?)?;
+    let expires = timestamp(&raw, "expires_at")?.to_owned();
+    if timestamp(&raw, "valid_from")? > captured || expires.as_str() <= captured
+        || timestamp(&raw, "effective_at")? > captured
+    {
+        return Err(fault(FaultCode::InvalidTransition));
+    }
+    let Some(Value::Array(names)) = raw.get("uncertain") else { return Err(shape()); };
+    let mut uncertain = BTreeSet::new();
+    for name in names {
+        let Value::Text(name) = name else { return Err(shape()); };
+        if !facts.contains_key(name) || !uncertain.insert(name.clone()) {
+            return Err(shape());
+        }
+    }
+    Ok(Terms { raw: encode(raw)?, uncertain, expires })
+}
+
+fn parse_observation(payload: &[u8], captured: &str) -> Outcome<(String, Facts, Option<Terms>)> {
+    let mut fields = decode(payload)?;
+    let terms = match string(&fields, "schema")? {
+        OBSERVATION_SCHEMA => None,
+        OBSERVATION_V2 => {
+            let Some(Value::Object(terms)) = fields.remove("terms") else { return Err(shape()); };
+            fields.insert("schema".into(), text(OBSERVATION_SCHEMA));
+            Some(terms)
+        }
+        _ => return Err(fault(FaultCode::Unsupported)),
+    };
     let competitor = string(&fields, "competitor")?.to_owned();
     if !matches!(fields.get("complete"), Some(Value::Bool(true))) {
         return Err(fault(FaultCode::MissingPrerequisite));
@@ -131,10 +169,11 @@ fn parse_observation(payload: &[u8]) -> Outcome<(String, Facts)> {
         Value::Text(value) => Ok((name.clone(), value.clone())),
         _ => Err(shape()),
     }).collect::<Outcome<Facts>>()?;
-    if observation_bytes(&competitor, &facts)? != payload {
+    if observation_bytes(&competitor, &facts)? != encode(fields)? {
         return Err(shape());
     }
-    Ok((competitor, facts))
+    let terms = terms.map(|raw| parse_terms(raw, &facts, captured)).transpose()?;
+    Ok((competitor, facts, terms))
 }
 
 /// Bytes already selected from a scoped N09 capture and its independently held hash.
@@ -158,6 +197,7 @@ pub(super) struct Observation {
     pub source_position: i64,
     pub competitor: String,
     facts: Facts,
+    terms: Option<Terms>,
 }
 
 impl Observation {
@@ -200,7 +240,7 @@ impl Observation {
         if WireV1::canonical_wire(value, &Limits::hard())? != reference.canonical_wire_bytes() {
             return Err(fault(FaultCode::Scope));
         }
-        let (competitor, facts) = parse_observation(input.payload)?;
+        let (competitor, facts, terms) = parse_observation(input.payload, &observed_at)?;
         Ok(Self {
             capture: *input.expected_capture,
             request,
@@ -214,6 +254,7 @@ impl Observation {
             source_position,
             competitor,
             facts,
+            terms,
         })
     }
 
@@ -227,6 +268,7 @@ impl Observation {
 
     pub(super) fn follows(&self, before: &Self) -> bool {
         self.competitor == before.competitor
+            && self.terms.is_some() == before.terms.is_some()
             && self.observed_at >= before.observed_at
             && self.position > before.position
             && self.source_position > before.source_position
@@ -272,6 +314,7 @@ pub struct Briefing {
     prior_source: RawDigest,
     current_reference: NativeRef,
     current_source: RawDigest,
+    pub(super) expires: Option<String>,
 }
 
 impl Briefing {
@@ -297,13 +340,20 @@ impl Briefing {
 }
 
 fn commitment(observation: &Observation) -> Outcome<Value> {
-    Ok(Value::Object(Fields::from([
+    let mut result = Fields::from([
         ("capture_sha256".into(), pin(&observation.capture)),
         ("source_sha256".into(), pin(&observation.source)),
         ("reference".into(), WireV1::parse_strict(
             observation.reference.canonical_wire_bytes(), &Limits::hard(),
         )?),
-    ])))
+    ]);
+    if let Some(terms) = &observation.terms {
+        result.insert("terms".into(), WireV1::parse_strict(&terms.raw, &Limits::hard())?);
+        result.insert("captured_at".into(), text(&observation.observed_at));
+        result.insert("source_position".into(), Value::Integer(observation.source_position));
+        result.insert("capture_position".into(), Value::Integer(observation.position));
+    }
+    Ok(Value::Object(result))
 }
 
 pub(super) fn briefing(
@@ -314,14 +364,21 @@ pub(super) fn briefing(
     for name in names {
         let old = before.facts.get(name);
         let new = after.facts.get(name);
-        if old == new {
+        let old_uncertain = before.terms.as_ref().is_some_and(|t| t.uncertain.contains(name));
+        let new_uncertain = after.terms.as_ref().is_some_and(|t| t.uncertain.contains(name));
+        if old == new && old_uncertain == new_uncertain {
             continue;
         }
-        changes.push(Value::Object(Fields::from([
+        let mut delta = Fields::from([
             ("name".into(), text(name)),
             ("before".into(), old.map_or(Value::Null, |value| text(value))),
             ("after".into(), new.map_or(Value::Null, |value| text(value))),
-        ])));
+        ]);
+        if after.terms.is_some() {
+            delta.insert("before_uncertain".into(), Value::Bool(old_uncertain));
+            delta.insert("after_uncertain".into(), Value::Bool(new_uncertain));
+        }
+        changes.push(Value::Object(delta));
     }
     if changes.is_empty() {
         return Ok(None);
@@ -336,6 +393,15 @@ pub(super) fn briefing(
         ("correction".into(), Value::Bool(after.predecessor_request.is_some())),
         ("changes".into(), Value::Array(changes)),
     ]));
+    let expires = match (&before.terms, &after.terms) {
+        (Some(a), Some(b)) => {
+            fields.insert("schema".into(), text("syneqis-competition-briefing-input/v2"));
+            fields.insert("status".into(), text("LOCAL_REVIEW_ONLY"));
+            Some(std::cmp::min(&a.expires, &b.expires).clone())
+        }
+        (None, None) => None,
+        _ => return Err(fault(FaultCode::InvalidTransition)),
+    };
     let content = encode(fields)?;
     if content.len() > MAX_BYTES {
         return Err(fault(FaultCode::Limit));
@@ -346,5 +412,6 @@ pub(super) fn briefing(
         prior_source: before.source,
         current_reference: after.reference,
         current_source: after.source,
+        expires,
     }))
 }

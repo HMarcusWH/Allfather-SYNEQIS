@@ -32,6 +32,21 @@ class ObservationTests(unittest.TestCase):
                 "error_right": ff.pair(q * s + (1 - q) * t), "bound": True,
             })
 
+    def test_disclosure_identification_against_exhaustive_enumeration(self):
+        for labels in product(("seen", "withheld"), repeat=3):
+            for answers in product(("approved", "denied"), repeat=3):
+                rows = [{"id": f"h{i}", "visible": v, "answer": a} for i, (v, a) in enumerate(zip(labels, answers))]
+                for observations in (["seen"], ["seen", "seen"], ["withheld"], ["withheld", "seen"]):
+                    compatible = [r for r in rows if all(r["visible"] == x for x in observations)]
+                    expected = {r["answer"] for r in compatible}
+                    status = ["INCONSISTENT", "DETERMINED", "AMBIGUOUS"][len(expected)]
+                    request = {"channel": "synthetic", "histories": rows, "observations": observations}
+                    result = ff.receipt("identify", ff.canonical(request))["result"]
+                    self.assertEqual((result["status"], result["compatible_histories"]), (status, str(len(compatible))))
+                    self.assertEqual(result["answer"], expected.pop() if len(expected) == 1 else None)
+        with self.assertRaisesRegex(ff.Refusal, "HISTORY"):
+            ff.identify({**request, "histories": [rows[0], rows[0]]})
+
     def test_multilabel_partial_support_and_extreme_denominator(self):
         m = (1 << 63) - 1
         request = {"left": [["x", ["1", str(m)]], ["y", [str(m - 1), str(m)]]],

@@ -162,3 +162,55 @@ pub fn project(snapshot: &Snapshot) -> Outcome<Value> {
         ("held", Value::Array(held)),
     ]))
 }
+
+/// Resolve a displayed name without silently conflating distinct organizations.
+/// A caller may disambiguate by exact stable key. Competing heads sharing that
+/// key remain a hold even if a different spelling would hide the collision.
+pub fn resolve(snapshot: &Snapshot, label: &str, key: Option<&str>) -> Outcome<Value> {
+    if label.trim().is_empty() || label.len() > 256 || label.chars().any(char::is_control) {
+        return Err(fault(FaultCode::Shape));
+    }
+    if let Some(key) = key {
+        Id::try_from_text(key)?;
+    }
+
+    let mut owners = BTreeMap::<&str, usize>::new();
+    let mut matches = Vec::new();
+    for subject in snapshot.subjects() {
+        let (heads, certain) = match snapshot.head(subject).expect("known subject") {
+            Head::Current(revision, _) => (vec![revision], true),
+            Head::Ambiguous(heads) => (heads, false),
+            Head::Ineligible(_) => continue,
+        };
+        for revision in heads {
+            let Some(value) = revision.historical_value() else { continue; };
+            let Some(Fact::Organization { key: candidate, label: name }) = Fact::parse(value)?
+                else { continue; };
+            *owners.entry(candidate).or_default() += 1;
+            if name == label && key.is_none_or(|selected| selected == candidate) {
+                let stable = certain && stable_identity(snapshot, subject, Identity::Organization(candidate))?;
+                matches.push((subject, candidate, revision, stable));
+            }
+        }
+    }
+    let status = match matches.as_slice() {
+        [] => "UNOBSERVED",
+        [(_, candidate, _, true)] if owners[candidate] == 1 => "RESOLVED",
+        _ => "AMBIGUOUS",
+    };
+    let candidates = matches.into_iter().map(|(subject, candidate, revision, stable)| object([
+        ("subject", text(subject)),
+        ("identity_key", text(candidate)),
+        ("effective_at", text(revision.effective_at())),
+        ("position", Value::Integer(revision.position())),
+        ("unique_stable_head", Value::Bool(stable && owners[candidate] == 1)),
+    ])).collect();
+    report_with_digest(object([
+        ("schema", text("syneqis-twin-selection/v1")),
+        ("basis", snapshot.basis()?),
+        ("label", text(label)),
+        ("identity_key", key.map_or(Value::Null, text)),
+        ("status", text(status)),
+        ("candidates", Value::Array(candidates)),
+    ]))
+}

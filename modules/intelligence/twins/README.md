@@ -26,3 +26,13 @@ syneqis-history twins DATABASE SOURCE TENANT WORKSPACE THROUGH PREFIX_SHA256 STA
 This command is a local read operation on a dedicated, owner-custodied store.
 It has no write or release behavior. Offering twins, entity operating models
 and the full donor lifecycle remain outside this bounded read model.
+
+## Resolve an organization as of a historical cut
+
+`syneqis-history resolve DATABASE SOURCE TENANT WORKSPACE THROUGH PREFIX_SHA256 START_UTC END_UTC LABEL [KEY]`
+returns a digest-bound selection with the exact label, optional key, candidates,
+effective times and knowledge positions. The end instant is exclusive.
+A unique, stable organization head gives `RESOLVED`. Equal labels for distinct
+organizations give `AMBIGUOUS` unless the supplied key resolves them. Duplicate
+keys, identity changes and competing heads stay ambiguous. An absent match
+gives `UNOBSERVED`. Each selection refers to the declared local history only.

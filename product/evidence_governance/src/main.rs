@@ -140,6 +140,26 @@ fn run(history: &Path, authority: &Path, inbox: &Path) -> Outcome<Value> {
                 ])),
             }
         }
+        "CASE_PAGE" => {
+            exact_count(fields, 8)?;
+            let after = integer(value(fields, "after")?)?;
+            let limit = u32::try_from(integer(value(fields, "limit")?)?).map_err(|_| error(FaultCode::Limit))?;
+            service.with_history_cut(&secret, &scope, audience, |mut history| {
+                let head = history.head(case)?;
+                let page = history.page(case, after, limit)?;
+                let expired = head.as_ref().map(|event| Value::Bool(event.expired_at(history.evaluated_at())));
+                let (read, allowed) = history.authority();
+                Ok(object([
+                    ("head", head.map(event).transpose()?.unwrap_or(Value::Null)),
+                    ("evaluated_at", text(history.evaluated_at().as_str())),
+                    ("authority_position", Value::Integer(read.position)),
+                    ("audience_authority_position", Value::Integer(allowed.position)),
+                    ("policy_sha256", text(&hex(read.policy_digest))),
+                    ("expired", expired.unwrap_or(Value::Null)),
+                    ("events", Value::Array(page.into_iter().map(event).collect::<Outcome<Vec<_>>>()?)),
+                ]))
+            })
+        }
         "HISTORY" => {
             exact_count(fields, 8)?;
             let after = integer(value(fields, "after")?)?;

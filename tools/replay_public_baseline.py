@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+
+from atomic_publish import publish_directory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,10 +28,33 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def git(repo, *args):
+def git_environment():
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
-    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(repo), *args], env=env)
+    return env
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(repo), *args], env=git_environment())
+
+
+def read_blob(stream, oid):
+    """Check one Git batch frame without holding the entire blob in memory."""
+    header = stream.readline(128)
+    match = re.fullmatch(rb"([0-9a-f]{40}) blob ([0-9]+)\n", header)
+    require(match and match[1].decode("ascii") == oid, "Unexpected Git batch identity or type")
+    remaining = int(match[2])
+    digest = hashlib.sha256()
+    identity = hashlib.sha1(b"blob " + match[2] + b"\0", usedforsecurity=False)
+    while remaining:
+        block = stream.read(min(remaining, 65536))
+        require(block, f"Short Git batch read for {oid}")
+        remaining -= len(block)
+        digest.update(block)
+        identity.update(block)
+    require(stream.read(1) == b"\n", f"Missing Git batch separator for {oid}")
+    require(identity.hexdigest() == oid, f"Git blob contents differ from {oid}")
+    return digest.hexdigest()
 
 
 def source_record(revision):
@@ -37,15 +63,25 @@ def source_record(revision):
     git(ROOT, "merge-base", "--is-ancestor", revision, "HEAD")
     tree = git(ROOT, "rev-parse", revision + "^{tree}").decode().strip()
     files = []
-    for entry in git(ROOT, "ls-tree", "-r", "-z", tree).split(b"\0"):
-        if not entry:
-            continue
+    entries = git(ROOT, "ls-tree", "-r", "-z", tree)
+    require(not entries or entries.endswith(b"\0"), "Unterminated Git tree record")
+    for entry in entries.split(b"\0")[:-1]:
         meta, path = entry.split(b"\t", 1)
         mode, kind, oid = meta.decode("ascii").split()
-        require(kind == "blob", f"Unsupported object type at {path!r}")
-        blob = git(ROOT, "cat-file", "blob", oid)
-        files.append({"path": path.decode("utf-8"), "mode": mode, "git_blob": oid,
-                      "sha256": hashlib.sha256(blob).hexdigest()})
+        require(kind == "blob" and mode in {"100644", "100755", "120000"} and
+                re.fullmatch("[0-9a-f]{40}", oid), f"Unsupported Git entry at {path!r}")
+        files.append({"path": path.decode("utf-8"), "mode": mode, "git_blob": oid})
+    # File-backed input cannot deadlock on a full stdout pipe while writing IDs.
+    with tempfile.TemporaryFile() as batch:
+        for record in files:
+            batch.write(record["git_blob"].encode("ascii") + b"\n")
+        batch.seek(0)
+        command = ["git", "--no-replace-objects", "-C", str(ROOT), "cat-file", "--batch"]
+        with subprocess.Popen(command, env=git_environment(), stdin=batch, stdout=subprocess.PIPE) as proc:
+            for record in files:
+                record["sha256"] = read_blob(proc.stdout, record["git_blob"])
+            require(not proc.stdout.read(1), "Unexpected Git batch data")
+            require(proc.wait() == 0, "Git batch command failed")
     return {"commit": revision, "tree": tree, "files": files}
 
 
@@ -153,7 +189,11 @@ def build_once(root, revision, pins, names=ARTIFACTS, product=False):
     check_toolchain(compiler, cargo, pins)
     common = ("--workspace", "--frozen", "--offline", "--target", target)
     command("cargo", "build", "--release", *common)
+    # Both trees are disposable. Test debuginfo and incremental caches would
+    # consume scratch space without being used by the next clean build.
+    env.update(CARGO_PROFILE_TEST_DEBUG="0", CARGO_INCREMENTAL="0")
     output = command("cargo", "test", *common)
+    sys.stderr.write(output)
     counts = re.findall(r"^test result: ok\. (\d+) passed;", output, re.MULTILINE)
     require(counts, "Cargo reported no test harness summaries")
     release = target_dir / target / "release"
@@ -176,11 +216,45 @@ def build_once(root, revision, pins, names=ARTIFACTS, product=False):
     return result
 
 
+def retain_release(source, hashes, destination):
+    destination = destination.parent.resolve(strict=True) / destination.name
+    require(not destination.is_relative_to(ROOT), "Retain the release outside the source checkout")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+        stage = Path(temp) / "release"
+        stage.mkdir()
+        for name, expected in hashes.items():
+            copy = stage / name
+            shutil.copy(source / name, copy)
+            with copy.open("rb") as stream:
+                require(hashlib.file_digest(stream, "sha256").hexdigest() == expected,
+                        f"Retained artifact differs: {name}")
+        publish_directory(stage, destination)
+
+
+def reproduce(revision, pins, names, product, retain=None):
+    # Reclaim all temporary build space before creating the next isolated root.
+    builds = []
+    for label in ("first", "second"):
+        with tempfile.TemporaryDirectory(prefix="syneqis-public-build-") as temp:
+            root = Path(temp) / label
+            result = build_once(root, revision, pins, names, product)
+            builds.append(result)
+            print(f"{label} clean build: {result['cargo_test_passed']} Rust tests passed", file=sys.stderr)
+            if label == "second":
+                require(builds[0] == builds[1], "Clean build observations differed:\n" + json.dumps(builds, indent=2))
+                if retain is not None:
+                    retain_release(root / "target" / pins["target"] / "release",
+                                   result["artifacts_sha256"], retain)
+    return builds
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision", nargs="?", help="full SHA (default: pinned D0 baseline)")
     parser.add_argument("--product", action="store_true", help="replay the complete versioned product release")
     checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--retain-release", type=Path, metavar="DIRECTORY",
+                        help="copy the matching product artifacts into a new directory for staging")
     checks.add_argument("--check-source", type=Path, metavar="RECEIPT",
                         help="verify the source inventory and receipt structure without running Rust")
     checks.add_argument("--check-build", type=Path, metavar="RECEIPT",
@@ -188,6 +262,8 @@ def main():
     args = parser.parse_args()
     if args.product and args.revision is None:
         parser.error("--product requires a full product revision")
+    if args.retain_release and not args.product:
+        parser.error("--retain-release requires --product")
     args.revision = args.revision or BASELINE
     source = source_record(args.revision)
     names = product_artifacts(args.revision) if args.product else ARTIFACTS
@@ -198,10 +274,7 @@ def main():
     if args.check_source:
         print(f"Verified {len(source['files'])} tracked entries at {args.revision}")
         return
-    with tempfile.TemporaryDirectory(prefix="syneqis-public-build-") as temp:
-        builds = [build_once(Path(temp) / run, args.revision, pins, names, args.product) for run in ("first", "second")]
-    if builds[0] != builds[1]:
-        raise ValueError("Clean build observations differed:\n" + json.dumps(builds, indent=2))
+    builds = reproduce(args.revision, pins, names, args.product, args.retain_release)
     if args.check_build:
         if builds != recorded:
             raise ValueError("Fresh builds differ from the receipt:\n" + json.dumps(builds, indent=2))

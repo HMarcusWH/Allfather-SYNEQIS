@@ -217,6 +217,7 @@ fn exact_citation_order_and_actor_are_part_of_identity_and_retry_rechecks_restri
     );
     assert_eq!(bad.reason, "EVIDENCE_DIGEST_MISMATCH");
     assert!(bad.digest.is_none());
+    assert!(bad.proposal_basis.is_none());
     assert_eq!(
         case.record(&mut db, 6, case.proposal(&[a, a], b"note"))
             .reason,
@@ -224,11 +225,14 @@ fn exact_citation_order_and_actor_are_part_of_identity_and_retry_rechecks_restri
     );
     let accepted = case.record(&mut db, 7, case.proposal(&[a, b], b"note"));
     assert_eq!(accepted.reason, "PROPOSAL_SUBMITTED");
-    assert_eq!(
-        case.record(&mut db, 8, case.proposal(&[a, b], b"note"))
-            .digest,
-        accepted.digest
-    );
+    let repeated = case.record(&mut db, 8, case.proposal(&[a, b], b"note"));
+    assert_eq!(repeated.digest, accepted.digest);
+    assert_eq!(repeated.proposal_basis, accepted.proposal_basis);
+    let receipt = std::str::from_utf8(accepted.proposal_basis.as_deref().unwrap()).unwrap();
+    let pin = RawDigest::of(b"Read the sample");
+    let objective = pin.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(receipt.contains(&format!("\"objective_sha256\":\"{objective}\"")));
+    assert!(receipt.contains("\"activated_at\":2") && receipt.contains("\"submitted_at\":7"));
     assert_eq!(
         case.record(&mut db, 9, case.proposal(&[b, a], b"note"))
             .reason,

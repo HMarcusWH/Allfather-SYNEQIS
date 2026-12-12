@@ -7,7 +7,17 @@ Choose the profile that produced your files. Both run locally with synthetic dat
 | [Competition briefing](#local-competition-briefing) | `syneqis-feedback --out NEW_DIRECTORY` | Exact company briefing | Scope and withholding metadata |
 | [T04 evidence](#publish-the-t04-evidence) | `syneqis-cli release-demo --out NEW_DIRECTORY` | Request, checkpoint and outcome | One request with two fields withheld |
 
-The briefing observer checks the native recipient events in the owner snapshot. The T04 publication checker (`syneqis-release-check`) accepts SYNA schemas 7–9. It uses the owner’s checkpoint and publication pins. The separate effect checker accepts schemas 5–10 and counts the selected local write. It cannot establish recipient reliance.
+## Supported snapshot versions
+
+| Observer | Store and versions | Evidence it can establish |
+| --- | --- | --- |
+| `syneqis-effect-check` | SYNA 5–10 | The selected local decision and effect at the retained approval ledger sequence and tip |
+| `syneqis-release-check` | SYNA 7–10 | T04 publication and projection against the owner’s original source, request, ledger and publication pins |
+| `syneqis-feedback --replay-upgrade` | SYNA 9 | N12 briefing publication, including the approved projections and their receipt. No recipient history exists at this cut. |
+| `syneqis-feedback` with or without `--replay-upgrade` | SYNA 10 | N12 briefing publication, recipient review, activation and subsequent withdrawal |
+| N16 advisory feedback journal | SYNF 1 | Each feedback report through its exact journal position. Earlier bases without release observations remain unobserved. |
+
+These ranges describe the accepted schema versions for each profile. The observer still checks its required tables, inputs and pins. Each closed SYNA file has its own whole-file SHA-256. Keep the original file and its pin even after an upgrade. Retain the same request, approval checkpoint and publication receipt when replaying the earlier decision. No observer grants permission to rely on an item.
 
 ## Follow the T04 records
 
@@ -40,6 +50,15 @@ store under the same writer transaction. The old approval checkpoint is checked
 again after reopening. The N16 observer independently binds the approved action,
 published bytes and recipient history to the closed snapshot. It reports the
 historical activation cut and the later withdrawal.
+
+To retain the publication as it stood before recipient review, use
+`syneqis-cli briefing-release-demo --retain-publication-snapshot --out DIR --evidence REPORT --evidence-sha256 PIN`.
+The native fixture closes its connections after confirming publication and
+saves the original v9 bytes as `publication-v9.sqlite3` in the owner-private
+directory. The receipt includes `publication_snapshot_sha256`. Only the
+working `authority.sqlite3` advances to v10. Both files stay with the owner.
+The [feedback upgrade example](../intelligence/feedback/README.md#replay-a-publication-across-the-first-review)
+checks both snapshots and keeps the original projections in place.
 
 ## Publish the T04 evidence
 

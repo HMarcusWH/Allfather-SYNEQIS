@@ -104,6 +104,9 @@ fn freezes_coverage_assessment_reconciles_grain_and_replays_original_after_chall
     assert_value(field(field(&reconciliation[3], "comparison"), "status"), Value::Text("INCOMPARABLE".into()));
     assert_value(&parsed["native_assessment"], Value::Text("NOT_ASSESSED".into()));
 
+    for renamed in [pop.replace("control-1", "B006"), pop.replace("fixture-edition-1", "unrelated")] {
+        refused(assessment.compute(&reviewer.secret, frozen(&renamed), frozen(&reports)), FaultCode::Identity);
+    }
     let challenged = ok(gov.apply(&submitter.secret, &scope, audience, &Command {
         case_id: "case-A", command_id: "challenge", predecessor: Some(review.position),
         reason: "Hold the later review basis", action: Action::Challenge,

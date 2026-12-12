@@ -228,3 +228,36 @@ fn detached_commitment_and_exact_predecessor_cannot_be_substituted() {
     assert!(matches!(cut.reconstruct(pin, ok(Window::parse(START, END))),
                      Err(error) if matches!(error.code, FaultCode::InvalidTransition)));
 }
+
+#[test]
+fn same_display_name_requires_disambiguation_at_the_selected_cut() {
+    let dir = Directory::new();
+    let tenant = scope("tenant-a");
+    let mut store = ok(RecordStore::open(&dir.0.join("data.sqlite")));
+    let first = row(&tenant, "a", "1", START, None, Some(organization("org-a", "Twin")));
+    let second = row(&tenant, "b", "1", START, None, Some(organization("org-b", "Twin")));
+    let future = row(&tenant, "c", "1", END, None, Some(organization("org-b", "Other")));
+    import(&mut store, &[&first, &second, &future]);
+    let read = |store: &mut RecordStore, count| {
+        let cut = ok(Capture::read(store, tenant.clone(), count));
+        let pin = cut.digest();
+        snapshot(cut, pin)
+    };
+    let resolve = |snap: &Snapshot, key| ok(syneqis_twins::resolve(snap, "Twin", key));
+    let before = resolve(&read(&mut store, 1), None);
+    assert_eq!(named(field(&before, "report"), "status"), "RESOLVED");
+    let view = read(&mut store, 3);
+    let ambiguous = resolve(&view, None);
+    assert_eq!(named(field(&ambiguous, "report"), "status"), "AMBIGUOUS");
+    assert_eq!(list(&ambiguous, "candidates").len(), 2);
+    let exact = resolve(&view, Some("org-b"));
+    assert_eq!(named(field(&exact, "report"), "status"), "RESOLVED");
+    assert_eq!(named(&list(&exact, "candidates")[0], "subject"), "b");
+    assert_eq!(named(field(&resolve(&view, Some("missing")), "report"), "status"), "UNOBSERVED");
+
+    // A competing key can affect the next knowledge cut, never the older view.
+    let collision = row(&tenant, "d", "1", START, None, Some(organization("org-b", "Alias")));
+    import(&mut store, &[&collision]);
+    assert_eq!(named(field(&resolve(&read(&mut store, 4), Some("org-b")), "report"), "status"), "AMBIGUOUS");
+    assert_eq!(ok(canonical(&resolve(&read(&mut store, 3), Some("org-b")))), ok(canonical(&exact)));
+}

@@ -314,6 +314,35 @@ fn expired_and_limited_evidence_cannot_be_reviewed_as_supported() {
 }
 
 #[test]
+fn one_history_cut_excludes_concurrent_writes_and_binds_the_case_page() {
+    let f = Fixture::new();
+    let a = Audience::Full;
+    let mut service = f.open();
+    let register = command("submit-v1", None, Action::Register(f.intake(a, ReleaseVersion::V1)));
+    let opened = ok(f.apply(&mut service, &f.submitter, a, &register));
+    let mut other = ok(SqliteSession::open(&f.history));
+    ok(other.execute("PRAGMA busy_timeout=1", &[]));
+    ok(service.with_history_cut(&f.reviewer.secret, &f.scope, a, |mut cut| {
+        let first = cut.head("case-a")?.unwrap();
+        assert_eq!(first.position, opened.position);
+        assert!(other.execute("BEGIN IMMEDIATE", &[]).is_err());
+        let page = cut.page("case-a", 0, 8)?;
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].position, first.position);
+        assert_eq!(cut.head("case-a")?.unwrap().position, first.position);
+        Ok(())
+    }));
+    let challenge = command("challenge", Some(opened.position), Action::Challenge);
+    ok(f.apply(&mut service, &f.reviewer, a, &challenge));
+    let (rc, body) = f.cli(&f.reviewer.secret, a, "CASE_PAGE", r#","after":0,"limit":8"#);
+    assert_eq!(rc, 0, "{body}");
+    assert_eq!(body.matches(r#""state":"CHALLENGED""#).count(), 2, "{body}");
+    assert!(body.contains(r#""state":"PENDING_REVIEW""#), "{body}");
+    let (rc, _) = f.cli(&f.limited.secret, a, "CASE_PAGE", r#","after":0,"limit":8"#);
+    assert_eq!(rc, 20);
+}
+
+#[test]
 fn executable_uses_session_scope_and_retains_review_history_against_exact_recipient_receipt() {
     let f = Fixture::new();
     let full = Audience::Full;

@@ -183,3 +183,11 @@ The installed I01 service similarly accepts the `DISCOVER` action with no
 `case_id` and with a null or previously returned `after` case ID and numeric
 `limit`. These discovery operations return native case metadata under the
 same authority required to open the corresponding case.
+
+## Delivery and reliance in governed evidence cases
+
+The case page displays the retained verifier exit, coverage, native intake, local acknowledgement, I01 review and N10 reliance separately. The next local step routes human work only. A missing verifier observation, pending evidence, stale reliance or challenge cannot schedule execution. Older receipt deliveries without the scoped verification record show NOT_OBSERVED.
+
+For a full-audience view of one inbox, add `--reliance-as-of 2030-01-02T09:37:00.000Z` to the governed workbench command. Supply a separate N10 session as the second line of standard input after the I01 session. The trusted local recipient host must provision the N10 authority for this exact inbox with `recipient.reliance.inspect.full`. The optional inspection uses the latest authorized ledger position and the given synthetic clock. It records an authority evaluation and never activates or withdraws reliance. A missing, unauthorized or unavailable inspection shows NOT_INSPECTED. Each displayed system has its own observation time. No partner decision follows.
+
+The direct equivalent is `syneqis-cli n10-reliance-inspect --db INBOX --version 1 --as-of 2030-01-02T09:37:00.000Z` with the N10 credential supplied on standard input. It requires an existing version 4 review store and supports release versions 1 and 2.
