@@ -2,6 +2,7 @@
 //! The caller owns the inbox and separate pins. No external authority,
 //! assessment, remediation or general release-version promotion is implied.
 use super::*;
+use syneqis_recipient::{with_n10_snapshot, InboxSnapshot};
 use super::super::{AccessFinding,Projection,Schema};
 use syneqis_recipient::governed_review::reliance::{
     self as model,Event,Fact,Observation,PreparedBasis,RelianceInputs,FIXTURE_RELIANCE_AT,
@@ -168,7 +169,7 @@ struct History {
     pin:Digest,
     reviews:Vec<correction::Retained>,
 }
-fn load_history(db:&mut SqliteSession,inbox:&InboxIdentity,version:ReleaseVersion,cut:i64)->Outcome<Option<History>>{
+fn load_history(db:&mut SqliteSession,snapshot:&mut InboxSnapshot,version:ReleaseVersion,cut:i64)->Outcome<Option<History>>{
     let intent=governed_review::intent_id_for(Audience::Full,version)?;
     let rows=db.execute("SELECT receipt_json,receipt_digest FROM recipient_initial_reviews WHERE intent_id=? AND authority_position<=?",&[t(&intent),n(cut)])?;
     if rows.is_empty(){return Ok(None);}
@@ -177,7 +178,7 @@ fn load_history(db:&mut SqliteSession,inbox:&InboxIdentity,version:ReleaseVersio
     let receipt=Receipt::try_from_wire(bytes,&Limits::hard())?;
     let actual=WireV1::digest_checked_wire(&receipt);
     if receipt.canonical_wire_bytes()!=bytes.as_slice()||actual.sha256.as_slice()!=pin.as_slice(){return Err(storage());}
-    let basis=Basis::load_for(&inbox.path,Audience::Full,version,&receipt)?;
+    let basis=Basis::load_at(snapshot,Audience::Full,version,&receipt)?;
     let reviews=correction::history_at(db,&basis,&actual,cut)?.ok_or_else(storage)?;
     for review in &reviews {
         let v=WireV1::parse_strict(review.review.canonical_wire_bytes(),&Limits::hard())?;
@@ -202,12 +203,12 @@ fn head_at(h:&History,p:i64)->Outcome<&correction::Retained>{
 fn retained_review<'a>(h:&'a History,id:&str,pin:&[u8;32],position:i64)->Option<&'a correction::Retained>{
     h.reviews.iter().find(|r|r.authority_position<position&&r.id==id&&WireV1::digest_checked_wire(&r.review).sha256==*pin)
 }
-fn prepare(inbox:&InboxIdentity,h:&History,r:&RelianceRequest<'_>,position:i64)->Outcome<PreparedBasis>{
+fn prepare(snapshot:&mut InboxSnapshot,h:&History,r:&RelianceRequest<'_>,position:i64)->Outcome<PreparedBasis>{
     if h.basis.intent_id()!=r.intent_id||h.basis.version()!=r.version||
         r.receipt.canonical_wire_bytes()!=h.basis.receipt().canonical_wire_bytes()||
         r.receipt_pin.sha256!=h.pin.sha256{return Err(fault(FaultCode::Identity));}
     let review=retained_review(h,r.review_id,&r.review_pin.sha256,position).ok_or_else(||fault(FaultCode::MissingPrerequisite))?;
-    model::prepare(&inbox.path,&h.basis,&RelianceInputs{receipt_pin:r.receipt_pin,review:&review.review,
+    model::prepare_at(snapshot,&h.basis,&RelianceInputs{receipt_pin:r.receipt_pin,review:&review.review,
         review_pin:r.review_pin,trust:r.trust,trust_pin:r.trust_pin,acknowledgement_pin:r.acknowledgement_pin})
 }
 fn fact(position:i64,command:RelianceCommand,prepared:&PreparedBasis,selection:Option<[u8;32]>,events:&[Stored])->Outcome<Fact>{
@@ -224,10 +225,10 @@ fn fact(position:i64,command:RelianceCommand,prepared:&PreparedBasis,selection:O
     };
     Ok(Fact{position:pos(position)?,event})
 }
-fn load_cut(db:&mut SqliteSession,inbox:&InboxIdentity,cut:i64)->Outcome<Cut>{
+fn load_cut(db:&mut SqliteSession,inbox:&InboxIdentity,snapshot:&mut InboxSnapshot,cut:i64)->Outcome<Cut>{
     if cut<0{return Err(fault(FaultCode::BadArguments));}
     inbox.check()?;
-    let histories=[load_history(db,inbox,ReleaseVersion::V1,cut)?,load_history(db,inbox,ReleaseVersion::V2,cut)?];
+    let histories=[load_history(db,snapshot,ReleaseVersion::V1,cut)?,load_history(db,snapshot,ReleaseVersion::V2,cut)?];
     let mut facts=Vec::new();
     for h in histories.iter().flatten(){
         for r in &h.reviews{
@@ -293,7 +294,7 @@ fn load_cut(db:&mut SqliteSession,inbox:&InboxIdentity,cut:i64)->Outcome<Cut>{
             request_bytes(command,&request)?.as_slice()!=raw.as_slice()||
             *request_pin!=b(RawDigest::of(raw).as_bytes())||*event_pin!=b(RawDigest::of(event).as_bytes()){
             return Err(storage());}
-        let prepared=prepare(inbox,h,&request,*position)?;
+        let prepared=prepare(snapshot,h,&request,*position)?;
         if prepared.canonical_bytes()!=basis_json.as_slice()||*basis_pin!=b(prepared.pin()){return Err(storage());}
         let ev=WireV1::parse_strict(event,&Limits::hard())?;
         let actor=field(object(&ev)?,"actor")?;
@@ -325,40 +326,42 @@ impl RecipientReviewAuthority {
             if *scope!=fixture_scope()?||request.intent_id!=governed_review::intent_id_for(Audience::Full,request.version)?{
                 return finish(db,auth,&raw,"INTENT_SCOPE_MISMATCH",None);}
             let actor=auth.actor.as_deref().ok_or_else(storage)?.to_owned();
-            let mut cut=load_cut(db,inbox,auth.position-1)?;
-            if let Some(old)=cut.events.iter().find(|e|e.request==raw){
-                if old.actor!=actor{return finish(db,auth,&raw,"RELIANCE_CONFLICT",None);}
-                return finish(db,auth,&raw,"EXISTING",Some((old.position,old.event.clone())));
-            }
-            let Some(h)=cut.histories[index(request.version)].as_ref() else{
-                return finish(db,auth,&raw,"REVIEW_MISSING",None);};
-            let prepared=match prepare(inbox,h,request,auth.position){
-                Ok(p)=>p,
-                Err(Fault{code:FaultCode::MissingPrerequisite,..})=>return finish(db,auth,&raw,"BASIS_INELIGIBLE",None),
-                Err(Fault{code:FaultCode::Identity|FaultCode::Scope,..})=>return finish(db,auth,&raw,"BASIS_PIN_MISMATCH",None),
-                Err(e)=>return Err(e),
-            };
-            let position=auth.position;
-            let next=match fact(position,command,&prepared,request.selection_pin,&cut.events){
-                Ok(f)=>f,
-                Err(Fault{code:FaultCode::InvalidTransition,..})=>return finish(db,auth,&raw,"INVALID_RELIANCE_TRANSITION",None),
-                Err(e)=>return Err(e),
-            };
-            cut.facts.push(next);
-            match model::derive(Audience::Full,request.version,&cut.facts,pos(position)?,&Timestamp::try_from_text(FIXTURE_RELIANCE_AT)?){
-                Ok(_)=>(),
-                Err(Fault{code:FaultCode::InvalidTransition,..})=>return finish(db,auth,&raw,"INVALID_RELIANCE_TRANSITION",None),
-                Err(e)=>return Err(e),
-            }
-            inbox.check()?;
-            let historical=HistoricalAuth{actor,at:auth.evaluated_at.clone(),generation:auth.generation,policy_pin:*auth.policy_digest.as_bytes()};
-            let event=event_bytes(command,request,&prepared,&raw,position,&historical)?;
-            let desired=vec![n(position),t(prepared.intent_id()),t(request.version.as_str()),t(command.name()),t(prepared.review_id()),
-                b(prepared.review_pin()),b(prepared.pin()),sql_position(command.target()),sql_pin(request.selection_pin),b(prepared.canonical_bytes()),
-                b(request.trust.canonical_wire_bytes()),b(&raw),b(RawDigest::of(&raw).as_bytes()),b(&event),b(RawDigest::of(&event).as_bytes())];
-            db.execute(&format!("INSERT INTO recipient_reliance_events({EVENT_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),&desired)?;
-            if one(db.execute(&format!("SELECT {EVENT_COLUMNS} FROM recipient_reliance_events WHERE authority_position=?"),&[n(position)])?)?!=desired{return Err(storage());}
-            finish(db,auth,&raw,"CREATED",Some((position,event)))
+            with_n10_snapshot(&inbox.path, |snapshot| {
+                let mut cut=load_cut(db,inbox,snapshot,auth.position-1)?;
+                if let Some(old)=cut.events.iter().find(|e|e.request==raw){
+                    if old.actor!=actor{return finish(db,auth,&raw,"RELIANCE_CONFLICT",None);}
+                    return finish(db,auth,&raw,"EXISTING",Some((old.position,old.event.clone())));
+                }
+                let Some(h)=cut.histories[index(request.version)].as_ref() else{
+                    return finish(db,auth,&raw,"REVIEW_MISSING",None);};
+                let prepared=match prepare(snapshot,h,request,auth.position){
+                    Ok(p)=>p,
+                    Err(Fault{code:FaultCode::MissingPrerequisite,..})=>return finish(db,auth,&raw,"BASIS_INELIGIBLE",None),
+                    Err(Fault{code:FaultCode::Identity|FaultCode::Scope,..})=>return finish(db,auth,&raw,"BASIS_PIN_MISMATCH",None),
+                    Err(e)=>return Err(e),
+                };
+                let position=auth.position;
+                let next=match fact(position,command,&prepared,request.selection_pin,&cut.events){
+                    Ok(f)=>f,
+                    Err(Fault{code:FaultCode::InvalidTransition,..})=>return finish(db,auth,&raw,"INVALID_RELIANCE_TRANSITION",None),
+                    Err(e)=>return Err(e),
+                };
+                cut.facts.push(next);
+                match model::derive(Audience::Full,request.version,&cut.facts,pos(position)?,&Timestamp::try_from_text(FIXTURE_RELIANCE_AT)?){
+                    Ok(_)=>(),
+                    Err(Fault{code:FaultCode::InvalidTransition,..})=>return finish(db,auth,&raw,"INVALID_RELIANCE_TRANSITION",None),
+                    Err(e)=>return Err(e),
+                }
+                inbox.check()?;
+                let historical=HistoricalAuth{actor,at:auth.evaluated_at.clone(),generation:auth.generation,policy_pin:*auth.policy_digest.as_bytes()};
+                let event=event_bytes(command,request,&prepared,&raw,position,&historical)?;
+                let desired=vec![n(position),t(prepared.intent_id()),t(request.version.as_str()),t(command.name()),t(prepared.review_id()),
+                    b(prepared.review_pin()),b(prepared.pin()),sql_position(command.target()),sql_pin(request.selection_pin),b(prepared.canonical_bytes()),
+                    b(request.trust.canonical_wire_bytes()),b(&raw),b(RawDigest::of(&raw).as_bytes()),b(&event),b(RawDigest::of(&event).as_bytes())];
+                db.execute(&format!("INSERT INTO recipient_reliance_events({EVENT_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),&desired)?;
+                if one(db.execute(&format!("SELECT {EVENT_COLUMNS} FROM recipient_reliance_events WHERE authority_position=?"),&[n(position)])?)?!=desired{return Err(storage());}
+                finish(db,auth,&raw,"CREATED",Some((position,event)))
+            })
         })
     }
 
@@ -377,7 +380,7 @@ impl RecipientReviewAuthority {
             if cutoff<0||cutoff>=auth.position||at.as_str()<FIXTURE_RELIANCE_AT {
                 return Ok(RelianceInspection{authority:auth,result:"CUT_OUT_OF_RANGE".to_owned(),cut:None,observation:None});
             }
-            let cut=load_cut(db,inbox,cutoff)?;
+            let cut=with_n10_snapshot(&inbox.path, |snapshot| load_cut(db,inbox,snapshot,cutoff))?;
             let observation=model::derive(Audience::Full,version,&cut.facts,pos(cutoff)?,at)?;
             Ok(RelianceInspection{authority:auth,result:"OBSERVED".to_owned(),cut:Some(cutoff),observation:Some(observation)})
         })

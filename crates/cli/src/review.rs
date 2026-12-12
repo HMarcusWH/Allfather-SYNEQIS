@@ -2,7 +2,7 @@ use super::{database_sidecars, digest_value, distinct_paths, fault, flag_values,
 use std::collections::BTreeMap;
 use std::path::Path;
 use syneqis_cli::Api4D94DFD25FAA;
-use syneqis_recipient::{Api01143DAF75B1, Api16E0A1C8ADD9, Api6E83CB2A0868, Api79AE0833C1C6, IntakeState, Prerequisites, RecipientV1, Reconciliation};
+use syneqis_recipient::{Api01143DAF75B1, Api16E0A1C8ADD9, Api6E83CB2A0868, Api79AE0833C1C6, IntakeState, Prerequisites, RecipientV1};
 use syneqis_wire::{
     Ack, Api43BE90E95A9E, ApiB4CD883AE10B, ApiC3938B54D1E7, ApiD7A5190CCB1B, CaptureDirectory,
     CliReply, Digest, DigestProfile, ExpectedSet, FaultCode, FromCheckedWire, HandoffTrust,
@@ -348,22 +348,41 @@ pub(super) fn n10_handoff_status(args: &[String]) -> Outcome<CliReply> {
         return Err(fault(FaultCode::MissingPrerequisite));
     }
 
-    let subject = NativeRef::try_from_wire(version.subject_bytes(), &limits())?;
-    let mut store = RecipientV1::open_n10_audience_for(db, audience, version)?;
-    let intent = {
-        let mut transaction = store.begin()?;
-        let intent = transaction.find_intent(&subject)?;
-        transaction.rollback()?;
-        intent.ok_or_else(|| fault(FaultCode::MissingPrerequisite))?
+    let observed = RecipientV1::n10_handoff_status(db, audience, version)?;
+    let intent = observed.intent;
+    let (handoff, ack_id, ack_digest, ack_time) = match observed.acknowledgement {
+        Some(ack) => {
+            let value = WireV1::parse_strict(ack.canonical_wire_bytes(), &limits())?;
+            ("ACKNOWLEDGED", Value::Text(text(get(&value, "ack_id")?)?.into()),
+             digest_value(&WireV1::digest_checked_wire(&ack)),
+             Value::Text(text(get(&value, "observed_time")?)?.into()))
+        },
+        None => ("PENDING", Value::Null, Value::Null, Value::Null),
     };
-    let handoff = RecipientV1::reconcile(store.as_mut(), &intent, &Reconciliation::Ambiguous)?;
+    let conflicts = observed.conflicts.iter().map(|(envelope,receipt)| {
+        Value::Object(BTreeMap::from([
+            ("envelope_digest".into(), digest_value(envelope)),
+            ("receipt_digest".into(), digest_value(receipt)),
+        ]))
+    }).collect();
     success(Value::Object(BTreeMap::from([
         ("audience".into(), Value::Text(audience.into())),
+        ("release_lineage".into(), Value::Text("n10-t04-release".into())),
         ("release_version".into(), Value::Text(version.as_str().into())),
+        ("subject".into(), WireV1::parse_strict(version.subject_bytes(), &limits())?),
         ("intent_id".into(), Value::Text(intent.id.as_str().into())),
         ("intake_state".into(), Value::Text(state(&intent.state).into())),
-        ("handoff_state".into(), Value::Text(state(&handoff).into())),
+        ("handoff_state".into(), Value::Text(handoff.into())),
         ("receipt_digest".into(), digest_value(&intent.receipt_digest)),
         ("bundle_digest".into(), digest_value(&intent.inputs.bundle)),
+        ("envelope_digest".into(), digest_value(&intent.envelope_digest)),
+        ("ack_id".into(), ack_id),
+        ("ack_digest".into(), ack_digest),
+        ("ack_observed_time".into(), ack_time),
+        ("scope".into(), Value::Text("SYNTHETIC_LOCAL_ONLY".into())),
+        ("native_partner_acknowledgement".into(), Value::Text("NOT_ASSESSED".into())),
+        ("conflict_count".into(), Value::Integer(observed.conflict_count)),
+        ("conflicts".into(), Value::Array(conflicts)),
+        ("conflicts_truncated".into(), Value::Bool(observed.conflict_count > 64)),
     ])))
 }

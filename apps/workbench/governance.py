@@ -147,6 +147,8 @@ class Governance(NativeSession):
         error = result.get("error")
         if error == "SCOPE":
             raise Refusal(403, "Native I01 refused this actor or scope.")
+        if error == "INCONSISTENT_CUT":
+            raise Refusal(409, "Evidence history changed during review. Reopen the case.")
         if error in ("CONFLICT", "INVALID_TRANSITION"):
             raise Refusal(409, "Native I01 refused this case transition. Reopen the case to check its current head.")
         if error in ("STORAGE", "BUSY", "IO"):
@@ -178,9 +180,22 @@ class Governance(NativeSession):
             raise Refusal(409, "The discovered receipt has changed. Reopen the evidence discovery page.")
 
     def case(self, view, after):
-        current = self.call(view, "INSPECT")
-        self.check_receipt(view, current["head"])
-        events = self.call(view, "HISTORY", after=after, limit=8)["events"] if current["head"] else []
+        current = self.call(view, "CASE_PAGE", after=after, limit=8)
+        try:
+            head = current["head"]
+            events = current.pop("events")
+            if not isinstance(events, list) or len(events) > 8:
+                raise ValueError("Invalid history page")
+            previous = after
+            for event in events:
+                if head is None or not previous < event["position"] <= head["position"]:
+                    raise ValueError("History beyond the observed head")
+                previous = event["position"]
+            if events and previous == head["position"] and events[-1] != head:
+                raise ValueError("Case head and history disagree")
+            self.check_receipt(view, head)
+        except (ValueError, KeyError, TypeError) as error:
+            raise Refusal(503, "Native I01 returned an inconsistent case page.") from error
         return current, events
 
     def basis(self, view, head):
