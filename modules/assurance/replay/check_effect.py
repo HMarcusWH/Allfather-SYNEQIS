@@ -214,6 +214,83 @@ def cited_evidence(db, scope, prop, env, activated_at, last_ready):
     return pins
 
 
+def configuration_use(db, scope, proposal, usage):
+    """Rebuild the applicable slot history as of the original submission."""
+    need(db.execute("PRAGMA user_version").fetchone()[0] >= 9 and type(usage) is dict,
+         "unsupported configuration snapshot")
+    use = proposal["submitted_at"]
+    slot = usage["slot"]
+    need(type(slot) is str and slot, "missing configuration slot")
+    # Both permissions were evaluated with the same principal and timestamp
+    # inside the writer transaction. The read immediately follows submission.
+    writer = one(db, "SELECT * FROM authority_evaluations WHERE position=?", (use,))
+    reader = one(db, "SELECT * FROM authority_evaluations WHERE position=?", (use + 1,))
+    authority(db, scope, use + 1, proposal["actor"], "adaptation.read")
+    fields(reader, {key: writer[key] for key in ("session_id", "generation", "policy_digest", "evaluated_at")})
+    params = (scope["source_system"], scope["tenant"], scope["workspace"], slot, use)
+    history = db.execute("""SELECT * FROM adaptation_selections NOT INDEXED
+                            WHERE source_system=? AND tenant=? AND workspace=? AND slot=? AND position<?
+                            ORDER BY position LIMIT 1025""", params).fetchall()
+    need(0 < len(history) <= 1024, "missing or oversized configuration history")
+    previous, accepted = None, {}
+    for row in history:
+        candidate, report = pin(row["candidate"]), pin(row["assessment"])
+        restore = pin(row["restores"]) if row["restores"] is not None else None
+        need(row["effect_position"] < row["position"] and
+             (pin(row["predecessor"]) if row["predecessor"] is not None else None) == previous,
+             "selection ancestry mismatch")
+        if restore is not None:
+            need(restore != previous and accepted.get(restore) == (candidate, report), "invalid restore target")
+        plan = dict(scope, schema="syneqis-adaptation-selection-plan/v1", slot=slot,
+                    candidate_sha256=candidate, assessment_sha256=report,
+                    expected_current_sha256=previous, restore_sha256=restore)
+        action = sha(canon(plan))
+        need(action == pin(row["action"]), "selection action mismatch")
+        receipt = dict(scope, schema="syneqis-adaptation-selection/v1", slot=slot,
+                       authority_position=row["position"], effect_position=row["effect_position"],
+                       candidate_sha256=candidate, assessment_sha256=report,
+                       request_sha256=pin(row["request"]), action_sha256=action,
+                       predecessor_sha256=previous, restores_sha256=restore)
+        previous = sha(canon(receipt))
+        need(previous == pin(row["digest"]), "selection receipt mismatch")
+        accepted[previous] = (candidate, report)
+    need(previous == usage["selection_sha256"], "selection was not active at submission")
+    selected = history[-1]
+    actor = one(db, "SELECT actor FROM authority_evaluations WHERE position=?", (selected["effect_position"],))
+    authority(db, scope, selected["position"], actor["actor"], "adaptation.apply")
+    attempt = one(db, "SELECT * FROM adaptation_attempts WHERE position=?", (selected["position"],))
+    fields(attempt, dict(command="APPLY", reason="ROLLED_BACK" if restore else "ACTIVATED",
+                         digest=selected["digest"]))
+    effect = one(db, "SELECT * FROM record_effects NOT INDEXED WHERE position=?", (selected["effect_position"],))
+    fields(effect, dict(request_digest=selected["request"], payload_digest=selected["action"], payload=canon(plan)))
+    ledger = one(db, "SELECT * FROM record_ledger NOT INDEXED WHERE position=?", (selected["effect_position"],))
+    fields(ledger, dict(request_digest=selected["request"], event="LOCAL_RECORD_WRITTEN"))
+    fields(envelope(ledger), dict(effect_sha256=action))
+    stored = one(db, "SELECT * FROM adaptation_candidates NOT INDEXED WHERE digest=?", (selected["candidate"],))
+    fields(stored, dict(scope, slot=slot))
+    pins = {name + "_sha256": sha(stored[name]) for name in ("configuration", "prompt", "provider", "contract_schema")}
+    commitment = dict(scope, schema="syneqis-adaptation-candidate/v1", slot=slot,
+                      version=stored["version"], modality=stored["modality"], **pins)
+    need(sha(canon(commitment)) == candidate, "configuration candidate mismatch")
+    assessed = db.execute("""SELECT * FROM adaptation_assessments NOT INDEXED
+                            WHERE candidate=? AND position<? ORDER BY position DESC LIMIT 1""",
+                          (selected["candidate"], selected["position"])).fetchone()
+    need(assessed and stored["position"] < assessed["position"] < selected["position"]
+         and sha(assessed["report"]) == report == pin(assessed["digest"]), "assessment mismatch")
+    declaration = document(assessed["report"], canonical=False)
+    fields(declaration, dict(schema="syneqis-adaptation-assessment/v1", candidate_sha256=candidate,
+                            passed=declaration["cases"], blocking_regressions=0))
+    need(type(declaration["cases"]) is int and 1 <= declaration["cases"] <= 100000, "invalid case count")
+    author = one(db, "SELECT actor FROM authority_evaluations WHERE position=?", (stored["position"],))["actor"]
+    assessor = one(db, "SELECT actor FROM authority_evaluations WHERE position=?", (assessed["position"],))["actor"]
+    need(author != assessor, "selection lacks a separate assessor")
+    authority(db, scope, stored["position"], author, "adaptation.stage")
+    authority(db, scope, assessed["position"], assessor, "adaptation.assess")
+    fields(usage, dict(schema="syneqis-configuration-use/v1", slot=slot, use_position=use,
+                       selection_sha256=previous, **pins), exact=True)
+    return dict(usage, candidate_sha256=candidate, assessment_sha256=report, version=stored["version"])
+
+
 def proposal_record(db, scope, req, last_ready, proposal_basis_pin):
     pid = req["proposal_id"]
     p = one(db, "SELECT * FROM decision_proposals NOT INDEXED WHERE proposal_id=?", (pid,))
@@ -246,11 +323,15 @@ def proposal_record(db, scope, req, last_ready, proposal_basis_pin):
                     if values == tuple(env[k] for k in PROFILE_KEYS)), None)
     need(profile is not None, "unsupported proposal profile")
     capability(db, p["submitted_at"], m["agent_id"], m["contract_id"], m["contract_version"], profile)
+    configuration = None
+    if env.get("schema") == "syneqis-decision-command/v2":
+        configuration = configuration_use(db, scope, p, env["configuration_use"])
+        base.update(schema="syneqis-decision-command/v2", configuration_use=env["configuration_use"])
     fields(env, dict(base, **producer, command="SUBMIT_PROPOSAL", data_scope="SYNTHETIC_TEST_FIXTURES",
                      actor=p["actor"], proposal=pid, content_sha256=sha(p["content"]),
                      content_bytes=len(p["content"]), citations=env["citations"], **dict(zip(PROFILE_KEYS, PROFILES[profile]))),
            exact=True)
-    return p, m, profile, cited_evidence(db, scope, p, env, activate["activated_at"], last_ready)
+    return p, m, profile, cited_evidence(db, scope, p, env, activate["activated_at"], last_ready), configuration
 
 
 def policy_rules(data, scope, idx, head):
@@ -531,7 +612,7 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None, proposal_basi
         req = request_record(db, scope, target, entries)
         last_ready = max(e["authority_position"] for e in entries if e["event"] in
                          ("APPROVAL_REQUESTED", "APPROVED", "LOCAL_RECORD_WRITTEN"))
-        prop, mission, profile, pins = proposal_record(db, scope, req, last_ready, proposal_basis_pin)
+        prop, mission, profile, pins, configuration = proposal_record(db, scope, req, last_ready, proposal_basis_pin)
         team, council, verdict_at, revision = adjudication(db, scope, req, prop, mission, profile, pins)
         if receipts is not None:
             cuts = activation_history(db, scope, receipts)
@@ -547,7 +628,8 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None, proposal_basi
              "snapshot changed while reading")
         observation = dict(scope, schema="syneqis-effect-observation/v1", request_sha256=target,
                     proposal_sha256=pin(req["proposal_digest"]), verdict_sha256=pin(req["verdict_digest"]),
-                    council_sha256=council, evidence_sha256=list(pins.values()),
+                    configuration_status="BOUND" if configuration else "UNBOUND",
+                    configuration_use=configuration, council_sha256=council, evidence_sha256=list(pins.values()),
                     action_sha256=pin(req["action_digest"]), effect_sha256=effect,
                     effect_count=int(effect is not None), state=entries[-1]["event"], sequence=count, tip_sha256=tip)
         if segment_pin is not None:

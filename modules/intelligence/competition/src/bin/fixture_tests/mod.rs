@@ -238,3 +238,39 @@ fn permission_uncertainty_and_later_corrections_preserve_the_original_briefing()
     assert_eq!(historical.content(), original.content());
     assert_eq!(ok(reader.briefing_at(&next, expires)).unwrap().1, Some("HISTORICAL_ONLY_EXPIRED"));
 }
+
+#[test]
+fn recurring_receipt_validates_the_shifted_half_open_window_across_midnight() {
+    let scope = ok(scope("competition-lab"));
+    let source = ok(capture(&scope, "01", 10, "Standard plan", None));
+    let Value::Object(mut fields) = ok(WireV1::parse_strict(&source.bytes, &Limits::hard())) else {
+        panic!("expected a fixture receipt");
+    };
+    fields.remove("due_at");
+    fields.remove("supersedes_request_sha256");
+    fields.extend([
+        ("schema".into(), text("syneqis-synthetic-intake-capture/v2")),
+        ("first_due_at".into(), text("2028-02-29T23:59:30.000Z")),
+        ("first_expires_at".into(), text("2028-02-29T23:59:40.000Z")),
+        ("occurrence".into(), Value::Integer(2)),
+        ("scheduled_offset_ms".into(), Value::Integer(30_000)),
+    ]);
+    let mut receipt = Value::Object(fields);
+    for (instant, valid) in [
+        ("2028-02-29T23:59:59.999Z", false), ("2028-03-01T00:00:00.000Z", true),
+        ("2028-03-01T00:00:09.999Z", true), ("2028-03-01T00:00:10.000Z", false),
+    ] {
+        let dir = TestDir::new();
+        let path = dir.0.join("competition.sqlite3");
+        let mut store = ok(CompetitionStore::open(&path, scope.clone()));
+        let Value::Object(fields) = &mut receipt else { unreachable!() };
+        fields.insert("captured_at".into(), text(instant));
+        let raw = ok(WireV1::canonical_wire(&receipt, &Limits::hard()));
+        let input = CaptureInput { receipt: &raw, expected_capture: &RawDigest::of(&raw),
+                                   payload: &source.payload };
+        assert_eq!(store.observe(input, None).is_ok(), valid);
+        let mut disk = ok(SqliteSession::open_read_only(&path));
+        assert_eq!(ok(disk.execute("SELECT count(*) FROM competition_observations", &[])),
+                   vec![vec![SqlValue::Integer(i64::from(valid))]]);
+    }
+}

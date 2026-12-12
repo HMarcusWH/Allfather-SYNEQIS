@@ -41,3 +41,27 @@ The observation includes the supplied commitments only when checked. A caller re
 Each reader checks for the additive tables required at the declared version. Version 10 includes the briefing event table. A version change alone supplies no historical event. Retain the original snapshot, exact request, ledger and publication pins. After an upgrade, acquire a fresh file pin for the upgraded snapshot and compare the same historical result. Keep both file pins in separate observation records.
 
 From the source checkout, run the process-level regressions against a built product CLI with `SYNEQIS_BIN_DIR=/path/to/bin python3 -B modules/assurance/replay/test_effect.py`.
+
+## Recover the configuration used by a decision
+
+Run `syneqis-cli adaptation-demo --out NEW_DIRECTORY` to create three
+approved notes using the original, updated and restored `briefing` selections.
+Use `NEW_DIRECTORY/authority.sqlite3` as the snapshot with source `demo`,
+tenant `synthetic` and workspace `council-lab`. Supply one of the returned
+`configured_requests` digests, the terminal `decision_sequence` and
+`decision_tip_sha256` to the effect checker. The same terminal checkpoint
+covers all three decisions.
+
+For [configured submissions](../../decision/proposals/README.md#submit-a-proposal-that-depends-on-a-selected-configuration)
+the checker verifies the slot history through the original submission, the
+selection receipt, approved local effect, assessment declaration, read
+permission and four retained content digests. It reports
+`configuration_status=BOUND` and includes the reconstructed
+`configuration_use`. A later activation or rollback leaves prior decisions
+bound to their original receipt. A bare or historical v1 decision reports
+`configuration_status=UNBOUND` with a null `configuration_use`.
+
+The selection records establish the declared basis at submission. They
+cannot show whether an external author actually followed a prompt. The
+assessor declaration records supplied case totals. Independent evaluation
+requires the separately retained suite and observations.

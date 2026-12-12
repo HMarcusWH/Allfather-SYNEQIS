@@ -54,3 +54,28 @@ External comparisons stay out of public jobs. In the separate controlled checkou
 Integrate changes through protected `develop`. Compare the tree of the tested revision with the tree promoted by the `develop` to `main` pull request. Rebuild at the actual merged `main` commit so that the archive and manifest identify that revision. Even with identical trees, a merge can change the commit identity.
 
 Retain the archive, independent checksum, receipt and installation observation together. The [CI workflow](../../.github/workflows/qualify.yml) runs the same builder with `--ci-archive-name` for the fixed `syneqis-dev-linux-x86_64.tar.gz` filename. A successful `develop` push retains that development artifact and a separate `syneqis-observations-<full-commit>` artifact. The second download contains the checksum, receipt, install and host observations and workflow identity. Match both downloads to the same commit, run and attempt. Independent custody of the trusted digest remains a separate review step. Neither path records independent partner acceptance.
+
+## Verify completion and prepare the independent review
+
+Capture the successful builder's JSON output and keep its `completion_sha256` in separate custody. Only a successful exit returns the digest after publication, synchronization and source recheck. A visible archive or marker from an interrupted run is insufficient. The following command checks a retained result from a clean checkout at the same revision.
+
+```sh
+python3 -B release/full-product/build.py --out "$OUTPUT" --revision "$REVISION" \
+  --verify-completion "$COMPLETION_SHA256"
+```
+
+Keep `build-complete.json` and all ten files under its relative paths. The record binds the revision, tree, archive, checksum, build receipt, installation manifest, installation and host observations, two logs, public replay and six bounded RFSA samples. Verify the installed files with the installation checker before running them. A new merge requires its own successful attempt. Preserve earlier failures separately. The hosted workflow has its own upload selection. An operator retaining only the default CI downloads will need a new full build to collect this record.
+
+The private index joins separately held review inputs to that release. Run it in a controlled checkout. Omit both run arguments to list the unassessed inventory.
+
+```sh
+python3 -B release/full-product/reconcile.py --out "$OUTPUT" --revision "$REVISION" \
+  --completion-sha256 "$COMPLETION_SHA256" --plan "$PLAN" --plan-sha256 "$PLAN_SHA256" \
+  --run "$RUN" --run-sha256 "$RUN_SHA256" > "$PRIVATE/new-review-index.json"
+```
+
+Both inputs are UTF-8 JSON objects outside Git, each at most 4 MiB, with separately retained raw SHA-256 digests. IDs use 1–160 ASCII letters, digits or `_.:/-`. Use lower-case hexadecimal digests throughout.
+
+- The plan uses `schema` equal to `syneqis-review-plan/v1`, `checks` containing the 97 distinct owner-selected IDs, and `campaign`. Use null for an unavailable campaign. Otherwise supply an object with `migration_sha256`, `evaluator_sha256`, `facts`, `regressions` and `cross_records`. The last three map IDs to objects with `expected_sha256` for each of 286 facts, 28 regressions and 17 cross-record observations. Each fact also requires a `schedule` ID, covering 46 schedules. Pin exactly the bytes used in the independent comparison.
+- The run uses `schema` equal to `syneqis-review-run/v1`, `revision`, `completion_sha256`, `plan_sha256`, matching `migration_sha256` and `evaluator_sha256` (both null without a campaign), `checks` and `observations`. Checks map a subset of the planned IDs to objects with `reviewer`, `evidence_class`, `evidence_sha256`, `decision_sha256` and `status` (`ACCEPTED`, `REJECTED` or `BLOCKED`). Observations use the plan's group names and IDs. Each supplied row has `evidence_sha256` and `observed_sha256`. A null observation with retained evidence marks a block. Missing rows stay unobserved. An empty object is valid for either map.
+- Compare the supplied digests to the underlying evidence, verify evaluator and migration provenance, authenticate reviewer decisions and check the roster against the original register under independent custody. This tool checks equality of supplied commitments. It cannot authenticate their issuers or execute the private campaign. Overall qualification stays open even if every reported digest matches. Keep prior indexes immutable and private.

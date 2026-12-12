@@ -131,7 +131,7 @@
       "Unavailable": {
         "description": "The service cannot complete the operation. Retain the previous checkpoint.",
         "headers": {"Retry-After": {"$ref": "#/components/headers/RetryAfter"}},
-        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UnavailableError"}}}
       }
     },
     "schemas": {
@@ -196,6 +196,12 @@
           "authority_granted": {"type": "boolean", "const": false}
         },
         "allOf": [
+          {"if": {"properties": {"review": {"const": "REVIEWED"}}}, "then": {"properties": {"intake": {"const": "RECEIVED"}}}},
+          {"if": {"properties": {"change": {"const": "RELIANCE"}}}, "then": {"properties": {"reliance": {"enum": ["LOCAL_REVIEW_ONLY", "WITHDRAWN"]}, "controls": {"additionalProperties": {"properties": {"behavior": {"const": "PASS"}}}}}}},
+          {"if": {"properties": {"reliance": {"const": "LOCAL_REVIEW_ONLY"}}}, "then": {"properties": {"review": {"const": "REVIEWED"}}}},
+          {"if": {"properties": {"change": {"const": "REVIEW"}, "review": {"const": "REVIEWED"}}}, "then": {"properties": {"reliance": {"enum": ["UNDECIDED", "REASSESS", "WITHDRAWN"]}}}},
+          {"if": {"properties": {"change": {"const": "REVIEW"}, "review": {"const": "CHALLENGED"}}}, "then": {"properties": {"reliance": {"enum": ["CHALLENGED", "WITHDRAWN"]}}}},
+          {"if": {"properties": {"change": {"const": "REVIEW"}, "review": {"const": "WITHDRAWN"}}}, "then": {"properties": {"reliance": {"enum": ["WITHDRAWN"]}}}},
           {
             "if": {"properties": {"change": {"const": "DELIVERY"}, "revision": {"const": 1}}},
             "then": {"properties": {"supersedes": {"type": "null"}}},
@@ -233,6 +239,13 @@
         "description": "A missing role must appear with the same gap code in every control requiring that role. A missing observer requires observed.calls to be null.",
         "additionalProperties": false,
         "required": ["B006", "D003", "E015"],
+        "allOf": [
+          {"anyOf": [{"properties": {"B006": {"$ref": "#/components/schemas/OwnerGapAbsent"}, "D003": {"$ref": "#/components/schemas/OwnerGapAbsent"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/OwnerGapWITHHELD"}, "D003": {"$ref": "#/components/schemas/OwnerGapWITHHELD"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/OwnerGapMISSING"}, "D003": {"$ref": "#/components/schemas/OwnerGapMISSING"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/OwnerGapUNVERIFIED"}, "D003": {"$ref": "#/components/schemas/OwnerGapUNVERIFIED"}}}]},
+          {"anyOf": [{"properties": {"B006": {"$ref": "#/components/schemas/GrantGapAbsent"}, "D003": {"$ref": "#/components/schemas/GrantGapAbsent"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/GrantGapWITHHELD"}, "D003": {"$ref": "#/components/schemas/GrantGapWITHHELD"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/GrantGapMISSING"}, "D003": {"$ref": "#/components/schemas/GrantGapMISSING"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/GrantGapUNVERIFIED"}, "D003": {"$ref": "#/components/schemas/GrantGapUNVERIFIED"}}}]},
+          {"anyOf": [{"properties": {"B006": {"$ref": "#/components/schemas/LifecycleGapAbsent"}, "D003": {"$ref": "#/components/schemas/LifecycleGapAbsent"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/LifecycleGapWITHHELD"}, "D003": {"$ref": "#/components/schemas/LifecycleGapWITHHELD"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/LifecycleGapMISSING"}, "D003": {"$ref": "#/components/schemas/LifecycleGapMISSING"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/LifecycleGapUNVERIFIED"}, "D003": {"$ref": "#/components/schemas/LifecycleGapUNVERIFIED"}}}]},
+          {"anyOf": [{"properties": {"B006": {"$ref": "#/components/schemas/LedgerGapAbsent"}, "D003": {"$ref": "#/components/schemas/LedgerGapAbsent"}, "E015": {"$ref": "#/components/schemas/LedgerGapAbsent"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/LedgerGapWITHHELD"}, "D003": {"$ref": "#/components/schemas/LedgerGapWITHHELD"}, "E015": {"$ref": "#/components/schemas/LedgerGapWITHHELD"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/LedgerGapMISSING"}, "D003": {"$ref": "#/components/schemas/LedgerGapMISSING"}, "E015": {"$ref": "#/components/schemas/LedgerGapMISSING"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/LedgerGapUNVERIFIED"}, "D003": {"$ref": "#/components/schemas/LedgerGapUNVERIFIED"}, "E015": {"$ref": "#/components/schemas/LedgerGapUNVERIFIED"}}}]},
+          {"anyOf": [{"properties": {"B006": {"$ref": "#/components/schemas/ObserverGapAbsent"}, "D003": {"$ref": "#/components/schemas/ObserverGapAbsent"}, "E015": {"$ref": "#/components/schemas/ObserverGapAbsent"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/ObserverGapWITHHELD"}, "D003": {"$ref": "#/components/schemas/ObserverGapWITHHELD"}, "E015": {"$ref": "#/components/schemas/ObserverGapWITHHELD"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/ObserverGapMISSING"}, "D003": {"$ref": "#/components/schemas/ObserverGapMISSING"}, "E015": {"$ref": "#/components/schemas/ObserverGapMISSING"}}}, {"properties": {"B006": {"$ref": "#/components/schemas/ObserverGapUNVERIFIED"}, "D003": {"$ref": "#/components/schemas/ObserverGapUNVERIFIED"}, "E015": {"$ref": "#/components/schemas/ObserverGapUNVERIFIED"}}}]}
+        ],
         "properties": {
           "B006": {
             "$ref": "#/components/schemas/Control",
@@ -248,6 +261,26 @@
           }
         }
       },
+      "OwnerGapAbsent": {"properties": {"gaps": {"not": {"required": ["owner"]}}}},
+      "OwnerGapWITHHELD": {"properties": {"gaps": {"required": ["owner"], "properties": {"owner": {"const": "WITHHELD"}}}}},
+      "OwnerGapMISSING": {"properties": {"gaps": {"required": ["owner"], "properties": {"owner": {"const": "MISSING"}}}}},
+      "OwnerGapUNVERIFIED": {"properties": {"gaps": {"required": ["owner"], "properties": {"owner": {"const": "UNVERIFIED"}}}}},
+      "GrantGapAbsent": {"properties": {"gaps": {"not": {"required": ["grant"]}}}},
+      "GrantGapWITHHELD": {"properties": {"gaps": {"required": ["grant"], "properties": {"grant": {"const": "WITHHELD"}}}}},
+      "GrantGapMISSING": {"properties": {"gaps": {"required": ["grant"], "properties": {"grant": {"const": "MISSING"}}}}},
+      "GrantGapUNVERIFIED": {"properties": {"gaps": {"required": ["grant"], "properties": {"grant": {"const": "UNVERIFIED"}}}}},
+      "LifecycleGapAbsent": {"properties": {"gaps": {"not": {"required": ["lifecycle"]}}}},
+      "LifecycleGapWITHHELD": {"properties": {"gaps": {"required": ["lifecycle"], "properties": {"lifecycle": {"const": "WITHHELD"}}}}},
+      "LifecycleGapMISSING": {"properties": {"gaps": {"required": ["lifecycle"], "properties": {"lifecycle": {"const": "MISSING"}}}}},
+      "LifecycleGapUNVERIFIED": {"properties": {"gaps": {"required": ["lifecycle"], "properties": {"lifecycle": {"const": "UNVERIFIED"}}}}},
+      "LedgerGapAbsent": {"properties": {"gaps": {"not": {"required": ["ledger"]}}}},
+      "LedgerGapWITHHELD": {"properties": {"gaps": {"required": ["ledger"], "properties": {"ledger": {"const": "WITHHELD"}}}}},
+      "LedgerGapMISSING": {"properties": {"gaps": {"required": ["ledger"], "properties": {"ledger": {"const": "MISSING"}}}}},
+      "LedgerGapUNVERIFIED": {"properties": {"gaps": {"required": ["ledger"], "properties": {"ledger": {"const": "UNVERIFIED"}}}}},
+      "ObserverGapAbsent": {"properties": {"gaps": {"not": {"required": ["observer"]}}}},
+      "ObserverGapWITHHELD": {"properties": {"gaps": {"required": ["observer"], "properties": {"observer": {"const": "WITHHELD"}}}}},
+      "ObserverGapMISSING": {"properties": {"gaps": {"required": ["observer"], "properties": {"observer": {"const": "MISSING"}}}}},
+      "ObserverGapUNVERIFIED": {"properties": {"gaps": {"required": ["observer"], "properties": {"observer": {"const": "UNVERIFIED"}}}}},
       "AllSufficient": {
         "type": "object",
         "additionalProperties": {"properties": {"sufficiency": {"const": "SUFFICIENT"}}}
@@ -285,7 +318,7 @@
         "required": ["source_receipt_sha256", "external_id", "delivery"],
         "properties": {
           "source_receipt_sha256": {"$ref": "#/components/schemas/Hex64"},
-          "external_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "maxLength": 64, "description": "Stable, opaque record ID assigned by the consumer."},
+          "external_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "not": {"pattern": "[^A-Za-z0-9_-]"}, "maxLength": 64, "description": "Stable, opaque record ID assigned by the consumer."},
           "delivery": {"$ref": "#/components/schemas/Delivery"}
         }
       },
@@ -303,6 +336,12 @@
           "partner_assessment": {"type": "string", "const": "NOT_ASSESSED"},
           "authority_granted": {"type": "boolean", "const": false}
         }
+      },
+      "UnavailableError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {"error": {"enum": ["SOURCE_REQUIRES_SYNC", "RECEIPT_REQUIRES_RECOVERY", "STORE_UNAVAILABLE"]}}
       },
       "Error": {
         "type": "object",

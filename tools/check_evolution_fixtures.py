@@ -119,6 +119,40 @@ def check(install, directory):
                  "--plan-sha256", plan_pin, *legacy_flags)
     assert legacy["comparison"] == accepted["comparison"]
 
+    # Bind a separately held assessor declaration to an executed, ordered suite.
+    admission = "3" * 64
+    suite = dict(schema="syneqis-adaptation-suite/v1", candidate_sha256=admission,
+                 evaluator="fixture-review", checker_sha256=sha(evolution.read_bytes()),
+                 runner_sha256=accepted["execution"]["runner_sha256"], plan_sha256=plan_pin,
+                 execution_sha256=sha(canonical(execution)),
+                 cases=[{"id": case, "blocking": True} for case in ("mean", "dot")])
+
+    def verify_declared(trial="accepted", result=accepted, selection=suite, commitment=admission,
+                        assessor="fixture-review", status=0, passed=2, blocking=0):
+        file, pin = retain("suite.json", selection)
+        declaration, receipt = retain("declared.json", {
+            "schema": "syneqis-adaptation-assessment/v1", "candidate_sha256": admission,
+            "evaluator": assessor, "suite_sha256": pin, "cases": 2,
+            "passed": passed, "blocking_regressions": blocking,
+        })
+        return run(evolution, "check-assessment", "--db", database, "--trial", trial,
+                   "--tenant", tenant, "--workspace", workspace, "--record-sha256", result["record_sha256"],
+                   "--candidate-sha256", commitment, "--suite", file, "--suite-sha256", pin,
+                   "--declaration", declaration, "--declaration-sha256", receipt, status=status)
+
+    receipt = verify_declared()
+    assert receipt["counts"]["passed"] == 2 and not receipt["authority_granted"]
+    verify_declared(assessor="substituted", status=1)
+    verify_declared(commitment="2" * 64, status=1)
+    verify_declared(selection=dict(suite, cases=suite["cases"][:1]), status=1)
+    verify_declared(selection=dict(suite, cases=list(reversed(suite["cases"]))), status=1)
+    verify_declared(selection=dict(suite, runner_sha256="0" * 64), status=1)
+    verify_declared("legacy-import", legacy, status=1)
+    failed_suite = dict(suite, execution_sha256=sha(canonical(limited)))
+    verify_declared("step-limit", rejected, failed_suite, status=1)
+    failed_assessment = verify_declared("step-limit", rejected, failed_suite, passed=1, blocking=1)
+    assert failed_assessment["comparison"]["outcome"] == "REJECTED_FIXED_COMPARISON"
+
     forged = copy.deepcopy(retained)
     forged["identity"]["native_id"] = "forged-observation"
     forged["execution"]["lanes"]["candidate"]["mean"]["result"]["numerator"] = 99

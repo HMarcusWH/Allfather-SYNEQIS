@@ -310,6 +310,52 @@ def replay(args):
     return result
 
 
+def check_assessment(args):
+    """Re-execute a pinned bounded trial and compare a separate N18 declaration."""
+    require(args.cli == Path(__file__).resolve().with_name("syneqis-cli"),
+            "Assessment replay requires the installed native record CLI")
+    suite = parse(pinned_file(args.suite, args.suite_sha256))
+    fields(suite, "schema candidate_sha256 evaluator checker_sha256 runner_sha256 "
+                  "plan_sha256 execution_sha256 cases", "assessment suite")
+    require(suite["schema"] == "syneqis-adaptation-suite/v1"
+            and suite["candidate_sha256"] == args.candidate_sha256
+            and suite["checker_sha256"] == sha256(Path(__file__).read_bytes()),
+            "Different candidate or assessment checker")
+    identifier(suite["evaluator"])
+    raw = pinned_file(args.declaration, args.declaration_sha256)
+    require(len(raw) <= 4096, "Oversized assessor declaration")
+    declaration = parse(raw)
+    fields(declaration, "schema candidate_sha256 evaluator suite_sha256 cases passed blocking_regressions",
+           "assessor declaration")
+    require(declaration["schema"] == "syneqis-adaptation-assessment/v1"
+            and declaration["candidate_sha256"] == args.candidate_sha256
+            and declaration["evaluator"] == suite["evaluator"]
+            and declaration["suite_sha256"] == args.suite_sha256, "Different assessment basis")
+    result = replay(args)
+    score = result["comparison"]
+    require("execution" in result and score["plan_sha256"] == suite["plan_sha256"]
+            and result["execution"]["plan_sha256"] == suite["execution_sha256"]
+            and result["execution"]["runner_sha256"] == suite["runner_sha256"],
+            "Trial has no matching reproducible execution")
+    cases = suite["cases"]
+    require(type(cases) is list and len(cases) == len(score["cases"]), "Different case count")
+    blocked = 0
+    for observed, expected in zip(score["cases"], cases, strict=True):
+        fields(expected, "id blocking", "suite case")
+        require(expected["id"] == observed["id"] and type(expected["blocking"]) is bool,
+                "Different case or order")
+        blocked += expected["blocking"] and observed["candidate"]["status"] != "MATCH"
+    counts = dict(cases=len(cases), passed=score["matched"]["candidate"], blocking_regressions=blocked)
+    require(all(type(declaration[k]) is int and declaration[k] == value for k, value in counts.items()),
+            "Assessor totals differ from replay")
+    return {"schema": "syneqis-assessment-replay/v1", "identity": result["identity"],
+            "candidate_sha256": args.candidate_sha256, "record_sha256": args.record_sha256,
+            "declaration_sha256": args.declaration_sha256, "suite_sha256": args.suite_sha256,
+            "evaluator": suite["evaluator"], "checker_sha256": suite["checker_sha256"],
+            "runner_sha256": suite["runner_sha256"], "counts": counts, "comparison": score,
+            "authority_granted": False, "independent_review": "OPEN"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=Path(__file__).resolve().with_name("syneqis-cli"),
@@ -318,7 +364,8 @@ def main():
     first = commands.add_parser("evaluate", help="compare observations and append a retained synthetic trial")
     runner = commands.add_parser("run-fixtures", help="run and retain allowlisted deterministic local fixtures")
     reader = commands.add_parser("replay", help="read and rerun a committed comparison offline")
-    for command in (first, runner, reader):
+    assessment = commands.add_parser("check-assessment", help="recompute an N18 declaration from a fixture trial")
+    for command in (first, runner, reader, assessment):
         command.add_argument("--db", required=True, type=Path)
         command.add_argument("--trial", required=True, type=identifier)
     for name in INPUTS:
@@ -327,9 +374,15 @@ def main():
     for name in ("plan", "execution"):
         runner.add_argument("--" + name, required=True, type=Path)
         runner.add_argument("--" + name + "-sha256", required=True, type=digest)
-    reader.add_argument("--tenant", required=True, type=identifier)
-    reader.add_argument("--workspace", required=True, type=identifier)
-    reader.add_argument("--record-sha256", required=True, type=digest)
+    for command in (reader, assessment):
+        command.add_argument("--tenant", required=True, type=identifier)
+        command.add_argument("--workspace", required=True, type=identifier)
+        command.add_argument("--record-sha256", required=True, type=digest)
+    for name in ("suite", "declaration"):
+        assessment.add_argument("--" + name, required=True, type=Path)
+        assessment.add_argument("--" + name + "-sha256", required=True, type=digest)
+    assessment.add_argument("--candidate-sha256", required=True, type=digest)
+    assessment.set_defaults(run=check_assessment, include_execution=True)
     reader.add_argument("--include-execution", action="store_true", help="report exact recomputed local fixture execution")
     first.set_defaults(run=evaluate)
     runner.set_defaults(run=run_fixtures)

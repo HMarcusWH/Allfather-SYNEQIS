@@ -3,17 +3,17 @@
 //! lock that records its domain outcome. No operation in this module executes a proposal.
 use super::eligibility::record_check;
 use super::{
-    history_schema, storage, CapabilityRequest, Compatibility, LocalAuthority, Schema,
+    evaluate_at, history_schema, required_policy, storage, CapabilityRequest, Compatibility, LocalAuthority, Schema,
     SessionSecret,
 };
-use syneqis_kernel::{MissionId, OperatorId, ProductScope};
+use syneqis_kernel::{MissionId, OperatorId, ProductScope, Timestamp, ValidatedText};
 use syneqis_proposals::{
-    apply, record_refusal, submission_scope_refusal, Command, INDEXES, TABLES,
+    apply, record_refusal, submission_position, submission_scope_refusal, Command, INDEXES, TABLES,
 };
 use syneqis_wire::Outcome;
 
 pub use syneqis_proposals::{
-    Admission, Citation, EvidenceInput, EvidenceRestriction, MissionSpec, ProposalInput,
+    Admission, Citation, ConfigurationUse, EvidenceInput, EvidenceRestriction, MissionSpec, ProposalInput,
     ProposalProfile, RestrictionInput, MAX_EVIDENCE_BYTES,
 };
 
@@ -73,6 +73,18 @@ impl LocalAuthority {
         self.admit_decision(secret, scope, Command::SubmitProposal(*proposal))
     }
 
+    /// Commit the scoped selection and four original pins in the submitted
+    /// envelope. The action payload is unchanged for approval and execution.
+    pub fn submit_configured_proposal(
+        &mut self,
+        secret: &SessionSecret,
+        scope: &ProductScope,
+        proposal: &ProposalInput<'_>,
+        basis: ConfigurationUse<'_>,
+    ) -> Outcome<Admission> {
+        self.admit_decision(secret, scope, Command::SubmitConfigured(*proposal, basis))
+    }
+
     fn admit_decision(
         &mut self,
         secret: &SessionSecret,
@@ -85,7 +97,7 @@ impl LocalAuthority {
             Command::ActivateMission(_) => ("mission.activate", None),
             Command::AttachEvidence(_) => ("evidence.submit", None),
             Command::RestrictEvidence(_) => ("evidence.annotate", None),
-            Command::SubmitProposal(input) => {
+            Command::SubmitProposal(input) | Command::SubmitConfigured(input, _) => {
                 let request = CapabilityRequest {
                     agent: input.agent,
                     contract: input.contract,
@@ -102,7 +114,7 @@ impl LocalAuthority {
         self.with_evaluation(secret, scope, permission, |db, auth| {
             let actor = auth.actor.as_deref().map(OperatorId::parse).transpose()?;
             // A proposal-only operator may inspect only the agent assigned to their mission.
-            if let Command::SubmitProposal(proposal) = &command {
+            if let Command::SubmitProposal(proposal) | Command::SubmitConfigured(proposal, _) = &command {
                 if auth.may_request() {
                     let operator = actor.as_ref().ok_or_else(storage)?;
                     if let Some(reason) = submission_scope_refusal(db, scope, operator, proposal)? {
@@ -131,6 +143,25 @@ impl LocalAuthority {
             };
             if let Some(reason) = refusal {
                 return record_refusal(db, scope, auth.position, actor.as_ref(), &command, reason);
+            }
+            if let Command::SubmitConfigured(proposal, usage) = &command {
+                let operator = actor.as_ref().ok_or_else(storage)?;
+                let policy = required_policy(db)?;
+                let at = Timestamp::try_from_text(&auth.evaluated_at)?;
+                let access = evaluate_at(db, &policy, secret, scope, "adaptation.read", &at)?;
+                if !access.may_request() {
+                    return record_refusal(db, scope, auth.position, Some(operator), &command, "CONFIGURATION_READ_DENIED");
+                }
+                let position = submission_position(db, operator, proposal, auth.position)?;
+                let pins = syneqis_adaptation::Pins {
+                    configuration: usage.configuration, prompt: usage.prompt,
+                    provider: usage.provider, schema: usage.schema,
+                };
+                if let Some(reason) = syneqis_adaptation::check_use(
+                    db, scope, position, usage.slot, usage.selection, pins,
+                )? {
+                    return record_refusal(db, scope, auth.position, Some(operator), &command, reason);
+                }
             }
             apply(
                 db,

@@ -51,3 +51,29 @@ selection digest where present and resolved content for an authorized read.
 This profile prepares approval descriptors and resolves local fixture
 configuration under existing authority. Its effects are confined to the owner
 transaction and retained history.
+
+## Check an assessment against a retained trial
+
+The N18 report is an assessor declaration. Its totals alone cannot establish
+independent conformance. For the bounded arithmetic fixture profile, retain a
+separate suite and rerun its ordered cases with the installed evolution checker.
+
+```sh
+syneqis-evolution check-assessment --db "$TRIAL_DB" --trial "$TRIAL" \
+  --tenant "$TENANT" --workspace "$WORKSPACE" --record-sha256 "$RECORD" \
+  --candidate-sha256 "$CANDIDATE" --suite "$SUITE" --suite-sha256 "$SUITE_PIN" \
+  --declaration "$REPORT" --declaration-sha256 "$REPORT_PIN"
+```
+
+The reviewer pins the raw `syneqis-adaptation-suite/v1` JSON before replay.
+Include `candidate_sha256` (N18 commitment), `evaluator`, `checker_sha256`
+(installed syneqis-evolution bytes), `runner_sha256` (fixture runner),
+`plan_sha256`, `execution_sha256` (exact fixture plan) and `cases`, the ordered
+array of objects with `id` and boolean `blocking`. Each blocking mismatch
+counts once. The declaration must name this exact suite digest. A missing or
+reordered case, imported-only trial, substituted evaluator or incorrect total
+stops verification. A matching declaration of a failed run yields a receipt
+with `REJECTED_FIXED_COMPARISON`. Read the outcome even on exit 0.
+Retain receipts and refused attempts separately. The suite records the
+reviewer's mapping from a configuration to a trial. Replaying arithmetic
+does not establish that a deployed provider used that configuration.

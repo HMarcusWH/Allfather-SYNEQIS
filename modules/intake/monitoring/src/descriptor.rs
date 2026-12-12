@@ -1,5 +1,6 @@
 use super::*;
-use syneqis_kernel::{FromCheckedWire, Timestamp, ValidatedText};
+use syneqis_kernel::FromCheckedWire;
+pub(crate) use syneqis_kernel::utc_millis as millis;
 
 pub(crate) const ROUTE: &str = "M15_SYNTHETIC_EVIDENCE";
 pub(crate) const LIMIT: i64 = 8192;
@@ -63,22 +64,6 @@ fn native_scope(scope: &ProductScope, source: &NativeRef) -> Outcome<()> {
         return Err(bad());
     }
     Ok(())
-}
-
-// Day numbers for UTC Gregorian dates, used only after the wire timestamp validator.
-pub(crate) fn millis(input: &str) -> Outcome<i64> {
-    Timestamp::try_from_text(input)?;
-    let number = |a: usize, b: usize| input[a..b].parse::<i64>().map_err(|_| bad());
-    let year = number(0, 4)?;
-    let month = number(5, 7)?;
-    let y = year - i64::from(month <= 2);
-    let m = if month > 2 { month - 3 } else { month + 9 };
-    let day = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + number(8, 10)?;
-    Ok(
-        ((day * 24 + number(11, 13)?) * 60 + number(14, 16)?) * 60000
-            + number(17, 19)? * 1000
-            + number(20, 23)?,
-    )
 }
 
 /// Canonical action to submit as N04 proposal content before its council and exact approval.

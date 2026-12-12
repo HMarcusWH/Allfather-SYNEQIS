@@ -97,3 +97,43 @@ For a digest-only test, use connection `pilot`, event ID `"1" * 64`, source rece
 | 409 | Compare the stored decision, source digest and external ID. Resolve the discrepancy before resuming. |
 | 429, 503 | Honor `Retry-After` in seconds, bound the retry count and retain the prior checkpoint. For `SOURCE_REQUIRES_SYNC`, ask the operator to refresh the source. |
 | No reply | Retry from the last durable state using identical receipt fields. |
+
+Keep the last durable cursor on any error. For HTTP 503, distinguish these
+bounded service codes before deciding whether another attempt is useful.
+
+| Code | Recovery |
+| --- | --- |
+| `SOURCE_REQUIRES_SYNC` | Refresh the verified source with the operator's sync or bounded watch command. |
+| `RECEIPT_REQUIRES_RECOVERY` | Stop delivery. Audit the exchange and reconcile its receipt history against the retained client cut before replay. |
+| `STORE_UNAVAILABLE` | Check local availability, then retry with the same bytes within the operating budget. |
+| Any other response | Retain the status only. Never echo the response body into diagnostics. |
+
+The OpenAPI schema checks a single event. For a reviewed observation with
+three passing controls, a `RELIANCE` event can use `LOCAL_REVIEW_ONLY`.
+Changing only the disposition to `UNDECIDED` is invalid. A `REVIEW` event
+with `CHALLENGED` review may use `CHALLENGED` reliance. Changing it to
+`LOCAL_REVIEW_ONLY` is invalid. Validate the event digest and prior history
+separately, including corrections, previous owner approval and withdrawal.
+The contract tests compare both validators over 360 combinations with the
+optional Draft 2020-12 validator.
+
+## Operator checks
+
+Run `syneqis-exchange-api audit --state "$STATE" --receipt-alert-seconds 300`
+or supply the same threshold to `report`. The example threshold is local to
+the invocation. Set the actual limit with the service owners. A delivery
+remains outstanding until its first final receipt, including a refusal. Audit
+computes the oldest pending age and maximum receipt delay in seconds across
+the entire feed. The HTML view checks the same evidence and displays only
+the newest 200 rows. A failed check publishes no report.
+
+The grants are the intended connection list for a source. Each sync returns
+the processed position, eligible count, new publications and outstanding
+eligible events per destination. `CURRENT` means a verified retry,
+`EXCLUDED` means no matching scope, and `PAUSED` means a matching destination
+is inactive. With no active grants the sync stops. After a rotation, review
+or correction, run sync again or keep a bounded watch running. Audit lists
+the lagging source positions, including a newly authorized connection.
+At 65,536 feed positions stop publication and retain the closed history.
+The writer refuses an overflowing transaction in full. There is no automatic
+segment rollover or partner-originated evidence write in v1.

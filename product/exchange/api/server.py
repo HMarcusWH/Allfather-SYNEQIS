@@ -212,6 +212,8 @@ def command():
         if action=="watch":
             cmd.add_argument("--cycles",type=int,default=60)
             cmd.add_argument("--interval",type=int,default=10)
+        if action in ("audit", "report"):
+            cmd.add_argument("--receipt-alert-seconds", type=int, help="Alert on oldest pending delivery at this age")
         if action=="report":
             cmd.add_argument("--connection",required=True)
             cmd.add_argument("--out",type=Path,required=True)
@@ -236,10 +238,10 @@ def run(args):
             scope = (args.tenant,args.workspace,args.audience,args.source,args.max_age)
         return store.issue(state,args.connection,args.token_file,args.ttl,scope)
     if args.action in ("status","audit"):
-        return store.inspect(state,args.action=="audit")
+        return store.inspect(state,args.action=="audit",getattr(args,"receipt_alert_seconds",None))
     if args.action=="report":
         from report import render
-        return render(state,args.connection,args.out)
+        return render(state,args.connection,args.out,args.receipt_alert_seconds)
     if args.action=="sync":
         return sync(state,args.source,args.inbox)
     if args.action=="watch":

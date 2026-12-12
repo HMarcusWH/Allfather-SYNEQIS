@@ -43,3 +43,31 @@ order as a canonical JSON array and keep an independent SHA-256 commitment
 to that complete array. The owner can retrieve the original receipt for a marked activation with
 `arbiter_policy_activation_receipt`. A legacy proposal time alone cannot
 establish activation. Missing receipts leave that history unobserved.
+
+## Submit a proposal that depends on a selected configuration
+
+Use `LocalAuthority::submit_configured_proposal` or the authenticated
+`operator-decision` operation `SUBMIT_CONFIGURED_PROPOSAL`. Supply the usual
+proposal arguments plus a closed `configuration_use` object.
+
+| Field | Value |
+| --- | --- |
+| `slot` | The scoped slot used to prepare the proposal |
+| `selection_sha256` | The original selection receipt digest |
+| `configuration_sha256`, `prompt_sha256`, `provider_sha256`, `contract_schema_sha256` | SHA-256 of each exact input byte string |
+
+The writer checks both `proposal.submit` and `adaptation.read` for the same
+session and timestamp. The writer also rechecks the mission, current agent
+contract, evidence, selected history and four digests within that transaction.
+The resulting `syneqis-decision-command/v2` envelope contains a
+`syneqis-configuration-use/v1` record with the original submission position.
+The outer envelope supplies the source, tenant and workspace. The action
+bytes remain the proposal body. Keep the returned `proposal_basis_sha256`,
+the submission digest and the final decision ledger checkpoint independently.
+
+An exact retry checks the original selection at the original position and
+returns the same submission digest. A new proposal uses the current selection.
+Restoring the same candidate appends a new selection with its own digest.
+Ordinary `SUBMIT_PROPOSAL` commands retain their v1 shape and have no declared
+configuration binding. Choose the configured operation for every decision
+that depends on the local slot.

@@ -17,9 +17,13 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 INSTALLED = HERE.name == "bin"
 SHARE = HERE.parent / "share/syneqis/track-a" if INSTALLED else HERE
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(SHARE))
+import profiles
+
 BIN = HERE if INSTALLED else Path(os.environ.get(
     "SYNEQIS_BIN_DIR", HERE.parents[2] / "target/x86_64-unknown-linux-gnu/release")).resolve()
-PROFILE = "cdba36a0ce7db24eb76167081093da6a813d0b924270bb03f2ee4eb12bfedc88"
+PROFILE = profiles.PILOT
 ROLES = {"grant", "owner", "lifecycle", "ledger", "observer", "review"}
 IDS = {"REQUEST": "RQ-017", "CHECKPOINT": "CK-1", "DISPATCH_CLAIM": "CL-1",
        "ATTEMPT_RESERVATION": "AT-1", "MOCK_OBSERVATION": "MO-1", "OUTCOME": "OUT-1"}
@@ -96,14 +100,24 @@ def verify_wire(journal, profile, case, request_ref):
     return sorted(records, key=lambda row: int(row["position"]))
 
 
-def replay(packet, anchors, profile):
+def replay(packet, anchors, profile, expected_profile=PROFILE):
+    selected = profile.get("selection")
+    extra = {"execution"} if selected else set()
+    version = "2" if selected else "1"
     require(set(packet) == {"schema", "id", "scenario", "profile", "request", "journal",
-                            "witnesses", "withheld"}, "PACKET")
-    require(set(anchors) == {"schema", "id", "scenario", "profile", "journal", "request", "roots"}, "ANCHORS")
-    require(packet["schema"] == "track-a/execution/1" and anchors["schema"] == "track-a/anchors/1",
-            "VERSION")
+                            "witnesses", "withheld"} | extra, "PACKET")
+    require(set(anchors) == {"schema", "id", "scenario", "profile", "journal",
+                             "request", "roots"} | extra, "ANCHORS")
+    require(packet["schema"] == "track-a/execution/" + version
+            and anchors["schema"] == "track-a/anchors/" + version, "VERSION")
     require(re.fullmatch(r"[a-z][a-z0-9-]{0,47}", packet["id"]), "CASE_ID")
-    require(digest(profile) == packet["profile"] == PROFILE, "PROFILE")
+    require(digest(profile) == packet["profile"] == expected_profile, "PROFILE")
+    execution = profiles.execution(profile, packet["id"], packet["scenario"])
+    if selected:
+        instance = packet["execution"]
+        require(set(instance) == {"id", "instance"} and instance["id"] == execution
+                and re.fullmatch("[0-9a-f]{32}", instance["instance"])
+                and digest(instance) == anchors["execution"], "EXECUTION")
     for key in ("id", "scenario", "profile"):
         same(packet[key], anchors[key], "CONTEXT")
     for key in ("request", "journal"):
@@ -159,6 +173,8 @@ def replay(packet, anchors, profile):
                  case["revoke"] != "BEFORE_CHECK")
     require(effective == bool(case["calls"]), "UNEXPECTED_AUTHORITY")
     kinds = list(IDS) if effective else ["REQUEST", "CHECKPOINT", "OUTCOME"]
+    if selected:
+        same(kinds, selected["events"][packet["scenario"]], "EXPECTED_POPULATION")
     same([r["record_kind"] for r in records], kinds, "POPULATION")
     stages = ["REQUEST", "SCOPE_CHECK", "CLAIM", "RESERVE", "MOCK", "ACCEPT"] if effective else [
         "REQUEST", "SCOPE_CHECK", "SCOPE_CHECK"]
@@ -237,11 +253,17 @@ def replay(packet, anchors, profile):
         context = {"entity": profile["entity"], "edition": profile["edition"], "control": code,
                    "scope": packet["journal"]["manifest"]["scope"], "test": rule["test"],
                    "anchors": digest(anchors), "checker": checker_pin,
-                   "role": rule["role"], "policy": PROFILE, "case": packet["id"], "evidence": digest(packet)}
+                   "role": rule["role"], "policy": expected_profile,
+                   "case": packet["id"], "evidence": digest(packet)}
+        if selected:
+            context.update(issuer=selected["issuer"], version=selected["version"], execution=execution,
+                           instance=instance["instance"], purpose=profile["purpose"],
+                           expires_at=selected["evidence_expires_at"],
+                           selector=hashlib.sha256(Path(profiles.__file__).read_bytes()).hexdigest())
         controls[code] = {"claim": digest(context), "binding": context, "gaps": missing,
                           "sufficiency": "INCOMPLETE" if missing else "SUFFICIENT",
                           "behavior": "UNKNOWN" if missing else "PASS" if verdicts[code] else "FAIL"}
-    return {"schema": "track-a/receipt/1", "checker": checker_pin,
+    receipt = {"schema": "track-a/receipt/" + version, "checker": checker_pin,
             "id": packet["id"], "scenario": packet["scenario"], "integrity": "VERIFIED",
             "source_witnesses": {key: gaps.get(key, "VERIFIED") for key in sorted(ROLES)},
             "packet": digest(packet), "anchors": digest(anchors), "controls": controls,
@@ -249,6 +271,11 @@ def replay(packet, anchors, profile):
                             "reason": result["reason_code"], "ledger_head": previous},
             "intake": "PENDING" if gaps else "RECEIVED", "partner_assessment": "NOT_ASSESSED",
             "retention": "UNOBSERVED", "authority_granted": False, "reliance": "UNDECIDED"}
+    if selected:
+        receipt["governance"] = {"submitter": selected["submitter"], "reviewers": selected["reviewers"],
+                                 "authority": selected["authorities"][request["workspace"]],
+                                 "expires_at": selected["evidence_expires_at"]}
+    return receipt
 
 
 def main():
@@ -257,11 +284,16 @@ def main():
     parser.add_argument("--anchors", type=Path, required=True)
     parser.add_argument("--anchor-sha256", required=True)
     parser.add_argument("--profile-sha256", required=True)
+    parser.add_argument("--profile", type=Path)
+    parser.add_argument("--issuer")
     args = parser.parse_args()
     try:
         anchors = read(args.anchors, 32768)
-        require(digest(anchors) == args.anchor_sha256 and args.profile_sha256 == PROFILE, "PIN")
-        receipt = replay(read(args.packet), anchors, read(SHARE / "profile.json", 32768))
+        require(digest(anchors) == args.anchor_sha256, "PIN")
+        if args.profile is None:
+            require(args.profile_sha256 == PROFILE, "PIN")
+        profile = profiles.load(args.profile, args.profile_sha256, args.issuer)
+        receipt = replay(read(args.packet), anchors, profile, args.profile_sha256)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
             RecursionError, OverflowError, subprocess.SubprocessError) as error:
         print(json.dumps({"integrity": "REJECTED", "code": str(error) if

@@ -909,3 +909,61 @@ fn an_approved_future_observation_stays_pending_without_reading_it_into_a_captur
     );
     assert_no_capture(&f);
 }
+
+#[test]
+fn competition_command_selects_one_approved_occurrence_and_resumes_after_capture() {
+    let data = ok(syneqis_competition::observation_bytes("example-company",
+        &BTreeMap::from([("offering".into(), "Standard".into())])));
+    let mut f = fixture_with_evidence(&data, true, |_, _| {});
+    let human = issue(&mut f.db, "human");
+    let plan = ok(approved_recurring_schedule(&mut f.db, &f.path, &f.users, &human, &f.mission));
+    let scope = &f.mission.scope;
+    let owner = &f.users.producer.secret;
+    assert_eq!(ok(f.db.monitor(owner, scope, Command::Register {
+        request: &plan.request, action: &plan.action,
+    })).reason, "SCHEDULE_REGISTERED");
+    let competition = f.directory.join("competition.sqlite3");
+    let file = f.directory.join("occurrence.json");
+    let run = |index| {
+        let body = object([
+            ("schema", text("syneqis-competition-command/v2")),
+            ("operation", text("CAPTURE_OCCURRENCE")),
+            ("scope", object([
+                ("source_system", text(scope.source_system.as_str())),
+                ("tenant", text(scope.tenant.as_str())),
+                ("workspace", text(scope.workspace.as_ref().unwrap().as_str())),
+            ])),
+            ("occurrence", Value::Integer(index)),
+            ("request_sha256", text(&hex(plan.request.as_bytes()))),
+            ("expected_predecessor_sha256", Value::Null),
+        ]);
+        let bytes = ok(WireV1::canonical_wire(&body, &limits()));
+        std::fs::write(&file, &bytes).unwrap();
+        let flags = ["--authority-db".into(), f.path.to_str().unwrap().into(),
+            "--competition-db".into(), competition.to_str().unwrap().into(),
+            "--command".into(), file.to_str().unwrap().into(),
+            "--command-sha256".into(), hex(RawDigest::of(&bytes).as_bytes())];
+        let result = ok(crate::observe_competition::execute(&flags, owner));
+        let Value::Object(fields) = ok(WireV1::parse_strict(&result.stdout_json.unwrap(), &limits()))
+            else { panic!("missing competition result") };
+        fields
+    };
+    for (index, why) in [(1, "OCCURRENCE_EXPIRED"), (3, "NOT_DUE"), (4, "UNKNOWN_OCCURRENCE")] {
+        assert!(matches!(&run(index)["reason"], Value::Text(reason) if reason == why));
+        assert!(!competition.exists());
+    }
+    let finding = ok(f.db.monitor(owner, scope, Command::TickOccurrence {
+        request: &plan.request, occurrence: 2,
+    }));
+    let pin = hex(finding.capture_sha256.unwrap().as_bytes());
+    for reason in ["OBSERVATION_RECORDED", "OBSERVATION_REPLAYED"] {
+        let fields = run(2);
+        assert!(matches!(&fields["reason"], Value::Text(why) if why == reason));
+        assert!(matches!(&fields["capture_reason"], Value::Text(why) if why == "ALREADY_CAPTURED"));
+        assert!(matches!(&fields["occurrence"], Value::Integer(2)));
+        for key in ["capture_sha256", "stored_capture_sha256"] {
+            assert!(matches!(&fields[key], Value::Text(digest) if digest == &pin));
+        }
+        assert!(matches!(&fields["signal_sha256"], Value::Null));
+    }
+}

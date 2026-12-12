@@ -6,7 +6,7 @@ use syneqis_identity::local::adjudication::{
     Assessment, Command, Finding, PinnedProposal, Recommendation, RecordKind,
 };
 use syneqis_identity::local::admission::{
-    Citation, EvidenceInput, MissionSpec, ProposalInput, ProposalProfile, MAX_EVIDENCE_BYTES,
+    Citation, ConfigurationUse, EvidenceInput, MissionSpec, ProposalInput, ProposalProfile, MAX_EVIDENCE_BYTES,
 };
 use syneqis_identity::local::inspection::ReadOutcome;
 use syneqis_identity::local::registry::ContractProfile;
@@ -268,8 +268,19 @@ pub(super) fn review(
     db: &mut LocalAuthority,
     users: &Operators,
     mission: &Mission,
+    note: (&str, &[u8], &str),
+    recommendation: Recommendation,
+) -> Outcome<Reviewed> {
+    review_with_configuration(db, users, mission, note, recommendation, None)
+}
+
+pub(super) fn review_with_configuration(
+    db: &mut LocalAuthority,
+    users: &Operators,
+    mission: &Mission,
     (id, content, rationale): (&str, &[u8], &str),
     recommendation: Recommendation,
+    usage: Option<ConfigurationUse<'_>>,
 ) -> Outcome<Reviewed> {
     let id = ProposalId::parse(id)?;
     let scope = &mission.scope;
@@ -287,7 +298,11 @@ pub(super) fn review(
         content,
         evidence: &[citation],
     };
-    let submission = db.submit_proposal(&users.producer.secret, scope, &input)?;
+    let submission = if let Some(usage) = usage {
+        db.submit_configured_proposal(&users.producer.secret, scope, &input, usage)?
+    } else {
+        db.submit_proposal(&users.producer.secret, scope, &input)?
+    };
     let proposal_pin = require_digest(submission.digest)?;
     let proposal = PinnedProposal {
         id: &id,

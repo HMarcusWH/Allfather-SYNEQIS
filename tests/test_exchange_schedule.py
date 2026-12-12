@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,204 @@ class Schedule(unittest.TestCase):
         self.assertEqual(self.cli("run", expected=10)["alerts"], ["first"])
         self.assertEqual(self.status()["state"], "RECONCILE")
         self.assertFalse((self.queue / "batches/first").exists())
+
+    def test_submit_exit_at_every_publication_boundary_and_closed_transfer(self):
+        estate = self.root / "estate"
+        estate.mkdir(mode=0o700)
+        self.queue = estate / "queue"
+        api, custody = BIN / "syneqis-exchange-api", BIN / "syneqis-exchange-custody"
+        state, archive = estate / "api", self.root / "backup"
+
+        def command(tool, *args):
+            return json.loads(subprocess.check_output([sys.executable, "-IB", tool, *args], timeout=60))
+
+        pin = hashlib.sha256((BIN.parent / "install-manifest.json").read_bytes()).hexdigest()
+        command(api, "init", "--state", state, "--manifest-sha256", pin)
+        command(api, "authorize", "--state", state, "--connection", "reader",
+                "--tenant", "tenant-a", "--workspace", "lab-a", "--audience", "review-lab",
+                "--source", "before", "--source", "after", "--source", "commit",
+                "--token-file", self.root / "token")
+        self.cli("init", "--api-state", state)
+        script = """
+from contextlib import contextmanager
+import os,runpy,sys
+entry = runpy.run_path(sys.argv[1])["main"]
+g = entry.__globals__
+publish, transaction, when = g["publish_plan"], g["transaction"], sys.argv[2]
+def abrupt(*args):
+    if when == "before": os._exit(71)
+    publish(*args)
+    if when == "after": os._exit(71)
+@contextmanager
+def interrupted(db):
+    with transaction(db):
+        yield
+        os._exit(71)
+g.update(publish_plan=abrupt, transaction=interrupted)
+del sys.argv[1:3]
+entry()
+"""
+        for name in ("before", "after", "commit"):
+            plan = self.root / "plan"
+            plan.write_text(json.dumps({"schema": "track-a/plan/1", "jobs": [
+                {"id": name, "scenario": "allow", "withhold": []}]}))
+            pin = hashlib.sha256(plan.read_bytes()).hexdigest()
+            args = ["--name", name, "--plan", plan, "--plan-sha256", pin]
+            result = subprocess.run([sys.executable, "-IB", "-c", script, WORKER, name,
+                                     "submit", "--queue", self.queue, *args], timeout=30)
+            self.assertEqual(result.returncode, 71)
+            self.cli("submit", *args)
+            self.cli("submit", *args)
+        plans = list((self.queue / "plans").iterdir())
+        self.assertEqual(len(plans), 3)
+        self.assertEqual([p.stat().st_nlink for p in plans], [1, 1, 1])
+        self.assertEqual([r["state"] for r in self.cli("run")["batches"]], ["DONE"] * 3)
+        self.cli("stop")
+        for path in estate.rglob("source.sqlite"):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+        manifest = command(custody, "backup", "--closed", "--root", estate, "--out", archive)
+        restored = self.root / "restored"
+        outcome = command(custody, "restore", "--closed", "--archive", archive,
+                          "--out", restored, "--sha256", manifest["manifest_sha256"])
+        self.assertEqual(outcome["track_stores"], 3)
+        # Independently damage each staged copy. The queue and API must refer
+        # to the same physical batch, not just some history in the estate.
+        for fault in ("job", "attempt", "swap", "missing", "rename", "link"):
+            with self.subTest(fault=fault):
+                changed = self.root / fault
+                shutil.copytree(restored, changed)
+                queue = changed / "queue"
+                batch = queue / "batches/before"
+                if fault == "swap":
+                    batch.rename(queue / "save")
+                    (queue / "batches/after").rename(batch)
+                    (queue / "save").rename(queue / "batches/after")
+                elif fault == "missing":
+                    shutil.rmtree(batch)
+                elif fault == "link":
+                    (self.root / "extra-link").hardlink_to(queue / "plans/before.json")
+                else:
+                    with closing(sqlite3.connect(queue / "queue.sqlite")) as db, db:
+                        db.execute({"job": "DELETE FROM jobs WHERE id='before'",
+                                    "attempt": "DELETE FROM attempts WHERE batch='before' AND phase='SYNC'",
+                                    "rename": "UPDATE batches SET name='new' WHERE name='before'"}[fault])
+                target = self.root / "refused"
+                proc = subprocess.run([sys.executable, "-IB", custody, "backup", "--closed",
+                                       "--root", changed, "--out", target], capture_output=True, timeout=60)
+                self.assertEqual(proc.returncode, 20)
+                self.assertFalse(target.exists())
+
+    def test_admission_accounts_for_jobs_and_actual_closed_bytes(self):
+        self.cli("init", "--capacity", "4096")
+        plan = self.root / "plan"
+        def submit(name, count):
+            jobs = [{"id": f"{name}-{i}", "scenario": "allow", "withhold": []} for i in range(count)]
+            plan.write_text(json.dumps({"schema": "track-a/plan/1", "jobs": jobs}))
+            pin = hashlib.sha256(plan.read_bytes()).hexdigest()
+            preview = self.cli("preflight", "--plan", plan, "--plan-sha256", pin)["proposal"]
+            self.assertEqual(preview["within_recovery_budget"], name in ("a", "b", "c", "d"))
+            self.assertEqual(preview["jobs"], count)
+            self.assertFalse((self.queue / "plans" / (name + ".json")).exists())
+            return subprocess.run([sys.executable, "-IB", WORKER, "submit", "--queue", self.queue,
+                                   "--name", name, "--plan", plan, "--plan-sha256", pin],
+                                  capture_output=True, timeout=30)
+        for name in ("a", "b", "c", "d"):
+            self.assertEqual(submit(name, 32).returncode, 0)
+        budget = self.cli("status")["recovery"]
+        self.assertGreater(budget["entries_remaining"], 0)
+        self.assertGreater(budget["bytes_remaining"], 0)
+        for name, count in (("e", 32), ("f", 1)):
+            if name == "f":
+                with (self.queue / "large.sqlite").open("wb") as fp:
+                    fp.truncate(64 << 20)
+            rejected = submit(name, count)
+            self.assertEqual(rejected.returncode, 1)
+            self.assertIn(b"closed recovery capacity exceeded", rejected.stderr)
+            self.assertFalse((self.queue / "plans" / (name + ".json")).exists())
+        self.assertEqual(len(self.cli("status")["batches"]), 4)
+        self.assertFalse(any((self.queue / "batches").iterdir()))
+
+    def test_close_interrupted_capture_never_redispatches_any_job(self):
+        # The child actually captures job one. Fail before job two's ticket
+        # and again while observing job two's native callback.
+        script = """
+import runpy,sys
+entry = runpy.run_path(sys.argv[1])["main"]
+g = entry.__globals__
+write, observe, boundary = g["write"], g["observe"], sys.argv[2]
+def interrupted(path, value):
+    if boundary == "before" and path.name == "two.json":
+        raise ValueError("before second reservation")
+    write(path, value)
+def fail_callback(store, query):
+    if store.parent.name == "two" and "ATTEMPT_RESERVATION" in query:
+        raise ValueError("during callback")
+    return observe(store, query)
+g.update(write=interrupted, observe=fail_callback)
+del sys.argv[1:3]
+try:
+    entry()
+except ValueError:
+    sys.exit(71)
+"""
+        for boundary in ("before", "callback"):
+            with self.subTest(boundary=boundary):
+                estate = self.root / boundary
+                estate.mkdir(mode=0o700)
+                self.queue = estate / "queue"
+                api = BIN / "syneqis-exchange-api"
+                manifest = hashlib.sha256((BIN.parent / "install-manifest.json").read_bytes()).hexdigest()
+                subprocess.run([sys.executable, "-IB", api, "init", "--state", estate / "api",
+                                "--manifest-sha256", manifest], check=True, capture_output=True, timeout=60)
+                self.cli("init", "--api-state", estate / "api")
+                plan = self.root / "plan"
+                jobs = [{"id": name, "scenario": "allow", "withhold": []}
+                        for name in ("one", "two", "three")]
+                plan.write_text(json.dumps({"schema": "track-a/plan/1", "jobs": jobs}))
+                pin = hashlib.sha256(plan.read_bytes()).hexdigest()
+                self.cli("submit", "--name", "first", "--plan", plan, "--plan-sha256", pin)
+                with closing(sqlite3.connect(self.queue / "queue.sqlite")) as db:
+                    db.row_factory = sqlite3.Row
+                    self.assertEqual(worker.claim(self.queue, db)["attempt"], 1)
+                work = self.queue / "batches/first"
+                proc = subprocess.run([sys.executable, "-IB", "-c", script, BIN / "syneqis-track-a",
+                                       boundary, "run", "--work", work, "--plan", plan,
+                                       "--plan-sha256", pin], timeout=60)
+                self.assertEqual(proc.returncode, 71)
+                first = (work / "one/observed.json").read_bytes()
+                self.assertEqual(self.cli("run", expected=10)["batches"][0]["state"], "RECONCILE")
+                args = ["--name", "first", "--plan-sha256"]
+                self.cli("close", *args, pin, expected=1)
+                self.cli("stop")
+                self.cli("close", *args, "0" * 64, expected=1)
+                closed = self.cli("close", *args, pin)["batches"][0]
+                self.assertEqual(closed["state"], "CLOSED")
+                self.assertEqual([d["status"] for d in closed["closure"]["decisions"]],
+                                 ["OBSERVATION_RETAINED",
+                                  "UNCERTAIN_HELD" if boundary == "callback" else "NO_RESERVATION_HELD",
+                                  "NO_RESERVATION_HELD"])
+                self.cli("resume")
+                self.cli("release", "--name", "first", expected=1)
+                self.cli("reconcile", *args, pin, expected=1)
+                self.assertEqual(self.cli("run", expected=10)["batches"][0]["attempt"], 1)
+                self.assertEqual(first, (work / "one/observed.json").read_bytes())
+                self.assertFalse((work / "three").exists())
+                self.cli("stop")
+                for path in estate.rglob("source.sqlite"):
+                    with closing(sqlite3.connect(path)) as db:
+                        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+                custody = BIN / "syneqis-exchange-custody"
+                archive = self.root / (boundary + "-backup")
+                receipt = json.loads(subprocess.check_output([sys.executable, "-IB", custody, "backup",
+                    "--closed", "--root", estate, "--out", archive], timeout=60))
+                self.assertEqual((receipt["closed_batches"], receipt["track_stores"]), (1, 0))
+                restored = self.root / (boundary + "-restored")
+                subprocess.run([sys.executable, "-IB", custody, "restore", "--closed", "--archive", archive,
+                                "--out", restored, "--sha256", receipt["manifest_sha256"]],
+                               check=True, capture_output=True, timeout=60)
+                self.queue = restored / "queue"
+                self.assertEqual(self.status()["closure"], closed["closure"])
 
     def interrupt(self):
         self.cli("init", "--retry-seconds", "30")

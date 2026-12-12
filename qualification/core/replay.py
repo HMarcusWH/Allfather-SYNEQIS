@@ -20,6 +20,10 @@ EXPECTED = {"allow": (1, 1, "ACCEPTED"), "refuse": (0, 0, "REFUSED"),
             "missing-review": (1, 1, "ACCEPTED")}
 
 
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
 def replay(install, manifest_pin):
     raw = (install / "install-manifest.json").read_bytes()
     require(sha256(raw) == manifest_pin, "installation pin mismatch")
@@ -50,15 +54,28 @@ def replay(install, manifest_pin):
             replayed = subprocess.run([*verify, packet], capture_output=True, timeout=30)
             require(replayed.returncode == (10 if label == "missing-review" else 0)
                     and json.loads(replayed.stdout) == rec, "detached replay disagreement")
+            # Hold the original anchors fixed first. Then change exactly one
+            # synthetic anchor so the second probe reaches the request check.
+            altered = packet.with_name("changed.json")
+            value = json.loads(packet.read_bytes())
+            value["request"]["configuration"] = "different"
+            altered.write_bytes(canonical(value))
+            changed = json.loads(anchor.read_bytes())
+            changed["request"] = sha256(canonical(value["request"]))
+            repinned = anchor.with_name("changed-anchors.json")
+            repinned.write_bytes(canonical(changed))
+            refusals = []
+            for pins, reason in ((anchor, "ANCHOR"), (repinned, "REQUEST_BINDING")):
+                refused = subprocess.run([checker, "--anchors", pins, "--anchor-sha256",
+                                          sha256(pins.read_bytes()), "--profile-sha256", profile_digest,
+                                          "--packet", altered], capture_output=True, timeout=30)
+                require(refused.returncode == 20 and json.loads(refused.stdout) ==
+                        {"integrity": "REJECTED", "code": reason}, f"{label} expected {reason}")
+                refusals.append({"code": reason, "exit": refused.returncode,
+                                 "anchors_sha256": sha256(pins.read_bytes())})
             observations.append({"id":label, "receipt_sha256":row["receipt_sha256"], "expected":expected,
-                                 "ack_sha256":row["ack_sha256"], "detached_exit":replayed.returncode})
-        altered = root / "changed.json"
-        value = json.loads(packet.read_bytes())
-        value["request"]["configuration"] = "different"
-        altered.write_text(json.dumps(value))
-        refused = subprocess.run([*verify, altered], capture_output=True, timeout=30)
-        require(refused.returncode == 20 and json.loads(refused.stdout)["integrity"] == "REJECTED",
-                "altered packet accepted")
+                                 "ack_sha256":row["ack_sha256"], "detached_exit":replayed.returncode,
+                                 "refusals": refusals})
     check_tree(install, manifest)
     return {"schema":"track-a/public-replay/1", "commit":manifest["commit"], "tree":manifest["tree"],
             "manifest_sha256":manifest_pin, "observations":observations, "altered_packet":"REJECTED",
