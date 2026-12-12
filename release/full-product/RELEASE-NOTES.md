@@ -2,6 +2,12 @@
 
 Use this Linux x86-64 build to trace evidence through a local decision, inspect the resulting records and replay the outcome. The examples run with synthetic data and no connection to earlier Allfather services.
 
+## Partner exchange API v1
+
+Run `bin/syneqis-exchange-replay` following `share/syneqis/exchange-api/README.md`. The local service exposes a connection-scoped evidence feed and idempotent delivery receipts. The example uses two workspaces, a correction, a challenge and a restart. The distribution includes the OpenAPI contract, resumable client, bounded worker, local HTML report and closed-store recovery commands. The listener remains local to the synthetic installation. Partner assessment and live service operation require separate acceptance.
+
+The verifier tests now cover 4,096 records across four bounded packages and refusal above the single-manifest size limit. The RFSA witness can bind six bounded observations to the installation and host for byte-exact review replay. Independent review and qualification remain open.
+
 ## Track A development candidate
 
 The offline pilot captures the historical grant, callback, attempt cost, outcome and required review. Run `bin/syneqis-track-a demo --work "$work/track-a"` with an existing private work directory. Open `$work/track-a/review.html`. See `share/syneqis/track-a/README.md` for detached verification, local delivery and corrections.

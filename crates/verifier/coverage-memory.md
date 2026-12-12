@@ -39,3 +39,24 @@ for size in 1 32 1024 4096; do
     done
 done
 ```
+
+## Capturing 4,096 distinct records
+
+The single-package measurement above exercises a large expectation set. A separate regression exercises **4,096 captured versions** in four synthetic packages. Each package holds 1,024 distinct request records, uses a separate bundle ID and commits to its own expected set. The test captures each directory with the v1 reader, queries records in reverse version order and checks all six ordered coverage lists against linear lookup. For each package the canonical receipt bytes must match and its digest must be distinct from the other three.
+
+The output represents four separate unverified receipts. The test does not combine them into a single assurance decision or establish partner acceptance.
+
+The v1 reader counts the manifest toward the 4,096-file limit. The object ceiling also applies independently. The regression collects the actual member descriptors and confirms that encoding them in one manifest returns `Limit`. A second test isolates the byte ceiling by padding the same valid one-member manifest with JSON whitespace. Capture succeeds at 1,048,576 bytes and returns `Limit` at 1,048,577 bytes.
+
+Run the two tests separately from the workspace root on Linux.
+
+```bash
+set -euo pipefail
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0
+for test in four_packages_cover_4096_distinct_versions capture_enforces_inclusive_manifest_byte_ceiling; do
+    cargo +1.85.1 test -p syneqis-verifier --lib --frozen --offline \
+        --target x86_64-unknown-linux-gnu -j1 -- "coverage::tests::$test" --exact --nocapture
+done
+```
+
+One isolated run reported 25,244 KiB peak resident memory for the four-package test. That process runs both lookup paths, retains the identity set and member descriptors, and attempts the over-limit encoding. Use the earlier table for comparisons between lookup methods.

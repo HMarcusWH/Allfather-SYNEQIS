@@ -8,6 +8,8 @@ Use the guide links in a source checkout. In an extracted distribution, start at
 
 | Task | Command or interface | Installed guide |
 | --- | --- | --- |
+| [Connect an evidence inbox](../product/exchange/api/README.md) and [inspect the contract](../product/exchange/api/openapi.json) | `syneqis-exchange-api`, `syneqis-exchange-client`, `syneqis-exchange-replay` | `exchange-api/` |
+| [Schedule work](../product/exchange/api/scheduling.md) and [restore the exchange](../product/exchange/api/custody.md) | `syneqis-exchange-worker`, `syneqis-exchange-custody` | `exchange-api/` |
 | [Review an agent trace](../product/exchange/native_evidence/README.md) | `syneqis-track-a`, `syneqis-track-a-check`, `syneqis-core-replay` | `track-a/` |
 | [Import, checkpoint and restore exact revisions](installed-development-build.md#import-and-inspect-a-native-revision) | `syneqis-cli record-import`, `record-checkpoint`, `record-restore` | `START-HERE.md` |
 | [Provision an operator](installed-development-build.md#provision-local-operator-authority) and [submit a scoped decision](installed-development-build.md#run-a-scoped-decision-on-owner-provisioned-state) | `syneqis-cli authority-local`, `operator-decision` | `START-HERE.md` |
