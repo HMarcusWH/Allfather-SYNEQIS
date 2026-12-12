@@ -238,6 +238,7 @@ impl ApiA35A356E7C04 for CliV1 {
             Some(("n10-review-demo", args)) => recipient_review_demo::run(args),
             Some(("n10-correction-demo", args)) => recipient_correction_demo::run(args),
             Some(("n10-versioned-recipient-demo", args)) => recipient_version_demo::run(args),
+            Some(("n10-reliance-inspect", args)) => recipient_reliance_demo::inspect(args),
             Some(("n10-reliance-demo", args)) => recipient_reliance_demo::run(args),
             _ => Err(fault(FaultCode::BadArguments)),
         };

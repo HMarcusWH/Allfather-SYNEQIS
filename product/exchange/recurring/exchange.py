@@ -32,7 +32,7 @@ def installed_programs(root, expected_manifest):
     for key in ("commit", "tree"):
         if re.fullmatch(r"[0-9a-f]{40}", manifest[key]) is None:
             raise ExchangeRefusal("Invalid installation identity.")
-    for name in ("syneqis-cli", "syneqis-verifier"):
+    for name in ("syneqis-cli", "syneqis-verifier", "syneqis-evidence-governance"):
         relative = f"bin/{name}"
         program = root / relative
         record = manifest["files"][relative]
@@ -280,6 +280,7 @@ def receive(args, cli, verifier):
                     "checks": {item["check_id"]: item["status"] for item in verdict["checks"]}}
     name = receipt_name(args, args.receipt_sha256)
     receipt = retain(args, name, receipt_bytes)
+    retain(args, name + ".verification", canonical(dict(verification, receipt_sha256=args.receipt_sha256)))
     code, report = dispatch(
         args, cli, "n10-intake" if args.version == "1" else "n10-intake-v2", *scope, *inputs,
         "--db", args.db, "--receipt", receipt, "--receipt-sha256", args.receipt_sha256,
@@ -329,6 +330,91 @@ def reverify(args, observation):
                "proposal_sha256": pin, "handoff": observation}
 
 
+def governed(args, cli, observed, pin, receipt):
+    """Submit recovered bytes or resolve a trust proposal under native I01 authority."""
+    secret = checked_pin(sys.stdin.readline(66).removesuffix("\n"))
+    subject = scope_key(args)["subject"]
+    scope = {k: subject[k] for k in ("source_system", "tenant", "workspace")}
+    common = dict(schema="syneqis-i01-local-request/v1", scope=scope, audience=args.audience,
+                  case_id=args.case_id)
+    if not args.authority.is_file() or (args.command == "resolve" and not args.history.is_file()):
+        raise ExchangeRefusal("Missing native authority or history.")
+    if not args.reason.strip():
+        raise ExchangeRefusal("Provide a reason for the evidence action.")
+
+    def call(action, **fields):
+        packet = canonical(dict(common, session=secret, action=action, **fields))
+        result = subprocess.run([cli.with_name("syneqis-evidence-governance"),
+                                 args.history, args.authority, args.db],
+                                input=packet, capture_output=True, timeout=60, check=False)
+        reply = json.loads(result.stdout, object_pairs_hook=unique_fields)
+        require_observation(reply["schema"] == "syneqis-i01-local-reply/v1" and not result.stderr)
+        body = reply["result"]
+        require_observation(result.returncode == 0 or
+                            (result.returncode == 20 and set(body) == {"error"}))
+        return body
+
+    proposal = None
+    if args.command == "register":
+        action = "REGISTER" if args.predecessor is None else "SUPERSEDE"
+        details = dict(revision=args.version, receipt=receipt, receipt_sha256=pin, expires_at=args.expires_at)
+        reason = args.reason
+    else:
+        proposal = checked_pin(args.proposal_sha256)
+        raw = read_private(custody(args) / f"reverification-{proposal}.json")
+        if sha256(raw) != proposal:
+            raise ExchangeRefusal("Changed proposal.")
+        offered = json.loads(raw)
+        checked = argparse.Namespace(**vars(args), original_sha256=pin,
+                                     successor_sha256=offered["successor_sha256"])
+        if reverify(checked, observed)[1]["proposal_sha256"] != proposal:
+            raise ExchangeRefusal("Proposal no longer matches the conflict.")
+        action = "REVIEW"
+        # Resolving trust does not convert an immutable pending intake into
+        # received evidence. A corrected release needs a fresh review.
+        details = "REVIEW_REQUIRED" if args.decision == "ACCEPT_TRUST" else "GAP"
+        reason = f"{args.decision} {proposal} {args.reason}"
+
+    fields = dict(predecessor=args.predecessor, details=details, reason=reason)
+    command = "local-" + sha256(canonical(dict(common, action=action, **fields)))
+    try:
+        if proposal:
+            before = call("INSPECT")
+            if "error" in before:
+                return 20, dict(state="EXCHANGE_REFUSED", reason=before["error"])
+            head = before["head"]
+            if (not head or head["evidence"]["receipt_sha256"] != pin
+                    or head["evidence"]["intent_id"] != identity(args)
+                    or (head["command_id"] != command and
+                        (head["position"] != args.predecessor or before["expired"]))):
+                return 20, dict(state="EXCHANGE_REFUSED", reason="STALE_OR_DIFFERENT_EVIDENCE")
+        result = call(action, command_id=command, **fields)
+        if "error" in result and result["error"] in {
+            "SCOPE", "IDENTITY", "CONFLICT", "INVALID_TRANSITION", "MISSING_PREREQUISITE",
+            "BAD_ARGUMENTS", "SHAPE", "LIMIT", "ENCODING"
+        }:
+            return 20, dict(state="EXCHANGE_REFUSED", reason=result["error"])
+        position = result["event_position"]
+        event, = call("HISTORY", after=position - 1, limit=1)["events"]
+        evidence = event["evidence"]
+        require_observation(event["position"] == position and event["command_id"] == command
+                            and event["action"] == action and event["reason"] == reason
+                            and event["predecessor"] == args.predecessor
+                            and evidence["intent_id"] == identity(args) and evidence["receipt_sha256"] == pin
+                            and evidence["receipt"] == receipt and evidence["revision"] == args.version
+                            and (not proposal or (event["disposition"] == details
+                                                  and event["actor"] != evidence["submitter"])))
+    except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired, RecursionError):
+        return 30, dict(state="RECONCILE_REQUIRED", command_id=command,
+                        reason="Repeat the exact request to recover its native event.")
+    return 0, dict(state="TRUST_DECISION_RECORDED" if proposal else "EVIDENCE_REGISTERED",
+                   command_id=command, event_position=position, replay=result["replay"],
+                   actor=event["actor"], authority_position=event["authority_position"],
+                   policy_sha256=event["policy_sha256"], receipt_sha256=pin, handoff=observed,
+                   proposal_sha256=proposal, decision=args.decision if proposal else None,
+                   recorded_disposition=event["disposition"], authority_granted=False)
+
+
 def handle(args, cli, verifier):
     scope = ["--audience", args.audience, "--db", args.db]
     if args.command == "receive":
@@ -359,10 +445,12 @@ def handle(args, cli, verifier):
         receipt = retained_receipt(args, pin)
     except (OSError, ValueError):
         report["custody"] = "MISSING_OR_INVALID"
-        if args.command == "recover-receipt":
+        if args.command in ("recover-receipt", "register", "resolve"):
             return 30, dict(report, state="RECEIPT_RECOVERY_REQUIRED")
     else:
         report["custody"] = "RETAINED"
+        if args.command in ("register", "resolve"):
+            return governed(args, cli, observation, pin, receipt)
         if args.command == "recover-receipt":
             report.update(state="RECEIPT_RECOVERED", receipt=receipt, receipt_sha256=pin,
                           receipt_file=receipt_name(args, pin))
@@ -395,6 +483,19 @@ def parse_args():
     recheck = commands.add_parser("reverify")
     recheck.add_argument("--original-sha256", required=True)
     recheck.add_argument("--successor-sha256", required=True)
+    for operation in ("register", "resolve"):
+        cmd = commands.add_parser(operation, help="read one N03 session from standard input")
+        cmd.add_argument("--history", required=True, type=Path)
+        cmd.add_argument("--authority", required=True, type=Path)
+        cmd.add_argument("--case-id", required=True)
+        cmd.add_argument("--receipt-sha256", required=True)
+        cmd.add_argument("--reason", required=True)
+        cmd.add_argument("--predecessor", type=int, required=operation == "resolve")
+        if operation == "register":
+            cmd.add_argument("--expires-at", required=True)
+        else:
+            cmd.add_argument("--proposal-sha256", required=True)
+            cmd.add_argument("--decision", choices=("ACCEPT_TRUST", "REJECT_TRUST"), required=True)
     return parser.parse_args()
 
 

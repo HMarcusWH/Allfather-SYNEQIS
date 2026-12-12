@@ -64,6 +64,37 @@ fn observe(a:&mut RecipientReviewAuthority,secret:&SessionSecret,version:Release
     ])).is_some(){return Err(fault(FaultCode::Conflict));}
     Ok(())
 }
+/// Inspect the latest durable decision cut using a separate N10 credential.
+/// Evaluation is audited in N03. Never initialize or migrate the review ledger here.
+pub(super) fn inspect(args: &[String]) -> Outcome<CliReply> {
+    use syneqis_storage::{SqlValue, SqliteSession};
+    let flags = flag_values(args, &["--db", "--version", "--as-of"])?;
+    let inbox = Path::new(flags["--db"]);
+    let version = match flags["--version"] {
+        "1" => ReleaseVersion::V1,
+        "2" => ReleaseVersion::V2,
+        _ => return Err(fault(FaultCode::BadArguments)),
+    };
+    let secret = super::authority_local::read_session()?;
+    let review = review_db(inbox)?;
+    if !review.is_file() || review.is_symlink() {
+        return Err(missing());
+    }
+    let mut existing = SqliteSession::open_read_only(&review)?;
+    if existing.execute("PRAGMA user_version", &[])? != vec![vec![SqlValue::Integer(4)]] {
+        return Err(fault(FaultCode::Unsupported));
+    }
+    drop(existing);
+    let mut authority = RecipientReviewAuthority::open(inbox)?;
+    let mut results = BTreeMap::new();
+    observe(&mut authority, &secret, version, None, flags["--as-of"], &mut results, "current")?;
+    let current = results.remove("current").ok_or_else(missing)?;
+    if string(&current, "result")? != "OBSERVED" {
+        return Err(fault(FaultCode::Scope));
+    }
+    success(current)
+}
+
 pub(super) fn run(args:&[String])->Outcome<CliReply>{
     let f=flag_values(args,&["--db","--protect-db","--v1-full","--v1-full-sha256","--v2-full","--v2-full-sha256",
         "--v1-trust","--v1-trust-sha256","--v2-trust","--v2-trust-sha256",

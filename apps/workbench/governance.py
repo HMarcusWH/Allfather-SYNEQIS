@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import secrets
@@ -121,7 +123,90 @@ class NativeSession:
             raise Refusal(403, "The confirmation has changed or belongs to a previous workbench session.") from error
 
 
+def next_review_step(head, expired, verification, acknowledgement, reliance):
+    """Select a human queue only. No observation authorizes an external action."""
+    if head["state"] in {"CHALLENGED", "WITHDRAWN"} or expired:
+        return "HOLD_EVIDENCE"
+    if reliance in {"WITHDRAWN", "STALE"}:
+        return "HOLD_RELIANCE"
+    if head["disposition"] == "GAP":
+        return "RESOLVE_GAP"
+    evidence = head["evidence"]
+    if verification != 0 or evidence["intake_state"] != "RECEIVED" or evidence["evidence_status"] != "VALID":
+        return "REQUEST_CORRECTION"
+    if acknowledgement != "ACKNOWLEDGED":
+        return "RECONCILE_DELIVERY"
+    if head["state"] != "REVIEWED" or head["disposition"] != "SUPPORTED_SCOPED":
+        return "REVIEW_EVIDENCE"
+    return "MONITOR_LOCAL_REVIEW" if reliance == "CURRENT_SCOPED" else "INSPECT_RELIANCE"
+
+
+def verification_exit(db, evidence, checks):
+    """Read the scoped verifier observation only when it matches the admitted checks."""
+    root = db.with_name(db.name + ".exchange")
+    name = f'{evidence["intent_id"]}-receipt-{evidence["receipt_sha256"]}.json.verification'
+    try:
+        if root.is_symlink() or not re.fullmatch(r"intent-[0-9a-f]{64}", evidence["intent_id"]):
+            return None
+        with os.fdopen(os.open(root / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                return None
+            value = json.loads(stream.read(4097))
+        expected = 0 if all(value == "VALID" for value in checks.values()) else 10
+        if value == {"receipt_sha256": evidence["receipt_sha256"], "checks": checks, "exit": expected}:
+            return expected
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
 class Governance(NativeSession):
+    def __init__(self, binary, session, reliance_session=None, fixture_at=None):
+        super().__init__(binary, session)
+        self.fixture_at = fixture_at
+        self.cli = NativeSession(binary.with_name("syneqis-cli"), reliance_session)
+
+    def delivery(self, view, head, expired):
+        evidence = head["evidence"]
+        checks = {item["check_id"]: item["status"] for item in evidence["receipt"]["checks"]}
+        db = view.paths[2]
+        verification = verification_exit(db, evidence, checks)
+        ack = reliance = "NOT_INSPECTED"
+        cut = None
+
+        def inspect(command, *args, token=None):
+            if (self.cli.current_binary_pin() != self.cli.binary_pin
+                    or tuple(identity(path) for path in view.paths) != view.store_ids):
+                raise ValueError("Selected store or binary changed")
+            reply = subprocess.run([self.cli.binary, command, "--db", db, "--version", evidence["revision"], *args],
+                                   input=token.encode() if token else b"", check=True, capture_output=True, timeout=30)
+            return json.loads(reply.stdout)
+
+        try:
+            row = inspect("n10-handoff-status", "--audience", view.audience)
+            if (row["audience"] != view.audience or row["intent_id"] != evidence["intent_id"]
+                    or row["receipt_digest"]["hex"] != evidence["receipt_sha256"]
+                    or row["intake_state"] != evidence["intake_state"]):
+                raise ValueError("Different receipt")
+            ack = row["handoff_state"]
+            if self.cli.session and view.audience == "review-full":
+                item = inspect("n10-reliance-inspect", "--as-of", self.fixture_at, token=self.cli.session)
+                if (item["result"] == "OBSERVED" and item["authority_reason"] == "GRANTED"
+                        and item["version"] == evidence["revision"] and item["fixture_at"] == self.fixture_at):
+                    cut = item["cut"]
+                    reliance = item["observation"]["state"]
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            pass
+        return {"Verifier exit": str(verification) if verification is not None else "NOT_OBSERVED",
+                "Coverage": checks["EXPECTED_COVERAGE"], "Intake": evidence["intake_state"],
+                "Local acknowledgement": ack, "Review": head["disposition"] or head["state"],
+                "Local reliance": reliance,
+                "Reliance cut": f"{cut} at {self.fixture_at}" if cut is not None else "NOT_INSPECTED",
+                "Partner assessment": "NOT_ASSESSED",
+                "Next local step": next_review_step(head, expired, verification, ack, reliance)}
+
+
     def call(self, view, action, **fields):
         packet = {"schema": REQUEST_SCHEMA, "session": self.session, "scope": view.scope,
                   "audience": view.audience, "action": action, **fields}

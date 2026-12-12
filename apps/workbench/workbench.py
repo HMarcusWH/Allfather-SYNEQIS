@@ -361,6 +361,7 @@ def case_page(prefix, view, current, events, governance):
         ("Receipt SHA-256", evidence["receipt_sha256"]), ("Evidence binding", evidence["binding_id"]),
         ("Evidence lifetime", "Expired" if current["expired"] else "Current at native read"),
     ))
+    delivery = facts(governance.delivery(view, head, current["expired"]).items())
     receipt = escape(json.dumps(evidence["receipt"], indent=2, sort_keys=True, ensure_ascii=False))
     summary = f"<details><summary>Pinned native receipt</summary><pre>{receipt}</pre></details>"
     actions = ""
@@ -392,7 +393,10 @@ def case_page(prefix, view, current, events, governance):
     if events and events[-1]["position"] < head["position"]:
         more = f'<p><a href="{case}?after={events[-1]["position"]}">Next history page</a></p>'
     history = f'<ul>{"".join(rows)}</ul>' if rows else '<p class="empty">No events on this history page.</p>'
-    return page(prefix, view.title, f'''{head_details}{summary}{actions}
+    return page(prefix, view.title, f'''{head_details}
+<section><h2>Local delivery and reliance</h2>{delivery}
+<p>Independent observations at their recorded cuts. This queue grants no execution authority.</p></section>
+{summary}{actions}
 <section><h2>Native case history</h2>{history}{more}</section>''')
 
 
@@ -722,6 +726,7 @@ def main():
     parser.add_argument("--views", type=Path, required=True)
     parser.add_argument("--history", type=Path, required=True)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--reliance-as-of", help="synthetic N10 clock, reads a second session from standard input")
     parser.add_argument("--governance-session-stdin", action="store_true",
                         help="read the current N03 credential on the local console before serving governed views")
     args = parser.parse_args()
@@ -744,7 +749,18 @@ def main():
             if not HEX.fullmatch(session):
                 raise ValueError("Expected one current N03 session credential.")
             if models.intersection({"governance", "evidence-discovery"}):
-                governance = Governance(resolved_file("syneqis-evidence-governance", args.bin_dir.resolve()), session)
+                reliance_session = None
+                if args.reliance_as_of:
+                    stores = {view.paths[2] for view in views.values()
+                              if isinstance(view, GovernanceView) and view.audience == "review-full"}
+                    if len(stores) != 1:
+                        raise ValueError("Select exactly one full-audience inbox for reliance inspection.")
+                    reliance_session = (getpass.getpass("N10 session: ") if sys.stdin.isatty() else
+                                        sys.stdin.buffer.readline(66).decode("ascii").removesuffix("\n"))
+                    if not HEX.fullmatch(reliance_session):
+                        raise ValueError("Expected one dedicated N10 credential.")
+                governance = Governance(resolved_file("syneqis-evidence-governance", args.bin_dir.resolve()),
+                                        session, reliance_session, args.reliance_as_of)
             if models.intersection({"approval", "approval-queue"}):
                 approval = Approval(resolved_file("syneqis-cli", args.bin_dir.resolve()), session)
         initialize_history(args.history)
