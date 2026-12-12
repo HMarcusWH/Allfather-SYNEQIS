@@ -241,6 +241,66 @@ class EffectObservation(unittest.TestCase):
                         [dict(receipt, after_position=used + 100000)], [dict(receipt, proposed_at=pos + 1)]):
             self.refused(observe(wire(records), changed))
 
+        # A retained owner marker must also match the independent cut.
+        with closing(sqlite3.connect(changed)) as db:
+            marker = db.execute("INSERT INTO authority_evaluations(evaluated_at,generation,policy_digest,"
+                                "source_system,tenant,workspace,permission,reason,matched_roles) "
+                                "SELECT evaluated_at,generation,policy_digest,'demo','synthetic','council-lab',"
+                                "'policy_change.activate','OWNER_ACTIVATED',x'5b5d' FROM authority_evaluations "
+                                "ORDER BY position DESC LIMIT 1").lastrowid
+            db.commit()
+        self.refused(observe(wire([receipt]), changed))
+        verified = observe(wire([dict(receipt, after_position=marker - 1)]), changed)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_detached_segment_pin_covers_exact_tail(self):
+        history = self.report["history"]
+        parent = hashlib.sha256(b"syneqis-decision-segments/v1/genesis").digest()
+        previous = hashlib.sha256(b"syneqis-synthetic-decision-ledger/v1/genesis").digest()
+        start = b"syneqis-decision-segment/v1\0" + parent + (1).to_bytes(8, "big")
+        root = hashlib.sha256(start + history["sequence"].to_bytes(8, "big") +
+                              previous + bytes.fromhex(history["tip"])).hexdigest()
+        valid = self.observe(**{"segment-root-sha256": root})
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.assertEqual(json.loads(valid.stdout)["ledger_segments_sha256"], [root])
+        self.refused(self.observe(**{"segment-root-sha256": history["tip"]}))
+
+    def test_segment_join_across_unrelated_ledger_events(self):
+        # Extend only the chain and authority records for unrelated ledger
+        # events. The original selected request and all of its evidence stay fixed.
+        source = self.root / "segments.sqlite3"
+        shutil.copyfile(self.path, source)
+        tip = bytes.fromhex(self.report["history"]["tip"])
+        with closing(sqlite3.connect(source)) as db:
+            template = json.loads(db.execute("SELECT envelope FROM record_ledger WHERE seq=1").fetchone()[0])
+            start = self.report["history"]["sequence"] + 1
+            for seq in range(start, 258):
+                pos = db.execute("INSERT INTO authority_evaluations(evaluated_at,generation,policy_digest,"
+                                 "source_system,tenant,workspace,permission,reason,matched_roles,actor) "
+                                 "SELECT evaluated_at,generation,policy_digest,source_system,tenant,workspace,"
+                                 "permission,reason,matched_roles,actor FROM authority_evaluations WHERE position=?",
+                                 (template["authority_position"],)).lastrowid
+                request = hashlib.sha256(f"extra-{seq}".encode()).digest()
+                entry = wire(dict(template, seq=seq, predecessor=tip.hex(), authority_position=pos,
+                                  request_sha256=request.hex()))
+                digest = hashlib.sha256(entry).digest()
+                db.execute("INSERT INTO record_ledger VALUES(?,?,?,?,?,?,?)",
+                           (seq, pos, request, template["event"], tip, entry, digest))
+                tip = digest
+            db.commit()
+            boundary = db.execute("SELECT digest FROM record_ledger WHERE seq=256").fetchone()[0]
+        parent = hashlib.sha256(b"syneqis-decision-segments/v1/genesis").digest()
+        previous = hashlib.sha256(b"syneqis-synthetic-decision-ledger/v1/genesis").digest()
+        domain = b"syneqis-decision-segment/v1\0"
+        first = hashlib.sha256(domain + parent + (1).to_bytes(8, "big") + (256).to_bytes(8, "big")
+                               + previous + boundary).digest()
+        last = hashlib.sha256(domain + first + (257).to_bytes(8, "big") * 2 + boundary + tip).digest()
+        opts = {"sequence": 257, "snapshot": source, "tip-sha256": tip.hex()}
+        observed = self.observe(**opts, **{"segment-root-sha256": last.hex()})
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(json.loads(observed.stdout)["ledger_segments_sha256"], [first.hex(), last.hex()])
+        self.refused(self.observe(**opts, **{"segment-root-sha256": first.hex()}))
+
     def test_capacity_is_distinct_from_missing_or_inconsistent_evidence(self):
         for sequence in (4095, 4096, 4097):
             reply = self.observe(sequence=sequence)

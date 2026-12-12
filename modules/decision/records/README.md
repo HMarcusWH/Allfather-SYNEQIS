@@ -25,3 +25,19 @@ The decision ledger accepts up to 4,096 transitions in one authority store. A ne
 Within one approval queue read, a fresh verification cursor follows the ordered chain from genesis through the last selected request. It checks every sequence, predecessor and entry across batches of at most 32 joined rows. The caller still needs to pass each independent case check, and a new queue read starts from genesis.
 
 A separate native revision store holds original references and payloads. Its CLI checkpoint uses a single read transaction and supports up to 16,384 revisions and 128 MiB of combined reference and payload bytes. Import preflights new rows against those aggregate limits under the writer lock. Single-part cuts retain their original v1 digest. For larger cuts, assign consecutive complete rows to parts greedily, starting another part before either 4,096 rows or 64 MiB would be exceeded. The SHA-256 root preimage is the ASCII string `syneqis-native-record-checkpoint/v2`, a zero byte, the total row count and part count as unsigned 64-bit big-endian integers, then the ordered 32-byte v1 part digests using original global positions. Restore needs the independently retained root and an empty destination or its exact prefix. The Rust API exposes the complete cut as `checkpoint_all()`. Use `checkpoint(&limits)` to require one part under caller-selected limits.
+
+## Linked ledger segments
+
+`verify_decision_history` returns the ordered `History.segments` commitments after checking the original entries, authority positions, and links through the selected sequence. Each complete segment contains 256 entries. A shorter tail covers exactly the remaining entries at the selected cut. Extending a tail changes its commitment. The writer verifies the preceding history before opening a new segment. The original ledger entry format, per-entry digest, 4,096-entry limit and 128 MiB snapshot limit remain in force.
+
+Retain the ordered list, sequence and final entry digest independently. On a closed recovery copy, `verify_recovery_segments` checks the exact terminal sequence and digest and compares the entire list, rejecting missing or reordered segments. The [effect observer](../../assurance/replay/README.md) can verify the last segment commitment separately.
+
+To reproduce a segment commitment, concatenate the following bytes in order and compute SHA-256.
+
+1. ASCII `syneqis-decision-segment/v1` followed by one zero byte.
+2. The preceding segment digest, starting with SHA-256 of ASCII `syneqis-decision-segments/v1/genesis`.
+3. First and last sequence numbers inclusive, each an eight-byte big-endian integer.
+4. The entry digest immediately before this segment, starting with SHA-256 of ASCII `syneqis-synthetic-decision-ledger/v1/genesis`.
+5. The final entry digest of this segment.
+
+Use the 32 raw bytes of each digest. The final entry commits to all earlier entries through their verified predecessor links. Segmentation creates additional checkpoints within one store. It does not prune history or rotate databases.

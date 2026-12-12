@@ -5,7 +5,7 @@ mod ledger;
 mod schema;
 mod approval_case;
 pub use approval_case::{discover_cases, inspect_case, ApprovalCase, QueueItem, QueuePage, QueueQuery};
-pub use ledger::{verify, verify_recovery_tip, History};
+pub use ledger::{verify, verify_recovery_segments, verify_recovery_tip, History};
 pub use schema::TABLES;
 use std::collections::BTreeMap;
 use std::fmt::Write;

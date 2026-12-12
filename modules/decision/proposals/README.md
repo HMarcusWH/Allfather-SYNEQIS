@@ -40,6 +40,6 @@ evaluation already recorded in the locked transaction. The new policy
 applies to subsequent positions. A successful retry returns the existing
 head and no fresh receipt. Retain original activation receipts in revision
 order as a canonical JSON array and keep an independent SHA-256 commitment
-to that complete array. Lost or legacy activation positions cannot be
-reconstructed from proposal times. A missing receipt leaves that historical
-claim unobserved.
+to that complete array. The owner can retrieve the original receipt for a marked activation with
+`arbiter_policy_activation_receipt`. A legacy proposal time alone cannot
+establish activation. Missing receipts leave that history unobserved.

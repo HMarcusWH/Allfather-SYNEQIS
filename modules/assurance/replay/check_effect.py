@@ -20,6 +20,7 @@ import sys
 
 
 MAX_SEQUENCE = 4096
+SEGMENT_SIZE = 256
 MAX_FILE = 128 << 20
 MAX_DOCUMENT = 128 << 10
 GENESIS = hashlib.sha256(b"syneqis-synthetic-decision-ledger/v1/genesis").hexdigest()
@@ -125,8 +126,17 @@ def time_value(value):
     return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def checkpoint(db, scope, target, count, expected_tip):
+def segment_digest(parent, first, last, predecessor, tip):
+    return sha(b"syneqis-decision-segment/v1\0" + digest_text(parent) +
+               first.to_bytes(8, "big") + last.to_bytes(8, "big") +
+               digest_text(predecessor) + digest_text(tip))
+
+
+def checkpoint(db, scope, target, count, expected_tip, segment_pin):
     previous, position, sequence = GENESIS, 0, 0
+    parent = sha(b"syneqis-decision-segments/v1/genesis")
+    first, predecessor = 1, GENESIS
+    segments = []
     states, relevant = {}, []
     for row in db.execute("SELECT * FROM record_ledger NOT INDEXED ORDER BY seq LIMIT ?", (count + 1,)):
         sequence += 1
@@ -151,9 +161,14 @@ def checkpoint(db, scope, target, count, expected_tip):
         if req == target:
             relevant.append(obj)
         states[req], previous, position = event, pin(row["digest"]), row["position"]
+        if sequence % SEGMENT_SIZE == 0 or sequence == count:
+            parent = segment_digest(parent, first, sequence, predecessor, previous)
+            segments.append(parent)
+            first, predecessor = sequence + 1, previous
     need(sequence == count and previous == expected_tip, "ledger checkpoint mismatch")
+    need(segment_pin is None or parent == segment_pin, "ledger segment commitment mismatch")
     need(relevant, "request absent from verified ledger")
-    return relevant
+    return relevant, segments
 
 
 def capability(db, position, agent, contract, version, profile):
@@ -318,7 +333,18 @@ def activation_history(db, scope, receipts):
         fields(receipt, dict(scope, schema="syneqis-policy-activation/v1", revision=index, policy_sha256=digest,
                              predecessor_sha256=prior, proposed_at=proposed, after_position=after), exact=True)
         last, prior = after, digest
-    return [r["after_position"] for r in receipts]
+    # Legacy installations have only detached receipts. Every retained
+    # owner marker must agree with the corresponding detached boundary.
+    cuts = [r["after_position"] for r in receipts]
+    markers = db.execute("SELECT * FROM authority_evaluations WHERE reason='OWNER_ACTIVATED' "
+                         "ORDER BY position LIMIT 129")
+    for marker in markers:
+        fields(marker, dict(scope, actor=None, session_id=None, matched_roles=b"[]",
+                            permission="policy_change.activate"))
+        need(marker["position"] - 1 in cuts, "owner activation boundary mismatch")
+        policy = one(db, "SELECT digest FROM authority_policies WHERE generation=?", (marker["generation"],))
+        need(pin(policy["digest"]) == pin(marker["policy_digest"]), "owner policy generation mismatch")
+    return cuts
 
 
 def adjudication(db, scope, req, prop, mission, profile, pins):
@@ -444,7 +470,9 @@ def file_digest(fd, size):
 
 
 def verify(snapshot, scope, target, count, tip, snapshot_pin=None, proposal_basis_pin=None,
-           activations=None, activations_pin=None):
+           activations=None, activations_pin=None, segment_pin=None):
+    if segment_pin is not None:
+        digest_text(segment_pin)
     if proposal_basis_pin is not None:
         digest_text(proposal_basis_pin)
     receipts = activation_receipts(activations, activations_pin)
@@ -494,12 +522,12 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None, proposal_basi
                   "adaptation_attempts"} <= actual, "unsupported adaptation schema")
         if version >= 10:
             need("briefing_recipient_events" in actual, "unsupported briefing receipt schema")
-        required = TABLES | ({"adjudication_policy_attempts"} if receipts is not None else set())
+        required = TABLES | ({"adjudication_policy_attempts", "authority_policies"} if receipts is not None else set())
         need(required <= actual, "unsupported snapshot tables")
         for table in required:
             need(not any(c["hidden"] for c in db.execute(f"PRAGMA main.table_xinfo({table})")),
                  "unsupported table columns")
-        entries = checkpoint(db, scope, target, count, tip)
+        entries, segments = checkpoint(db, scope, target, count, tip, segment_pin)
         req = request_record(db, scope, target, entries)
         last_ready = max(e["authority_position"] for e in entries if e["event"] in
                          ("APPROVAL_REQUESTED", "APPROVED", "LOCAL_RECORD_WRITTEN"))
@@ -522,6 +550,8 @@ def verify(snapshot, scope, target, count, tip, snapshot_pin=None, proposal_basi
                     council_sha256=council, evidence_sha256=list(pins.values()),
                     action_sha256=pin(req["action_digest"]), effect_sha256=effect,
                     effect_count=int(effect is not None), state=entries[-1]["event"], sequence=count, tip_sha256=tip)
+        if segment_pin is not None:
+            observation["ledger_segments_sha256"] = segments
         if snapshot_pin is not None:
             observation["snapshot_sha256"] = snapshot_pin
         if proposal_basis_pin is not None:
@@ -540,6 +570,7 @@ def main():
         parser.add_argument("--" + key, required=True)
     parser.add_argument("--sequence", type=int, required=True)
     parser.add_argument("--snapshot-sha256", help="independently retained digest of the entire closed SQLite file")
+    parser.add_argument("--segment-root-sha256", help="retained terminal ledger segment commitment")
     parser.add_argument("--proposal-basis-sha256", help="retained mission and proposal basis commitment")
     parser.add_argument("--policy-activations", help="canonical array of detached owner policy activation receipts")
     parser.add_argument("--policy-activations-sha256", help="independently retained digest of the activation array")
@@ -548,7 +579,7 @@ def main():
     try:
         result = verify(args.snapshot, scope, args.request_sha256, args.sequence, args.tip_sha256,
                         args.snapshot_sha256, args.proposal_basis_sha256, args.policy_activations,
-                        args.policy_activations_sha256)
+                        args.policy_activations_sha256, args.segment_root_sha256)
     except (ValueError, OSError, sqlite3.Error, TypeError, KeyError, IndexError, RecursionError, OverflowError) as exc:
         print("Effect observation refused:", exc, file=sys.stderr)
         return 1

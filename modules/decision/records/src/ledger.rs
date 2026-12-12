@@ -3,6 +3,27 @@ use super::*;
 const GENESIS: &[u8] = b"syneqis-synthetic-decision-ledger/v1/genesis";
 const ENTRY_LIMIT: i64 = 16_384;
 pub(super) const MAX_SEQUENCE: i64 = 4096;
+const SEGMENT_SIZE: i64 = 256;
+const SEGMENT_GENESIS: &[u8] = b"syneqis-decision-segments/v1/genesis";
+
+// The last verified entry already commits its whole prefix. A separate
+// domain binds the segment boundaries and the previous segment's root
+// without changing the historical entry bytes or the SQLite schema.
+fn segment_digest(
+    parent: RawDigest,
+    first: i64,
+    last: i64,
+    predecessor: RawDigest,
+    tip: RawDigest,
+) -> RawDigest {
+    let mut bytes = b"syneqis-decision-segment/v1\0".to_vec();
+    bytes.extend(parent.as_bytes());
+    bytes.extend(first.to_be_bytes());
+    bytes.extend(last.to_be_bytes());
+    bytes.extend(predecessor.as_bytes());
+    bytes.extend(tip.as_bytes());
+    RawDigest::of(&bytes)
+}
 
 // The request and decision rows are already staged under the authority
 // writer lock. Reserve room for each outstanding approval and terminal
@@ -38,6 +59,9 @@ pub struct History {
     pub authority_position: i64,
     pub reason: String,
     pub entry: Option<Vec<u8>>,
+    /// Ordered commitments through the requested entry, including a partial
+    /// final segment. Empty when verification was refused.
+    pub segments: Vec<RawDigest>,
 }
 
 pub(super) fn existing(
@@ -89,6 +113,15 @@ pub(super) fn append(
         _ => return Err(storage()),
     };
     check_capacity(db, seq, event, c.now)?;
+    // Before extending a completed segment, verify the existing cut in
+    // this same transaction. A damaged segment must never acquire a child.
+    if seq > 1 && (seq - 1) % SEGMENT_SIZE == 0 {
+        let mut prefix = Prefix::new();
+        prefix.through(db, c.scope, seq - 1, &previous)?;
+        if c.pos <= prefix.position {
+            return Err(storage());
+        }
+    }
     let mut f = scope_fields(c.scope)?;
     f.extend(fields([
         ("schema", text("syneqis-synthetic-decision-entry/v1")),
@@ -128,8 +161,8 @@ pub fn verify(
     tip: &RawDigest,
     operator_denial: Option<&str>,
 ) -> Outcome<History> {
-    let (reason, entry) = match operator_denial {
-        Some(reason) => (reason, None),
+    let (reason, entry, segments) = match operator_denial {
+        Some(reason) => (reason, None, Vec::new()),
         None => verify_prefix(db, scope, seq, tip)?,
     };
     db.execute(
@@ -140,6 +173,7 @@ pub fn verify(
         authority_position: pos,
         reason: reason.to_owned(),
         entry,
+        segments,
     })
 }
 
@@ -150,35 +184,67 @@ pub fn verify_recovery_tip(
     sequence: i64,
     tip: &RawDigest,
 ) -> Outcome<()> {
-    if sequence <= 0 {
+    recovery_cut(db, scope, sequence, tip).map(|_| ())
+}
+
+/// Verify the exact terminal checkpoint and every externally retained
+/// segment commitment, including order and the possibly partial tail.
+pub fn verify_recovery_segments(
+    db: &mut SqliteSession,
+    scope: &ProductScope,
+    sequence: i64,
+    tip: &RawDigest,
+    segments: &[RawDigest],
+) -> Outcome<()> {
+    if recovery_cut(db, scope, sequence, tip)? != segments {
+        return Err(fault(FaultCode::Conflict));
+    }
+    Ok(())
+}
+
+fn recovery_cut(
+    db: &mut SqliteSession,
+    scope: &ProductScope,
+    sequence: i64,
+    tip: &RawDigest,
+) -> Outcome<Vec<RawDigest>> {
+    if !(1..=MAX_SEQUENCE).contains(&sequence) {
         return Err(fault(FaultCode::Limit));
     }
     let rows = db.execute("SELECT MAX(seq) FROM record_ledger", &[])?;
     if rows.first().map(Vec::as_slice) != Some(&[n(sequence)]) {
         return Err(fault(FaultCode::Conflict));
     }
-    if verify_prefix(db, scope, sequence, tip)?.0 != "VERIFIED" {
+    let (reason, _, segments) = verify_prefix(db, scope, sequence, tip)?;
+    if reason != "VERIFIED" {
         return Err(fault(FaultCode::Conflict));
     }
-    Ok(())
+    Ok(segments)
 }
 pub(super) fn verify_prefix(
     db: &mut SqliteSession,
     scope: &ProductScope,
     end: i64,
     tip: &RawDigest,
-) -> Outcome<(&'static str, Option<Vec<u8>>)> {
+) -> Outcome<(&'static str, Option<Vec<u8>>, Vec<RawDigest>)> {
+    if end > MAX_SEQUENCE {
+        return Err(fault(FaultCode::Limit));
+    }
     let pins = db.execute("SELECT digest FROM record_ledger WHERE seq=?", &[n(end)])?;
     match pins.first().map(Vec::as_slice) {
-        None => return Ok(("HISTORY_NOT_FOUND", None)),
+        None => return Ok(("HISTORY_NOT_FOUND", None, Vec::new())),
         Some([SqlValue::Blob(pin)]) if pin.as_slice() != tip.as_bytes() => {
-            return Ok(("HISTORY_PIN_MISMATCH", None))
+            return Ok(("HISTORY_PIN_MISMATCH", None, Vec::new()))
         }
         Some([SqlValue::Blob(_)]) => (),
         _ => return Err(storage()),
     }
-    let bytes = Prefix::new().through(db, scope, end, tip)?;
-    Ok(("VERIFIED", Some(bytes)))
+    let mut prefix = Prefix::new();
+    let bytes = prefix.through(db, scope, end, tip)?;
+    if end % SEGMENT_SIZE != 0 {
+        prefix.seal();
+    }
+    Ok(("VERIFIED", Some(bytes), prefix.segments))
 }
 
 // Private, transaction-local cursor. A pending queue is ordered by its
@@ -186,7 +252,10 @@ pub(super) fn verify_prefix(
 // verified prefix, with a separate digest check at every selected endpoint.
 pub(super) struct Prefix {
     last: i64,
+    position: i64,
     previous: RawDigest,
+    segment_predecessor: RawDigest,
+    segments: Vec<RawDigest>,
     #[cfg(test)]
     pages: usize,
 }
@@ -195,10 +264,30 @@ impl Prefix {
     pub(super) fn new() -> Self {
         Self {
             last: 0,
+            position: 0,
             previous: RawDigest::of(GENESIS),
+            segment_predecessor: RawDigest::of(GENESIS),
+            segments: Vec::new(),
             #[cfg(test)]
             pages: 0,
         }
+    }
+
+    fn seal(&mut self) {
+        let parent = self
+            .segments
+            .last()
+            .copied()
+            .unwrap_or_else(|| RawDigest::of(SEGMENT_GENESIS));
+        let first = self.segments.len() as i64 * SEGMENT_SIZE + 1;
+        self.segments.push(segment_digest(
+            parent,
+            first,
+            self.last,
+            self.segment_predecessor,
+            self.previous,
+        ));
+        self.segment_predecessor = self.previous;
     }
 
     pub(super) fn through(
@@ -208,6 +297,9 @@ impl Prefix {
         end: i64,
         tip: &RawDigest,
     ) -> Outcome<Vec<u8>> {
+        if end > MAX_SEQUENCE {
+            return Err(fault(FaultCode::Limit));
+        }
         while self.last < end {
             // At most 32 joined records per worker reply, each with at
             // most two 64 KiB payloads and two 16 KiB envelopes.
@@ -235,9 +327,17 @@ impl Prefix {
                 return Err(storage());
             }
             for row in rows {
-                let (digest, bytes) = verify_entry(&row, scope, self.last + 1, &self.previous)?;
+                let (digest, bytes, position) =
+                    verify_entry(&row, scope, self.last + 1, &self.previous)?;
+                if position <= self.position {
+                    return Err(storage());
+                }
+                self.position = position;
                 self.last += 1;
                 self.previous = digest;
+                if self.last % SEGMENT_SIZE == 0 {
+                    self.seal();
+                }
                 if self.last == end {
                     if digest != *tip {
                         return Err(storage());
@@ -255,7 +355,7 @@ fn verify_entry<'a>(
     scope: &ProductScope,
     expected_sequence: i64,
     previous: &RawDigest,
-) -> Outcome<(RawDigest, &'a [u8])> {
+) -> Outcome<(RawDigest, &'a [u8], i64)> {
     let [SqlValue::Integer(seq), SqlValue::Integer(origin), SqlValue::Text(event), SqlValue::Blob(request), SqlValue::Blob(prev), SqlValue::Blob(digest), SqlValue::Blob(bytes), SqlValue::Text(actor), SqlValue::Text(at), SqlValue::Blob(request_bytes), SqlValue::Blob(action_digest), SqlValue::Text(proposal_id), SqlValue::Blob(proposal_pin), SqlValue::Blob(verdict_pin), SqlValue::Text(opener), SqlValue::Integer(ttl), SqlValue::Text(expiry), SqlValue::Blob(action), effect, SqlValue::Integer(source_position), decision, signer, SqlValue::Text(permission), effect_digest] =
         row
     else {
@@ -359,7 +459,7 @@ fn verify_entry<'a>(
         }
         _ => return Err(storage()),
     }
-    Ok((actual, bytes))
+    Ok((actual, bytes, *origin))
 }
 
 #[cfg(test)]
@@ -441,10 +541,8 @@ mod tests {
             let tip = &tips[seq as usize - 1];
             let entry = ok(prefix.through(&mut db, &scope, seq, tip));
             assert_eq!(RawDigest::of(&entry), *tip);
-            assert_eq!(
-                ok(verify_prefix(&mut db, &scope, seq, tip)),
-                ("VERIFIED", Some(entry))
-            );
+            let (reason, observed, _) = ok(verify_prefix(&mut db, &scope, seq, tip));
+            assert_eq!((reason, observed), ("VERIFIED", Some(entry)));
         }
         // Two worker replies through 33, plus one per additional target.
         assert_eq!(prefix.pages, 9);
@@ -462,6 +560,50 @@ mod tests {
             ok(db.execute("RELEASE damage", &[]));
         }
         ok(db.execute("ROLLBACK", &[]));
+    }
+
+    #[test]
+    fn linked_segment_cuts_recover_only_with_the_original_order_and_tail() {
+        let (mut db, scope, tips) = fixture(257);
+        let mut cuts = Vec::new();
+        for end in 255..=257 {
+            let tip = tips[end as usize - 1];
+            let (_, _, roots) = ok(verify_prefix(&mut db, &scope, end, &tip));
+            cuts.push(roots);
+        }
+        assert_eq!(cuts[0].len(), 1);
+        assert_ne!(cuts[0], cuts[1]);
+        assert_eq!(cuts[1].as_slice(), &cuts[2][..1]);
+        assert_eq!(cuts[2].len(), 2);
+        let final_tip = &tips[256];
+        ok(verify_recovery_segments(
+            &mut db, &scope, 257, final_tip, &cuts[2],
+        ));
+        assert!(verify_recovery_segments(&mut db, &scope, 257, final_tip, &cuts[1]).is_err());
+        let mut reordered = cuts[2].clone();
+        reordered.reverse();
+        assert!(verify_recovery_segments(&mut db, &scope, 257, final_tip, &reordered).is_err());
+        for seq in [256, 257] {
+            ok(db.execute("SAVEPOINT damage", &[]));
+            ok(db.execute(
+                "UPDATE record_ledger SET predecessor=zeroblob(32) WHERE seq=?",
+                &[n(seq)],
+            ));
+            assert!(verify_recovery_segments(&mut db, &scope, 257, final_tip, &cuts[2]).is_err());
+            ok(db.execute("ROLLBACK TO damage", &[]));
+            ok(db.execute("RELEASE damage", &[]));
+        }
+        ok(db.execute("ROLLBACK", &[]));
+        assert_eq!(
+            hex(&segment_digest(
+                RawDigest::of(SEGMENT_GENESIS),
+                1,
+                256,
+                RawDigest::of(GENESIS),
+                RawDigest::of(b"example")
+            )),
+            "9a7bbe1d38ad19549c05636d19d254ebe4897bdf4af2fe17d6f213713f90c70e"
+        );
     }
 
     #[test]
