@@ -36,6 +36,11 @@ INSTALL = HERE.parent if HERE.name == "bin" else Path(os.environ.get("SYNEQIS_IN
 WORKER = HERE / ("syneqis-exchange-worker" if HERE.name == "bin" else "schedule.py")
 SCHEMA = "syneqis-exchange-custody/v2"
 LEGACY = "syneqis-exchange-custody/v1"
+COORDINATED = "syneqis-exchange-custody/v3"
+HANDOFF_PLAN = "handoff/plan.json"
+SNAPSHOTS = {"handoff/authority/lab-a.snapshot", "handoff/authority/lab-b.snapshot"}
+RETIREMENT = {"retirement/" + name for name in
+              ("inbox.snapshot", "reviews.snapshot", "retirement.json", "decision.json")}
 AUTHORITY_FILES = {"authority-snapshot-receipt.json", "authority-snapshot.sqlite3", "checkpoint.json"}
 FILE_LIMIT = 128 << 20
 TOTAL_LIMIT = 256 << 20
@@ -68,6 +73,8 @@ def fsync_directory(path):
 
 def allowed(path):
     # This utility accepts the lab data layout only. Credentials live outside it.
+    if path.as_posix() in SNAPSHOTS | RETIREMENT or path.as_posix() == "handoff/profile.json":
+        return True
     if path.parent == Path("authority") and path.name in AUTHORITY_FILES:
         return True
     if path.suffix in DATABASES:
@@ -137,7 +144,7 @@ def scan(root, copy=None, *, source=False):
                                 out.write(chunk)
                         require(not stream.read(1), "file grew")
                         if out:
-                            os.fchmod(out.fileno(), 0o600)
+                            os.fchmod(out.fileno(), 0o400 if key in SNAPSHOTS | RETIREMENT else 0o600)
                             out.flush()
                             os.fsync(out.fileno())
                     finally:
@@ -165,11 +172,17 @@ def database(path):
         yield db
 
 
-def check_case(folder, row):
+def check_case(folder, row, *, profile=None):
+    selected = profile is not None
+
     def read(name):
         path = folder / name
         require(path.stat().st_size <= 8 << 20)
-        return json.loads(path.read_bytes())
+        raw = path.read_bytes()
+        value = json.loads(raw)
+        if selected and name != "wire/manifest.json":
+            require(raw == recipient.encode(value))
+        return value
 
     content = row["content"]
     saved = read("original.json")
@@ -184,11 +197,23 @@ def check_case(folder, row):
     require(packet == dict(original, withheld=withheld,
                            witnesses={k: v for k, v in witnesses.items() if k not in withheld}))
     rev = content["revision"]
-    require(packet == read(f"packet-{rev}.json") and content["receipt"] == read(f"receipt-{rev}.json"))
+    require(recipient.encode(packet) == recipient.encode(read(f"packet-{rev}.json"))
+            and recipient.encode(content["receipt"]) == recipient.encode(read(f"receipt-{rev}.json")))
     if rev != 1:
         return
+    if selected:
+        base = profile["selection"]["subjects"][folder.name]["execution"]
+        require(original["execution"]["id"] == base and anchors["execution"] == recipient.digest(original["execution"]))
+        if base != folder.name:
+            # Alternate disclosures share the complete original observation.
+            # Their base must itself pass the execution checks in this cut.
+            source = folder.parent / base / "original.json"
+            require(source.stat().st_size <= 8 << 20)
+            require(original == dict(json.loads(source.read_bytes())["source"], id=folder.name))
+            return
+    else:
+        profile = json.loads((projection.TRACK / "profile.json").read_bytes())
     observed = read("observed.json")
-    profile = json.loads((projection.TRACK / "profile.json").read_bytes())
     require(observed["label"] == original["id"] == folder.name
             and observed["scenario"] == original["scenario"] in profile["cases"]
             and observed["profile"] == original["profile"] == recipient.digest(profile))
@@ -217,8 +242,11 @@ def check_case(folder, row):
             | {"audience": profile["audience"]})
     require(observed["ledger"] == witnesses["ledger"] == read("ledger.json"))
     require(observed["observer"] == witnesses["observer"] == read("callback.json"))
-    require(read("before.json") == {"grant": witnesses["grant"], "owner": witnesses["owner"],
-                                    "request": original["request"]})
+    before = {"grant": witnesses["grant"], "owner": witnesses["owner"], "request": original["request"]}
+    if selected:
+        require(observed["execution"] == original["execution"])
+        before["execution"] = original["execution"]
+    require(recipient.encode(read("before.json")) == recipient.encode(before))
     journal = original["journal"]
     require(read("expected.json") == journal["expected"] and read("wire/manifest.json") == journal["manifest"])
     require(recipient.digest(read("policy.json")) == recipient.digest(profile["disclosure"]))
@@ -231,6 +259,17 @@ def check_case(folder, row):
         require(hashlib.sha256(raw).hexdigest() == member["digest"]["hex"] and json.loads(raw) == record)
     for name in ("initial.json", "retry.json"):
         require(hashlib.sha256((folder / name).read_bytes()).hexdigest() == observed["snapshot"])
+    if selected:
+        # The two local snapshot files could agree with a changed observation.
+        # Re-export in isolation and compare the original wire commitment.
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "wire"
+            result = subprocess.run([INSTALL / "bin/syneqis-cli", "export", "--snapshot", folder / "initial.json",
+                "--expected", folder / "expected.json", "--disclosure", folder / "policy.json", "--out", bundle],
+                capture_output=True, stdin=subprocess.DEVNULL, timeout=35)
+            require(result.returncode == 0 and json.loads(result.stdout)["bundle_digest"]["hex"]
+                    == recipient.digest(journal["manifest"]) and scan(bundle) == scan(folder / "wire"),
+                    "source export differs")
     with database(folder / "source.sqlite") as db:
         db.row_factory = sqlite3.Row
         grant, = db.execute("SELECT * FROM fixture_grants")
@@ -433,7 +472,105 @@ def authority_cut(root, pin, install_pin):
                 "observation_sha256": store.digest(data["native_observation"])}
 
 
-def inspect(root, files, *, authority_pin=None, required_clients=()):
+def handoff_plan(files, issuer, profile_pin):
+    """Describe a proposed cut. A custodian must compare and approve its exact bytes separately."""
+    require(re.fullmatch(r"[a-z][a-z0-9-]{0,47}", issuer) and re.fullmatch(store.HEX, profile_pin))
+    authorities = {Path(key).stem: files[key] for key in SNAPSHOTS if key in files}
+    anchors = {Path(key).parent.name: pin for key, pin in files.items()
+               if re.fullmatch(r"handoff/track/[^/]+/anchors[.]json", key)}
+    require(authorities and all(authorities.values()) and 1 <= len(anchors) <= 128 and all(anchors.values())
+            and files["handoff/profile.json"]
+            and files["handoff/track/inbox.sqlite"] and files["handoff/track/outbox.sqlite"])
+    return {"schema": "syneqis-exchange-handoff-plan/v1", "issuer": issuer,
+            "profile_sha256": profile_pin, "authority_sha256": authorities, "anchors_sha256": anchors,
+            "inbox_sha256": files["handoff/track/inbox.sqlite"],
+            "outbox_sha256": files["handoff/track/outbox.sqlite"],
+            "install_sha256": hashlib.sha256((INSTALL / "install-manifest.json").read_bytes()).hexdigest(),
+            "inventory_sha256": recipient.digest({k: v for k, v in files.items() if k != HANDOFF_PLAN})}
+
+
+def historical_check(program, *args):
+    reply = subprocess.run([INSTALL / "bin" / program, *args], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=300)
+    require(reply.returncode == 0 and not reply.stderr, "historical check failed")
+    data = json.loads(reply.stdout)
+    require(data["authority_granted"] is False and data["partner_assessment"] == "NOT_ASSESSED")
+    return data
+
+
+def handoff_cut(root, files, plan_pin):
+    require(plan_pin and files[HANDOFF_PLAN] == plan_pin and (root / HANDOFF_PLAN).stat().st_size <= 32768,
+            "supply the detached handoff plan digest")
+    raw = (root / HANDOFF_PLAN).read_bytes()
+    plan = json.loads(raw)
+    require(raw == recipient.encode(handoff_plan(files, plan["issuer"], plan["profile_sha256"])) + b"\n",
+            "the selected handoff or estate has changed")
+    work = root / "handoff/track"
+    profile_file = root / "handoff/profile.json"
+    expected = {HANDOFF_PLAN, "handoff/profile.json", "handoff/track/inbox.sqlite", "handoff/track/outbox.sqlite"}
+    args = ["audit-governance", "--work", work, "--profile", profile_file, "--issuer", plan["issuer"],
+            "--profile-sha256", plan["profile_sha256"], "--inbox-sha256", plan["inbox_sha256"],
+            "--outbox-sha256", plan["outbox_sha256"]]
+    for workspace, pin in plan["authority_sha256"].items():
+        name = f"handoff/authority/{workspace}.snapshot"
+        expected.add(name)
+        args.extend(["--authority-db", root / name, "--authority-sha256", pin])
+    audit = historical_check("syneqis-track-a", *args)
+    require(audit["schema"] == "track-a/closed-governance/1" and audit["profile"] == plan["profile_sha256"]
+            and audit["inbox"] == plan["inbox_sha256"] and audit["outbox"] == plan["outbox_sha256"]
+            and audit["authority_databases"] == list(plan["authority_sha256"].values()))
+    # The installed replay has validated the selected population and each N03
+    # observation. Also bind the retained source and each named workspace.
+    profile = json.loads(profile_file.read_bytes())
+    workspaces = set()
+    with database(work / "outbox.sqlite") as sent:
+        labels = {label for label, in sent.execute("SELECT DISTINCT subject FROM versions")}
+        require(labels == plan["anchors_sha256"].keys())
+        for label in labels:
+            spec = profile["selection"]["subjects"][label]
+            require(spec["execution"] in labels)
+            workspaces.add(profile["cases"][spec["scenario"]]["workspace"])
+            folder = "handoff/track/" + label + "/"
+            expected.update({folder + "original.json", folder + "anchors.json"})
+            for row in recipient.versions(sent, label):
+                content = row["content"]
+                require(content["receipt"]["anchors"] == plan["anchors_sha256"][label])
+                check_case(work / label, row, profile=profile)
+                rev = content["revision"]
+                expected.update({folder + f"packet-{rev}.json", folder + f"receipt-{rev}.json"})
+                if rev == 1 and spec["execution"] == label:
+                    expected.update(folder + name for name in (
+                        "source.sqlite", "initial", "retry", "initial.json", "retry.json", "before.json",
+                        "observed.json", "ledger.json", "callback.json", "expected.json", "policy.json",
+                        "wire/manifest.json"))
+                    expected.update(folder + "wire/" + member["path"]
+                                    for member in content["packet"]["journal"]["manifest"]["members"])
+    require(workspaces == plan["authority_sha256"].keys())
+    for workspace in workspaces:
+        policy = bytes.fromhex(profile["selection"]["authorities"][workspace])
+        with database(root / f"handoff/authority/{workspace}.snapshot") as db:
+            require(db.execute("SELECT 1 FROM authority_policies WHERE digest=? LIMIT 1", (policy,)).fetchone())
+    parents = {str(p) for name in expected for p in Path(name).parents if p != Path(".")}
+    require({k for k in files if k == "handoff" or k.startswith("handoff/")} == expected | parents,
+            "unexpected or missing handoff records")
+    return {"plan_sha256": plan_pin, "observations": audit}
+
+
+def retirement_cut(root, files, pin):
+    require(pin and files["retirement/retirement.json"] == pin
+            and {k for k in files if k.startswith("retirement/")} == RETIREMENT,
+            "supply the detached N10 retirement receipt digest")
+    evidence = historical_check("syneqis-review-retire", "inspect", "--archive", root / "retirement",
+                                "--receipt-sha256", pin)
+    require(evidence["receipt_sha256"] == pin and evidence["archive_only"] is True
+            and evidence["rebind_supported"] is False and evidence["current_reliance"] == "NOT_GRANTED")
+    return {"receipt_sha256": pin, "history_sha256": recipient.digest(evidence["history"]),
+            "events": len(evidence["history"]["events"]), "archive_only": True}
+
+
+def inspect(root, files, *, authority_pin=None, required_clients=(), handoff_pin=None, retirement_pin=None):
+    handoff = handoff_pin is not None or not files.keys().isdisjoint(SNAPSHOTS | {HANDOFF_PLAN, "handoff/profile.json"})
+    retired = retirement_pin is not None or not files.keys().isdisjoint(RETIREMENT)
     exchange, tracks, queues, clients = [], {}, {}, {}
     track_paths, source_paths, histories = set(), set(), {}
     for key in sorted(files):
@@ -444,6 +581,8 @@ def inspect(root, files, *, authority_pin=None, required_clients=()):
             require(db.execute("PRAGMA integrity_check(1)").fetchall() == [("ok",)]
                     and db.execute("SELECT 1 FROM pragma_foreign_key_check LIMIT 1").fetchone() is None,
                     "database integrity failed")
+            if handoff and key.startswith("handoff/"):
+                continue  # Separate v2 replay and exact inventory below.
             application = db.execute("PRAGMA application_id").fetchone()[0]
             if path.name == "exchange.sqlite" or application == store.APP_ID:
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
@@ -512,13 +651,31 @@ def inspect(root, files, *, authority_pin=None, required_clients=()):
             clients[key] = client_cut(root / key, service, seen)
     require(set(required_clients) <= seen, "missing required consumer")
     authority = authority_cut(root, authority_pin, install_pin) if "authority" in files or authority_pin is not None else None
+    additional = {}
+    if handoff or retired:
+        installation = (INSTALL / "install-manifest.json").read_bytes()
+        require(hashlib.sha256(installation).hexdigest() == install_pin, "different originating installation")
+        installed = json.loads(installation)["files"]
+        programs = []
+        if handoff:
+            projection._dependencies(INSTALL / "bin/syneqis-track-a-check", profile)
+            programs.extend(["bin/syneqis-track-a", "bin/syneqis-cli", "share/syneqis/track-a/governance.py"])
+        if retired:
+            programs.append("bin/syneqis-review-retire")
+        for name in programs:
+            require(hashlib.sha256((INSTALL / name).read_bytes()).hexdigest() == installed[name]["sha256"])
+        if handoff:
+            additional["handoff"] = handoff_cut(root, files, handoff_pin)
+        if retired:
+            additional["retirement"] = retirement_cut(root, files, retirement_pin)
     return {"exchange": exchange[0], "tracks": tracks, "queues": queues, "clients": clients,
-            "authority": authority, "install_sha256": install_pin}
+            "authority": authority, "install_sha256": install_pin, **additional}
 
 
 def manifest(root, files, **checks):
     cut = inspect(root, files, **checks)
-    data = recipient.encode({"schema": SCHEMA, "files": files, "cut": cut})
+    schema = COORDINATED if "handoff" in cut or "retirement" in cut else SCHEMA
+    data = recipient.encode({"schema": schema, "files": files, "cut": cut})
     require(len(data) <= MANIFEST_LIMIT, "manifest limit")
     return data, cut
 
@@ -535,7 +692,8 @@ def invalidate(path):
     return count
 
 
-def transfer(root, target, *, pin=None, authority_pin=None, required_clients=()):
+def transfer(root, target, *, pin=None, authority_pin=None, required_clients=(),
+             handoff_pin=None, retirement_pin=None):
     """An external pin is mandatory on restore. Both operations publish to new paths."""
     root = directory(root)
     target = Path(target).absolute()
@@ -566,10 +724,11 @@ def transfer(root, target, *, pin=None, authority_pin=None, required_clients=())
         require(scan(tree) == files, "staging copy differs")
         if restoring:
             require(json.loads(trusted)["files"] == files, "archive inventory mismatch")
-        checks = dict(authority_pin=authority_pin, required_clients=required_clients)
+        checks = dict(authority_pin=authority_pin, required_clients=required_clients,
+                      handoff_pin=handoff_pin, retirement_pin=retirement_pin)
         data, cut = manifest(tree, files, **checks)
-        schema = SCHEMA
-        if restoring and json.loads(trusted)["schema"] == LEGACY:
+        schema = json.loads(data)["schema"]
+        if restoring and schema == SCHEMA and json.loads(trusted)["schema"] == LEGACY:
             schema = LEGACY
             data = recipient.encode({"schema": LEGACY, "files": files,
                                      "cut": {k: cut[k] for k in ("exchange", "tracks")}})
@@ -579,17 +738,22 @@ def transfer(root, target, *, pin=None, authority_pin=None, required_clients=())
             exchange = cut["exchange"]
             revoked = invalidate(tree / exchange)
             recovered = scan(tree)
-            require({**recovered, exchange: files[exchange]} == files and inspect(tree, recovered, **checks) == cut)
+            # The detached plan covers the pre-revocation inventory. Only
+            # exchange bytes may change. Replay the actual staged ledgers.
+            require({**recovered, exchange: files[exchange]} == files and inspect(tree, files, **checks) == cut)
         else:
             with (stage / "manifest.json").open("xb") as fp:
                 fp.write(data)
                 fp.flush()
                 os.fsync(fp.fileno())
+        if schema == COORDINATED:
+            require(scan(tree) == (recovered if restoring else files), "staging changed during historical checks")
         require(scan(root, source=not restoring) == files, "source changed during copy")
         fsync_directory(stage)
         publish_directory(stage, target)
         fsync_directory(parent)
     return {"schema": schema, "manifest_sha256": hashlib.sha256(data).hexdigest(),
+            **{k: cut[k] for k in ("handoff", "retirement") if k in cut},
             "authority": cut["authority"], "client_stores": len(cut["clients"]),
             "queue_stores": len(cut["queues"]), "install_sha256": cut["install_sha256"],
             "closed_batches": sum(b["state"] == "CLOSED" for q in cut["queues"].values()
@@ -602,12 +766,19 @@ def transfer(root, target, *, pin=None, authority_pin=None, required_clients=())
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
+    plan = modes.add_parser("plan", help="print a proposed stopped handoff inventory for independent review")
+    plan.add_argument("--closed", action="store_true", required=True)
+    plan.add_argument("--root", type=Path, required=True)
+    plan.add_argument("--issuer", required=True)
+    plan.add_argument("--profile-sha256", required=True)
     for action in ("backup", "restore"):
         mode = modes.add_parser(action)
         mode.add_argument("--closed", action="store_true", required=True,
                           help="operator confirms all writers and readers stopped")
         mode.add_argument("--out", type=Path, required=True)
         mode.add_argument("--authority-receipt-sha256", help="detached N22 snapshot pin for estate/authority")
+        mode.add_argument("--handoff-plan-sha256", help="independently approved plan for estate/handoff")
+        mode.add_argument("--retirement-receipt-sha256", help="detached N10 receipt for estate/retirement")
         mode.add_argument("--require-client", action="append", default=[], help="expected local consumer connection")
         if action == "backup":
             mode.add_argument("--root", type=Path, required=True)
@@ -617,7 +788,12 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        checks = dict(authority_pin=args.authority_receipt_sha256, required_clients=args.require_client)
+        if args.action == "plan":
+            files = scan(directory(args.root), source=True)
+            sys.stdout.buffer.write(recipient.encode(handoff_plan(files, args.issuer, args.profile_sha256)) + b"\n")
+            return
+        checks = dict(authority_pin=args.authority_receipt_sha256, required_clients=args.require_client,
+                      handoff_pin=args.handoff_plan_sha256, retirement_pin=args.retirement_receipt_sha256)
         if args.action == "backup":
             result = transfer(args.root, args.out, **checks)
         else:

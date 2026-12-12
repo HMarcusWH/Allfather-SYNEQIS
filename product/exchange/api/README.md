@@ -1,6 +1,6 @@
 # Connect a SYNEQIS inbox
 
-[HTTP protocol](protocol.md) · [OpenAPI 3.1](openapi.json) · [Reference connector](connector.md) · [Source checks](source.md) · [Scheduled work](scheduling.md) · [Backup and restore](custody.md)
+[HTTP protocol](protocol.md) · [OpenAPI 3.1](openapi.json) · [Reference connector](connector.md) · [Source checks](source.md) · [Scheduled work](scheduling.md) · [Backup and restore](custody.md) · [Governed offline feed v2](governed-feed.md)
 
 A SYNEQIS backend can pull evidence from Allfather and return delivery receipts using two operations. The backend keeps its own records, control mapping, reviewer workflow and decision authority. Both requests originate at the consumer. The service never needs credentials for the receiving system.
 
@@ -11,6 +11,8 @@ A SYNEQIS backend can pull evidence from Allfather and return delivery receipts 
 | Consumer to Allfather | `PUT /v1/evidence/{event_id}/receipt` | One stable receipt per connection and event for a durable import or final refusal |
 
 The public development build runs on Linux x86-64 with Python 3.11 or later. It accepts the synthetic Track A profile and binds only to loopback. A receipt can acknowledge incomplete evidence. It never grants authority, assesses a partner control or proves retention. The service has no HTTP administration, execution or review route.
+
+See installed `share/syneqis/exchange-api/pilot.md` for the offline mapping exercise and v1 service monitor.
 
 ## Rehearse the full exchange
 

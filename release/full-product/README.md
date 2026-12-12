@@ -66,6 +66,30 @@ python3 -B release/full-product/build.py --out "$OUTPUT" --revision "$REVISION" 
 
 Keep `build-complete.json` and all ten files under its relative paths. The record binds the revision, tree, archive, checksum, build receipt, installation manifest, installation and host observations, two logs, public replay and six bounded RFSA samples. Verify the installed files with the installation checker before running them. A new merge requires its own successful attempt. Preserve earlier failures separately. The hosted workflow has its own upload selection. An operator retaining only the default CI downloads will need a new full build to collect this record.
 
+## Retain the completed build in private custody
+
+For OPS-05, the authorized release custodian can retain the completion marker and its ten files as one deterministic uncompressed USTAR file. This includes the compressed product archive and plain-text logs. Use approved private storage and transport. The carrier has no encryption. Keep it outside Git and public CI. Obtain the full approved commit separately. After an authorized promotion, select the actual merged `main` commit and rebuild there. The command checks the clean checkout, full revision and tree. Approval of a merge and its branch identity remain with the release owner.
+
+Retain the successful builder's `completion_sha256` and `sha256` separately as `COMPLETION_SHA256` and `ARCHIVE_SHA256`. Set `PRIVATE` to an existing owner-only directory outside the checkout. Use direct paths without symlinks. Run from the selected clean checkout on the supported Linux host.
+
+```sh
+umask 077
+CARRIER="$PRIVATE/SYNEQIS-$REVISION.tar"
+python3 -B release/full-product/retain.py --out "$OUTPUT" --carrier "$CARRIER" \
+  --revision "$REVISION" --completion-sha256 "$COMPLETION_SHA256" --archive-sha256 "$ARCHIVE_SHA256"
+```
+
+At receipt, use the same approved revision and the independently retained digests. For a readback check alone, omit `--restore`. Restoration writes the eleven evidence files to a fresh directory. Use the separate installation procedure for the nested distribution.
+
+```sh
+python3 -B release/full-product/retain.py --verify --carrier "$CARRIER" --restore "$PRIVATE/restored" \
+  --revision "$REVISION" --completion-sha256 "$COMPLETION_SHA256" --archive-sha256 "$ARCHIVE_SHA256"
+```
+
+The command rechecks the exact member list, contents and release observations before publication. It refuses links, malformed headers, extra members, existing destinations, carriers above 512 MiB and JSON evidence above 16 MiB per file. The marker is limited to 64 KiB. A successful exit prints the carrier SHA-256 and the two pinned digests. Preserve the result under the approved retention policy. If a final sync fails, a destination may be visible. Preserve the failed attempt and retry with a fresh name. Local readback leaves qualification, off-site custody, retention periods and disposal acceptance open.
+
+## Prepare the independent review index
+
 The private index joins separately held review inputs to that release. Run it in a controlled checkout. Omit both run arguments to list the unassessed inventory.
 
 ```sh
