@@ -33,7 +33,7 @@ def probability(pair):
     return Fraction(*pair)
 
 
-def native_record(cli, database, selector, scope, kind, event, directory):
+def planned_record(selector, scope, kind, event):
     selector = closed(selector, ("ref", "payload_sha256", "payload"))
     reference = closed(selector["ref"], (*scope, "kind", "native_id", "version"))
     if reference["kind"] != "EVIDENCE" or any(reference[key] != value for key, value in scope.items()):
@@ -51,28 +51,36 @@ def native_record(cli, database, selector, scope, kind, event, directory):
     value = probability(document[measure]) if kind == "forecast" else document[measure]
     if kind == "outcome" and (type(value) is not int or value not in (0, 1)):
         raise ValueError("Outcome is not a binary measurement")
-    ref_file = directory / "selector.json"
+    return value, reference, pin, len(raw)
+
+
+def inspect_batch(cli, database, expected, selectors):
+    with tempfile.TemporaryDirectory(prefix="syneqis-forecast-") as directory:
+        ref_file = Path(directory) / "selectors.json"
+        ref_file.write_bytes(canonical([row[1] for row in selectors]))
+        result = subprocess.run([cli, "record-inspect-batch", "--db", database, "--identities", ref_file,
+                                 "--checkpoint-sha256", expected], capture_output=True, timeout=30, check=False)
+    if result.returncode or result.stderr:
+        raise ValueError("Pinned forecast checkpoint or required record is missing or unreadable")
+    response = closed(parse(result.stdout), ("checkpoint_digest", "records"))
+    if raw_digest(response["checkpoint_digest"]) != expected:
+        raise ValueError("Native forecast checkpoint changed")
+    rows = response["records"]
+    if not isinstance(rows, list) or len(rows) != len(selectors):
+        raise ValueError("Native forecast record count mismatch")
+    return [checked_record(selector, row) for selector, row in zip(selectors, rows, strict=True)]
+
+
+def checked_record(selector, row):
+    value, reference, pin, size = selector
+    observed = closed(row, ("position", "source_ref", "reference_digest", "payload_digest", "payload_bytes"))
     ref_bytes = canonical(reference)
-    ref_file.write_bytes(ref_bytes)
-    inspected = subprocess.run([cli, "record-inspect", "--db", database, "--identity", ref_file],
-                               capture_output=True, timeout=30, check=False)
-    if inspected.returncode or inspected.stderr:
-        raise ValueError("Required native forecast or outcome is missing or unreadable")
-    observed = closed(parse(inspected.stdout), ("position", "source_ref", "reference_digest", "payload_digest", "payload_bytes"))
     position = observed["position"]
     if (observed["source_ref"] != reference or raw_digest(observed["reference_digest"]) != sha256(ref_bytes)
-            or raw_digest(observed["payload_digest"]) != pin or observed["payload_bytes"] != len(raw)
+            or raw_digest(observed["payload_digest"]) != pin or observed["payload_bytes"] != size
             or type(position) is not int or position < 1):
         raise ValueError("Native forecast or outcome differs from the retained pin")
     return value, position, {"ref": reference, "position": position, "payload_sha256": pin}
-
-
-def verify_checkpoint(cli, database, expected):
-    result = subprocess.run([cli, "record-checkpoint", "--db", database], capture_output=True, timeout=30, check=False)
-    if result.returncode or result.stderr:
-        raise ValueError("Native forecast checkpoint is unreadable")
-    if raw_digest(closed(parse(result.stdout), ("checkpoint_digest", "rows"))["checkpoint_digest"]) != expected:
-        raise ValueError("Native forecast checkpoint changed")
 
 
 def score(cli, database, plan, plan_pin):
@@ -85,26 +93,27 @@ def score(cli, database, plan, plan_pin):
     if not isinstance(cases, list) or not 1 <= len(cases) <= 64:
         raise ValueError("Forecast evaluation requires one to 64 declared cases")
     checkpoint = digest(plan["checkpoint_sha256"])
-    verify_checkpoint(cli, database, checkpoint)
+    events, positions = set(), set()
+    selectors = []
+    for case in cases:
+        case = closed(case, ("event", "forecast", "outcome"))
+        event = identifier(case["event"])
+        if event in events:
+            raise ValueError("Forecast evaluation repeats an event")
+        events.add(event)
+        selectors.extend(planned_record(case[kind], scope, kind, event) for kind in ("forecast", "outcome"))
+    records = inspect_batch(cli, database, checkpoint, selectors)
     observed = []
     calibration = [[] for _ in range(4)]
-    events, positions = set(), set()
-    with tempfile.TemporaryDirectory(prefix="syneqis-forecast-") as temporary:
-        directory = Path(temporary)
-        for case in cases:
-            case = closed(case, ("event", "forecast", "outcome"))
-            event = identifier(case["event"])
-            forecast, before, forecast_basis = native_record(cli, database, case["forecast"], scope, "forecast", event, directory)
-            outcome, after, outcome_basis = native_record(cli, database, case["outcome"], scope, "outcome", event, directory)
-            if event in events or before == after or before in positions or after in positions:
-                raise ValueError("Forecast evaluation repeats an event or record revision")
-            events.add(event)
-            positions.update((before, after))
-            error = (forecast - outcome) ** 2
-            observed.append({"event": event, "forecast": forecast_basis, "outcome": outcome_basis,
-                             "squared_error": str(error)})
-            calibration[min(3, 4 * forecast // 1)].append((forecast, outcome))
-    verify_checkpoint(cli, database, checkpoint)
+    for case, (forecast, before, forecast_basis), (outcome, after, outcome_basis) in zip(
+            cases, records[::2], records[1::2], strict=True):
+        if before == after or before in positions or after in positions:
+            raise ValueError("Forecast evaluation repeats a record revision")
+        positions.update((before, after))
+        error = (forecast - outcome) ** 2
+        observed.append({"event": case["event"], "forecast": forecast_basis, "outcome": outcome_basis,
+                         "squared_error": str(error)})
+        calibration[min(3, 4 * forecast // 1)].append((forecast, outcome))
     if max(item["forecast"]["position"] for item in observed) >= min(item["outcome"]["position"] for item in observed):
         raise ValueError("The complete forecast batch was not recorded before the outcomes")
     brier = sum(Fraction(item["squared_error"]) for item in observed) / len(observed)

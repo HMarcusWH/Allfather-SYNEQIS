@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use syneqis_kernel::RawDigest;
-use syneqis_storage::records::{ImportRecord, RecordStore};
+use syneqis_storage::records::{ImportRecord, RecordStore, StoredRecord};
 use syneqis_wire::{
     Api43BE90E95A9E, ApiC3938B54D1E7, CliReply, Digest, DigestProfile, FaultCode,
     FromCheckedWire, NativeRef, Outcome, Value, WireV1,
@@ -49,7 +49,12 @@ pub(super) fn inspect(args: &[String]) -> Outcome<CliReply> {
     let stored = RecordStore::open_existing(db)?
         .get(&selector)?
         .ok_or_else(|| fault(FaultCode::MissingPrerequisite))?;
-    success(Value::Object(BTreeMap::from([
+    success(metadata(&stored)?)
+}
+
+fn metadata(stored: &StoredRecord) -> Outcome<Value> {
+    let bounds = limits();
+    Ok(Value::Object(BTreeMap::from([
         ("position".into(), Value::Integer(stored.position)),
         (
             "source_ref".into(),
@@ -75,7 +80,7 @@ pub(super) fn checkpoint(args: &[String]) -> Outcome<CliReply> {
     let database = Path::new(flags["--db"]);
     let [wal, shm, journal] = database_sidecars(database);
     distinct_paths(&[database, &wal, &shm, &journal])?;
-    let checkpoint = RecordStore::open_existing(database)?.checkpoint(&limits())?;
+    let checkpoint = RecordStore::open_existing(database)?.checkpoint_all()?;
     success(Value::Object(BTreeMap::from([
         ("rows".into(), Value::Integer(checkpoint.len() as i64)),
         (
@@ -105,7 +110,7 @@ pub(super) fn restore(args: &[String]) -> Outcome<CliReply> {
         &source_journal,
     ])?;
     let expected = RawDigest::from_hex(flags["--checkpoint-sha256"])?;
-    let checkpoint = RecordStore::open_existing(source)?.checkpoint(&limits())?;
+    let checkpoint = RecordStore::open_existing(source)?.checkpoint_all()?;
     if checkpoint.digest() != expected {
         return Err(fault(FaultCode::Identity));
     }
@@ -113,5 +118,56 @@ pub(super) fn restore(args: &[String]) -> Outcome<CliReply> {
     success(Value::Object(BTreeMap::from([
         ("inserted".into(), Value::Integer(counts.inserted as i64)),
         ("existing".into(), Value::Integer(counts.existing as i64)),
+    ])))
+}
+
+/// Read canonical selectors in request order from one independently pinned cut.
+/// The complete cut is validated even if the request selects only one record.
+pub(super) fn inspect_batch(args: &[String]) -> Outcome<CliReply> {
+    let flags = flag_values(args, &["--db", "--identities", "--checkpoint-sha256"])?;
+    let db = Path::new(flags["--db"]);
+    let selectors = Path::new(flags["--identities"]);
+    let [wal, shm, journal] = database_sidecars(db);
+    distinct_paths(&[db, &wal, &shm, &journal, selectors])?;
+    let expected = RawDigest::from_hex(flags["--checkpoint-sha256"])?;
+    let bounds = limits();
+    let raw = read_input(selectors, bounds.object_bytes)?;
+    let Value::Array(requested) = WireV1::parse_strict(&raw, &bounds)? else {
+        return Err(fault(FaultCode::Shape));
+    };
+    if !(1..=128).contains(&requested.len()) {
+        return Err(fault(FaultCode::Limit));
+    }
+    let mut index = BTreeMap::new();
+    for (offset, selector) in requested.iter().enumerate() {
+        let key = WireV1::canonical_wire(selector, &bounds)?;
+        NativeRef::try_from_wire(&key, &bounds)?;
+        if index.insert(key, offset).is_some() {
+            return Err(fault(FaultCode::Conflict));
+        }
+    }
+    let cut = RecordStore::open_existing(db)?.checkpoint_all()?;
+    if cut.digest() != expected {
+        return Err(fault(FaultCode::Identity));
+    }
+    let mut result = Vec::with_capacity(requested.len());
+    result.resize_with(requested.len(), || Value::Null);
+    for record in cut.records() {
+        if let Some(offset) = index.remove(&record.reference) {
+            result[offset] = metadata(record)?;
+        }
+    }
+    if !index.is_empty() {
+        return Err(fault(FaultCode::MissingPrerequisite));
+    }
+    success(Value::Object(BTreeMap::from([
+        ("records".into(), Value::Array(result)),
+        (
+            "checkpoint_digest".into(),
+            digest_value(&Digest {
+                profile: DigestProfile::Raw,
+                sha256: *expected.as_bytes(),
+            }),
+        ),
     ])))
 }
