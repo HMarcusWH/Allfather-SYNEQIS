@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import sqlite3
 import stat
@@ -465,6 +466,53 @@ def review_status(report, previous=None):
             "missing_obligations": missing, "review_reasons": reasons, "deployment": "NOT_ASSESSED"}
 
 
+def review_environment(install, manifest_pin, profile_pin, work, context, context_pin):
+    """Audit the selected installation before and after the disposable observations."""
+    manifest = pinned_document(install / "install-manifest.json", manifest_pin)
+    files = manifest["files"]
+    audit = "share/syneqis/ops/install_audit.py"
+    require(raw_sha(regular(install / audit, 1 << 20)) == exact_sha(files[audit]["sha256"]),
+            "Installed audit helper differs")
+    require(raw_sha(regular(Path(__file__), 1 << 20)) == files["bin/syneqis-rfsa-core"]["sha256"]
+            and profile_pin == files["share/syneqis/rfsa/core-profile.json"]["sha256"],
+            "Witness or profile differs from the selected build")
+    require(re.fullmatch(r"[a-f0-9]{40}", manifest["tree"]), "Invalid source tree")
+    check_tree = runpy.run_path(str(install / audit))["check_tree"]
+    count = check_tree(install, manifest)
+    raw = regular(context, 64 << 10)
+    require(raw.strip() and raw_sha(raw) == exact_sha(context_pin), "Host context is empty or changed")
+    location = work.stat()
+    require(stat.S_ISDIR(location.st_mode) and not work.is_relative_to(install),
+            "Use an existing review directory outside the installation")
+    probe = invoke(install / "bin/syneqis-check-host", "--directory", work)
+    require(probe["schema"] == "syneqis-host-observation/v1"
+            and probe["checked"] == ["procfs", "rename_noreplace", "sqlite_strict", "wal_snapshot", "writer_exclusion"],
+            "Incomplete host observation")
+    # Free space is transient. Retain the stable facts and the actual volume and directory identity.
+    host = {key: probe[key] for key in ("schema", "glibc", "python", "sqlite", "worker", "checked")}
+    host.update(context_sha256=context_pin, device=location.st_dev, inode=location.st_ino)
+    build = {"tree": manifest["tree"], "receipt_sha256": exact_sha(manifest["receipt_sha256"]),
+             "verified_files": count}
+
+    def finish(report):
+        require(os.path.samestat(location, work.stat()) and check_tree(install, manifest) == count,
+                "Review directory or installation changed during observation")
+        require(raw_sha(regular(context, 64 << 10)) == context_pin, "Host context changed during observation")
+        return {"schema": "syneqis-rfsa-review-input/v1", "status": "REVIEW_INPUT_ONLY",
+                "build": build, "host": host, "witness": report, "proof_replay": "UNKNOWN",
+                "implementation_correspondence": "NOT_ASSESSED", "deployment_correspondence": "NOT_ASSESSED",
+                "independent_review": "NOT_ASSESSED", "qualification": "OPEN", "authority_granted": False}
+
+    return finish
+
+
+def check_review_input(fresh, retained, pin):
+    """Only a live replay can supply fresh observations. Never import decisions from retained bytes."""
+    raw = regular(retained, 256 << 10)
+    require(raw_sha(raw) == exact_sha(pin), "Review input commitment differs")
+    require(raw == canonical(fresh) + b"\n", "Review input differs from fresh observations")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", type=Path, default=Path(__file__).resolve().parents[1])
@@ -476,12 +524,24 @@ def main():
                         help="include the pinned local approval and effect observations for F2 and F3")
     parser.add_argument("--prior-report", nargs=2, metavar=("REPORT", "SHA256"),
                         help="compare this scoped correspondence with an independently retained report")
+    parser.add_argument("--review-input", nargs=3, metavar=("DIRECTORY", "HOST_CONTEXT", "SHA256"),
+                        help="bind the witness to a checked installation, local volume and retained host assumptions")
+    parser.add_argument("--check-review-input", nargs=2, metavar=("INPUT", "SHA256"),
+                        help="require the fresh review input to reproduce independently retained bytes")
     args = parser.parse_args()
+    if args.check_review_input and not args.review_input:
+        parser.error("--check-review-input requires --review-input")
     try:
         require(pinned_document(args.profile, args.profile_sha256) == PROFILE, "Declared RFSA profile changed")
         binaries = installation(args.install.resolve(), args.install_manifest_sha256, args.revision)
         cli, verifier = binaries["syneqis-cli"], binaries["syneqis-verifier"]
-        with tempfile.TemporaryDirectory(prefix="rfsa-core-") as temporary:
+        work = None
+        if args.review_input:
+            target, context, context_pin = args.review_input
+            work = Path(target).resolve(strict=True)
+            finish = review_environment(args.install.resolve(), args.install_manifest_sha256, args.profile_sha256,
+                                        work, Path(context), context_pin)
+        with tempfile.TemporaryDirectory(prefix="rfsa-core-", dir=work) as temporary:
             root = Path(temporary)
             model = fixed_point()
             authority = authority_sample(cli, root)
@@ -503,6 +563,11 @@ def main():
             require(isinstance(previous, dict) and isinstance(previous.get("basis"), dict), "Invalid prior basis")
             report["prior_report_sha256"] = prior_pin
         report["review"] = review_status(report, previous)
+        if args.review_input:
+            report = finish(report)
+        if args.check_review_input:
+            retained, pin = args.check_review_input
+            check_review_input(report, Path(retained), pin)
         print(canonical(report).decode("ascii"))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, sqlite3.Error, subprocess.SubprocessError) as error:
         parser.exit(20, f"{error}\n")

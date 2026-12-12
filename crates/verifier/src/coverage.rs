@@ -103,8 +103,12 @@ impl ApiC9CB5F1064A2 for VerifierV1 {
 mod tests {
     use super::*;
     use crate::verify::{digest_value, id, obj, text, wire_digest};
+    use crate::Api75FC300C36DF;
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use syneqis_wire::{
-        Api43BE90E95A9E, ApiC3938B54D1E7, Basis, CaptureDirectory, Digest, DigestProfile, Gap, Value, WireV1,
+        Api43BE90E95A9E, ApiC3938B54D1E7, Basis, CaptureDirectory, Digest, DigestProfile, Fault, Gap,
+        ReceiptInputs, Timestamp, ValidatedText, Value, WireV1,
     };
 
     fn identity(version: usize) -> Value {
@@ -127,16 +131,30 @@ mod tests {
         ])
     }
 
-    fn package(count: usize) -> Outcome<FrozenPackage> {
-        use std::fs;
-        let dir = std::env::temp_dir().join(format!(
-            "coverage-{}-{:?}-{count}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        fs::create_dir(&dir).unwrap();
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "coverage-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn write_fixture(dir: &Path, offset: usize, count: usize, expected: Option<&ExpectedSet>) -> Outcome<()> {
+        let last = offset + count;
         let mut members = vec![];
-        for i in 1..=count {
+        for i in offset + 1..=last {
             let digest = || digest_value(&Digest { profile: DigestProfile::NativeCanonical, sha256: [0; 32] });
             let payload = obj([
                 ("operation_id", text("demo")),
@@ -158,7 +176,7 @@ mod tests {
                 ("payload", payload),
                 (
                     "links",
-                    Value::Array(vec![identity(if count == 500 && i == count { count + 40 } else { count })]),
+                    Value::Array(vec![identity(if count == 500 && i == last { last + 40 } else { last })]),
                 ),
                 ("limitations", Value::Array(vec![])),
             ]);
@@ -172,18 +190,26 @@ mod tests {
                 ("digest", digest_value(&WireV1::digest_bytes(&raw))),
             ]));
         }
-        // This profile uses a fixed-width path and digest. Version 1 is
-        // a shortest member. Its length alone proves a 4,096-member manifest
-        // would exceed the object ceiling even without commas or a header.
+        // The fixed-width paths and digests make version 1 a shortest member.
         let minimum = WireV1::canonical_wire(&members[0], &HARD)?.len() as u64;
         assert!(minimum * u64::from(HARD.members) > HARD.object_bytes);
-        let pin = digest_value(&wire_digest(&scope())?);
-        let manifest = obj([
+        let pin = match expected {
+            Some(set) => digest_value(&WireV1::digest_checked_wire(set)),
+            None => digest_value(&wire_digest(&scope())?),
+        };
+        let bundle = if offset == 0 { text("example") } else { text(&format!("example-{offset}")) };
+        let manifest = fixture_manifest(bundle, members, pin)?;
+        fs::write(dir.join("manifest.json"), WireV1::canonical_wire(&manifest, &HARD)?).unwrap();
+        Ok(())
+    }
+
+    fn fixture_manifest(bundle: Value, members: Vec<Value>, pin: Value) -> Outcome<Value> {
+        Ok(obj([
             ("schema_version", text("1.0")),
             ("wire_profile", text("syneqis-wire-v1")),
             ("exporter_release", text("demo")),
             ("producer_release", text("demo")),
-            ("bundle_id", text("example")),
+            ("bundle_id", bundle),
             ("snapshot_id", text("snapshot")),
             ("scope", scope()),
             ("streams", Value::Array(vec![])),
@@ -193,11 +219,13 @@ mod tests {
             ("omissions", Value::Array(vec![])),
             ("transforms", Value::Array(vec![])),
             ("policy_digest", digest_value(&wire_digest(&scope())?)),
-        ]);
-        fs::write(dir.join("manifest.json"), WireV1::canonical_wire(&manifest, &HARD)?).unwrap();
-        let result = WireV1::capture_directory(&dir, &HARD);
-        fs::remove_dir_all(&dir).unwrap();
-        result
+        ]))
+    }
+
+    fn package(count: usize) -> Outcome<FrozenPackage> {
+        let dir = Fixture::new();
+        write_fixture(&dir.0, 0, count, None)?;
+        WireV1::capture_directory(&dir.0, &HARD)
     }
 
     fn check(version: usize, code: &str) -> Check {
@@ -328,21 +356,12 @@ mod tests {
             }
         }
     }
-    // Run each size in a fresh test process for Linux VmHWM. The measured
-    // peak includes test fixture construction, capture, coverage and receipt.
-    // It is not the allocation size of just the borrowed map.
-    #[test]
-    fn coverage_receipt() {
-        use crate::Api75FC300C36DF;
-        use syneqis_wire::{ReceiptInputs, Timestamp, ValidatedText};
-        let count = std::env::var("SYNEQIS_RSS_REFS").map_or(32, |s| s.parse::<usize>().unwrap());
-        assert!(matches!(count, 1 | 32 | 1024 | 4096));
-        let captured = count.min(1024);
-        let package = package(captured).ok().unwrap();
+
+    fn reversed_expected(offset: usize, count: usize) -> ExpectedSet {
         let case = obj([
             ("case_id", text("demo")),
-            ("request_ref", identity(1)),
-            ("required_event_refs", Value::Array((1..=count).rev().map(identity).collect())),
+            ("request_ref", identity(offset + 1)),
+            ("required_event_refs", Value::Array((offset + 1..=offset + count).rev().map(identity).collect())),
             ("expected_mock_count", Value::Integer(0)),
             ("expected_stage", text("demo")),
             ("required_links", Value::Array(vec![])),
@@ -358,15 +377,109 @@ mod tests {
             ("case_specs", Value::Array(vec![case])),
         ]);
         let raw = WireV1::canonical_wire(&request, &HARD).ok().unwrap();
-        let expected = ExpectedSet::try_from_wire(&raw, &HARD).ok().unwrap();
-        let inputs = ReceiptInputs {
+        ExpectedSet::try_from_wire(&raw, &HARD).ok().unwrap()
+    }
+
+    fn receipt_inputs(package: &FrozenPackage, expected: &ExpectedSet) -> ReceiptInputs {
+        ReceiptInputs {
             bundle: WireV1::digest_checked_wire(package.manifest()),
-            expected: WireV1::digest_checked_wire(&expected),
+            expected: WireV1::digest_checked_wire(expected),
             policy: wire_digest(&scope()).ok().unwrap(),
             trust: None,
             verifier: id(crate::receipt::RELEASE).ok().unwrap(),
             at: Timestamp::try_from_text("2030-01-02T09:30:00.000Z").ok().unwrap(),
-        };
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn peak_kib() -> usize {
+        let stats = fs::read_to_string("/proc/self/status").unwrap();
+        stats.lines().find(|line| line.starts_with("VmHWM:")).unwrap()
+            .split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn four_packages_cover_4096_distinct_versions() {
+        const TOTAL: usize = 4096;
+        const PART: usize = 1024;
+        let mut captured = BTreeSet::new();
+        let mut receipts = BTreeSet::new();
+        let mut all_members = Vec::new();
+        for offset in (0..TOTAL).step_by(PART) {
+            let expected = reversed_expected(offset, PART);
+            let dir = Fixture::new();
+            write_fixture(&dir.0, offset, PART, Some(&expected)).ok().unwrap();
+            let package = WireV1::capture_directory(&dir.0, &HARD).ok().unwrap();
+            assert_eq!(package.members().len(), PART);
+            let linear = MemberIndex { package: &package, entries: None };
+            let baseline = linear.compare(&expected, &[]).ok().unwrap();
+            let indexed = VerifierV1::compare_expected(&expected, &package, &[]).ok().unwrap();
+            same_coverage(&baseline, &indexed);
+            assert_eq!(indexed.present.len(), PART);
+            for (record, version) in indexed.present.iter().zip((offset + 1..=offset + PART).rev()) {
+                assert!(record.same_identity(&native_ref(&identity(version)).ok().unwrap()));
+                assert!(captured.insert(record.canonical_wire_bytes().to_vec()));
+            }
+            let inputs = receipt_inputs(&package, &expected);
+            let checks = [check(offset + 1, "UNVERIFIED")];
+            let make = |coverage| VerifierV1::make_receipt(&checks, coverage, &inputs, &[]).ok().unwrap();
+            let receipt = make(&indexed);
+            assert!(receipt.canonical_wire_bytes() == make(&baseline).canonical_wire_bytes());
+            assert!(receipts.insert(WireV1::digest_checked_wire(&receipt).sha256));
+
+            // Keep just the descriptors for an oversized single-manifest control.
+            let Value::Object(mut manifest) = decoded(package.manifest()).ok().unwrap() else { panic!() };
+            let Some(Value::Array(members)) = manifest.remove("members") else {
+                panic!("captured manifest lacks its member array")
+            };
+            all_members.extend(members);
+        }
+        assert_eq!(captured.len(), TOTAL);
+        assert_eq!(receipts.len(), TOTAL / PART);
+        assert_eq!(all_members.len(), TOTAL);
+        let full = reversed_expected(0, TOTAL);
+        let pin = digest_value(&WireV1::digest_checked_wire(&full));
+        let manifest = fixture_manifest(text("oversize"), all_members, pin).ok().unwrap();
+        assert!(matches!(
+            WireV1::canonical_wire(&manifest, &HARD),
+            Err(Fault { code: FaultCode::Limit, .. })
+        ));
+        #[cfg(target_os = "linux")]
+        println!(
+            "Captured {} versions in {} packages. Combined test VmHWM {} KiB.",
+            captured.len(), receipts.len(), peak_kib()
+        );
+    }
+
+    #[test]
+    fn capture_enforces_inclusive_manifest_byte_ceiling() {
+        // Keep the member count constant to isolate the raw manifest byte cap.
+        let dir = Fixture::new();
+        write_fixture(&dir.0, 0, 1, None).ok().unwrap();
+        let path = dir.0.join("manifest.json");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.resize(HARD.object_bytes as usize, b' ');
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(WireV1::capture_directory(&dir.0, &HARD).ok().unwrap().members().len(), 1);
+        bytes.push(b' ');
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            WireV1::capture_directory(&dir.0, &HARD),
+            Err(Fault { code: FaultCode::Limit, .. })
+        ));
+    }
+
+    // Run each size in a fresh test process for Linux VmHWM. The measured
+    // peak includes test fixture construction, capture, coverage and receipt.
+    // It is not the allocation size of just the borrowed map.
+    #[test]
+    fn coverage_receipt() {
+        let count = std::env::var("SYNEQIS_RSS_REFS").map_or(32, |s| s.parse::<usize>().unwrap());
+        assert!(matches!(count, 1 | 32 | 1024 | 4096));
+        let captured = count.min(1024);
+        let package = package(captured).ok().unwrap();
+        let expected = reversed_expected(0, count);
+        let inputs = receipt_inputs(&package, &expected);
         let observed = |index: MemberIndex<'_>| {
             let coverage = index.compare(&expected, &[]).ok().unwrap();
             assert_eq!(coverage.present.len(), captured);
@@ -388,9 +501,7 @@ mod tests {
         };
         #[cfg(target_os = "linux")]
         if mode != "both" {
-            let stats = std::fs::read_to_string("/proc/self/status").unwrap();
-            let peak =
-                stats.lines().find(|line| line.starts_with("VmHWM:")).unwrap().split_whitespace().nth(1).unwrap();
+            let peak = peak_kib();
             println!("RSS {mode} {captured} {count} {peak} {}", crate::verify::hex(&digest));
         }
     }
