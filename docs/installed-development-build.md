@@ -4,6 +4,7 @@ Use this guide inside an extracted **0.1.0 development distribution**. Start wit
 
 | I want to… | Start here | What I need |
 | --- | --- | --- |
+| Connect a local consumer and reconcile receipts | [Exchange replay](#rehearse-the-partner-api) | Installed files and loopback |
 | Verify an agent execution and a later challenge | [Agent evidence](#trace-an-agent-and-check-recovery) | Installed files only |
 | Follow a complete business case | [Briefing and feedback](#follow-a-briefing-from-capture-to-feedback) | Installed files only |
 | Check import, retry and recovery | [Native record](#import-and-inspect-a-native-revision) | Installed files only |
@@ -29,6 +30,18 @@ printf 'Example files go in %s\n' "$work"
 Keep generated files outside the installation. An inventory check can reject even one extra file. The source commit, tree and file hashes are in `install-manifest.json`. Look in `share/syneqis/RELEASE-NOTES.md` for release scope and `share/syneqis/ops/README.md` for verification and recovery.
 
 The demos use fictional operators and local stores. A **pin** is an expected digest. The examples compute pins locally to make the steps reproducible. An independent review requires expected values retained separately from the data under review. A **cut** identifies the history included in a particular observation, such as a ledger sequence and its digest.
+
+## Rehearse the partner API
+
+Use the shell setup above. Run a private server and two reference consumers on loopback. The command starts and stops the server, tests restart and cursor recovery, and revokes its temporary credentials.
+
+```sh
+pin=$(sha256sum install-manifest.json | cut -d' ' -f1)
+bin/syneqis-exchange-replay --work "$work/exchange" --manifest-sha256 "$pin"
+echo "$work/exchange/exchange.html"
+```
+
+Open the file locally. Expect five original events, four updates, nine receipts and zero duplicate imports. The lab records delivery only. The partner still owns assessment. Use `share/syneqis/exchange-api/README.md` to connect another client, configure freshness and rotate credentials. The same directory contains the OpenAPI contract, polling and recovery instructions.
 
 ## Trace an agent and check recovery
 

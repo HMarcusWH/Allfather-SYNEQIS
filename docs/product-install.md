@@ -17,6 +17,8 @@ test -r /proc/self/status
 
 Once the archive has been verified and extracted, run `bin/syneqis-check-host --directory "$work"` from the installation root with `work` set to a writable directory on the intended data volume. Use `--minimum-free-bytes` for the site’s free-space requirement. The probe tests cross-process writer exclusion and visibility of the last committed snapshot, then removes its temporary files.
 
+The [exchange rehearsal](installed-development-build.md#rehearse-the-partner-api) also needs permission to open a temporary loopback HTTP listener. The API contract is included in every distribution under `share/syneqis/exchange-api/openapi.json`. It can be read without installing the optional wire schemas.
+
 ## Choose the distribution
 
 | Source | What you receive | Verification |

@@ -322,6 +322,12 @@ def check(install, tmp, require_schemas=False, require_browser=False):
             "Installed host check did not confirm SQLite locking")
     subprocess.run([binaries / "syneqis-track-a", "demo", "--work", tmp / "track-a"],
                    check=True, timeout=180)
+    exchange = json.loads(run(binaries / "syneqis-exchange-replay", "--work", tmp / "exchange",
+                              "--manifest-sha256", hashlib.sha256((install/"install-manifest.json").read_bytes()).hexdigest()))
+    require(exchange["acknowledged"] == 9 and exchange["duplicate_imports"] == 0
+            and not exchange["authority_granted"] and exchange["partner_assessment"] == "NOT_ASSESSED",
+            "Local API replay failed")
+    print("Exchange replay verified two scoped connectors and nine receipts after restart.")
     re2 = binaries / "syneqis-re2-check"
     affine = assets / "encabulator/affine"
     certificate = tmp / "affine.json"
@@ -436,16 +442,31 @@ def check(install, tmp, require_schemas=False, require_browser=False):
     observe_rfsa(install, tmp / "rfsa")
     exact_revision = json.loads((install / "install-manifest.json").read_bytes())["commit"]
     effect_plan = tmp / "rfsa/observation-plan.json"
-    assurance = json.loads(run(binaries / "syneqis-rfsa-core", "--install", install,
-                               "--install-manifest-sha256", install_manifest, "--revision", exact_revision,
-                               "--profile", guides / "rfsa/core-profile.json", "--profile-sha256",
-                               "5a52fc259bd6c2542ad73f7aa172356419c50de7d91767d6d402337ae8dc4431",
-                               "--effect-sample", effect_plan, hashlib.sha256(effect_plan.read_bytes()).hexdigest(),
-                               tmp / "rfsa/independent-snapshot.sqlite3"))
+    witness_args = (
+        binaries / "syneqis-rfsa-core", "--install", install,
+        "--install-manifest-sha256", install_manifest, "--revision", exact_revision,
+        "--profile", guides / "rfsa/core-profile.json", "--profile-sha256",
+        "5a52fc259bd6c2542ad73f7aa172356419c50de7d91767d6d402337ae8dc4431",
+        "--effect-sample", effect_plan, hashlib.sha256(effect_plan.read_bytes()).hexdigest(),
+        tmp / "rfsa/independent-snapshot.sqlite3")
+    assurance = json.loads(run(*witness_args))
     require(isinstance(assurance, dict) and assurance.get("revision") == exact_revision,
             "Installed core assurance observed a different revision.")
     require(all(assurance["correspondence"][f"F{i}"]["status"] == "BOUNDED_SAMPLE_OBSERVED"
                 for i in range(1, 7)), "Installed RFSA correspondence sample missing")
+    context = tmp / "rfsa/host-assumptions.txt"
+    context.write_text("Synthetic local replay assumes a trusted clock, local SQLite locking and closed test data.\n")
+    review_args = (*witness_args, "--review-input", tmp / "rfsa", context,
+                   hashlib.sha256(context.read_bytes()).hexdigest())
+    retained = tmp / "rfsa/review-input.json"
+    original = run(*review_args)
+    retained.write_bytes(original)
+    bundle = json.loads(original)
+    require(bundle["witness"] == assurance and bundle["status"] == "REVIEW_INPUT_ONLY"
+            and not bundle["authority_granted"] and bundle["qualification"] == "OPEN",
+            "Review input differs from the original observations or claims qualification")
+    require(original == run(*review_args, "--check-review-input", retained, hashlib.sha256(original).hexdigest()),
+            "Installed RFSA review replay changed")
     source = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, "-B", source / "tools/check_evolution_fixtures.py", install],
                    check=True, timeout=180)

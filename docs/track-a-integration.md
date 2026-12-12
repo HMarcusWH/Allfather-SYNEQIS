@@ -6,7 +6,9 @@
 
 Allfather can record what a synthetic agent was allowed to do, observe the actual invocation, and give a local recipient a verifiable account of the outcome. The local recipient can acknowledge the submission, challenge the observation and withdraw reliance. The demonstration uses fictional grants and clocks and a separate SQLite inbox. It makes no requests to a SYNEQIS endpoint.
 
-A partner integration would connect a scoped source of execution evidence to a supported recipient intake. The current lab profile illustrates the evidence that could travel between those systems. The partner owns the final control mapping and any assessment.
+The [exchange service and reference client](../product/exchange/api/README.md) connect this inbox to a separate consumer on the same host. The server independently replays the source records and projects a scoped observation for each delivery, review and reliance change. The consumer imports a page, sends a stable receipt per event and checkpoints the page. A changed receipt conflicts. The partner owns the final control mapping and any assessment.
+
+Use the [OpenAPI document](../product/exchange/api/openapi.json) for the routes and the [protocol guide](../product/exchange/api/protocol.md) for ordering, retry and digest rules. The exchange accepts delivery decisions only. Capture and administration stay on the operator side.
 
 | Local test | Comparison | What a reviewer can conclude |
 | --- | --- | --- |
@@ -29,7 +31,7 @@ The [operator walkthrough](../product/exchange/native_evidence/README.md#run-a-p
 | Owner | Evidence needed before an external pilot |
 | --- | --- |
 | Control owner | Confirm the catalogue edition, exact tests, evidence roles, exclusions, validity and the policy for conflicting grant states. |
-| SYNEQIS intake owner | Provide a versioned fictional submission, acknowledgement and refusal. Specify correction ancestry, retry and duplicate rules, and how to obtain an independently reviewed disposition. |
+| SYNEQIS intake owner | Review the proposed v1 exchange against a fictional submission, acknowledgement and refusal from the target system. Specify correction ancestry, retry and duplicate rules, and how to obtain an independently reviewed disposition. |
 | Identity owners | Bind the source, tenant, workspace, agent, reviewer and service identity to purpose and audience. Exercise retirement, ambiguous identity and cross-workspace refusal. |
 | Disclosure owner | Approve the payload and metadata allowed for each audience. Specify who may reconcile [source-held aliases](../crates/export/scoped-metadata.md) and how long those mappings may live. |
 | Service and records owners | Approve freshness and expiry, consent, backlog limits, stop conditions, credential rotation and alert routing. Rehearse restore and custody transfer, storage, retrieval, disposal and holds using the selected environment. |
