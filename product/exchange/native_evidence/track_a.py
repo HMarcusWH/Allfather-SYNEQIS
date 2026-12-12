@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Run the offline Track A capture and deliver its versioned evidence to a local inbox."""
+import argparse
+from contextlib import ExitStack, closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+INSTALLED = HERE.name == "bin"
+SHARE = HERE.parent / "share/syneqis/track-a" if INSTALLED else HERE
+BIN = HERE if INSTALLED else Path(os.environ.get(
+    "SYNEQIS_BIN_DIR", HERE.parents[2] / "target/x86_64-unknown-linux-gnu/release")).resolve()
+CHECK = BIN / "syneqis-track-a-check" if INSTALLED else HERE / "check.py"
+sys.path.insert(0, str(SHARE))
+import recipient
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent) as file:
+        file.write(encode(value))
+        file.flush()
+        os.fsync(file.fileno())
+        os.link(file.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def native(*args):
+    return json.loads(subprocess.run([BIN / "syneqis-cli", *args], capture_output=True,
+                                     timeout=35, check=True).stdout)
+
+
+def observe(store, query):
+    with closing(sqlite3.connect(store.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute(query)]
+
+
+def grant_state(store):
+    row, = observe(store, "SELECT * FROM fixture_grants")
+    return row
+
+
+def revoke(store, when, lifecycle):
+    with closing(sqlite3.connect(store)) as db, db:
+        result = db.execute("UPDATE fixture_grants SET grant_state='REVOKED' WHERE "
+                            "source_system='fixture-source' AND tenant='tenant-a' AND "
+                            "workspace='lab-a' AND grant_id='G-1' AND grant_state='ADMITTED'")
+        if result.rowcount != 1:
+            raise ValueError("unexpected grant history")
+    lifecycle.append({"position": len(lifecycle)+1, "boundary": when, "state": grant_state(store)})
+
+
+def invoke(root, store, case, lifecycle, replay):
+    """Observe the callback over the whole child lifetime, including a no-callback run."""
+    trace = root / ("retry" if replay else "initial")
+    trace.mkdir()
+    with ExitStack() as stack:
+        def pipe(name):
+            os.mkfifo(trace / name, 0o600)
+            fd = os.open(trace / name, os.O_RDWR | os.O_NONBLOCK)
+            stack.callback(os.close, fd)
+            return fd
+        entered, ack = pipe("entered"), pipe("ack")
+        events = []
+        output = root / (trace.name + ".json")
+        with subprocess.Popen([BIN / "syneqis-cli", "fixture", "--case", case["fixture"],
+                               "--db", store, "--trace", trace, "--snapshot", output,
+                               "--release", "track-a-1"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            try:
+                deadline = time.monotonic() + 30
+                while True:
+                    finished = proc.poll() is not None
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("native source timed out")
+                    if select.select([entered], [], [], 0 if finished else .02)[0]:
+                        if os.read(entered, 4096) != b'{"event":"entered"}\n':
+                            raise ValueError("unknown callback")
+                        # Capture the committed reservation before providing the mock response.
+                        event, = observe(store, "SELECT position,dispatch,request_digest,units FROM "
+                                         "fixture_rows WHERE record_kind='ATTEMPT_RESERVATION'")
+                        events.append(event)
+                        if case["revoke"] == "IN_CALLBACK" and not replay and len(events) == 1:
+                            revoke(store, "IN_CALLBACK", lifecycle)
+                        os.write(ack, b"OK\n")
+                    elif finished:
+                        break
+                out, err = proc.communicate(timeout=1)
+                if proc.returncode:
+                    raise ValueError(f"source stopped: {err[:96]!r}")
+                if json.loads(out)["snapshot_digest"]["hex"] != sha(output.read_bytes()):
+                    raise ValueError("snapshot changed")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    return events, output
+
+
+def capture(root, label, scenario, profile):
+    root.mkdir(mode=0o700)
+    case = profile["cases"][scenario]
+    store = root / "source.sqlite"
+    facts = native("fixture-prepare", "--case", case["fixture"], "--db", store)
+    initial = grant_state(store)
+    owner = {"identity": facts["owner_decision"], "grant_id": facts["grant_id"],
+             "actor": profile["owner"], "basis": "SYNTHETIC_SEED",
+             "state": facts["grant_status"], "request": facts["grant_bound_request"]}
+    lifecycle = [{"position": 1, "boundary": "PREPARE", "state": initial}]
+    write(root / "before.json", {"owner": owner, "grant": initial, "request": facts["incoming_request"]})
+    if case["revoke"] == "BEFORE_CHECK":
+        revoke(store, "BEFORE_CHECK", lifecycle)
+    events, snapshot = invoke(root, store, case, lifecycle, False)
+    retry, again = invoke(root, store, case, lifecycle, True)
+    if snapshot.read_bytes() != again.read_bytes() or grant_state(store) != lifecycle[-1]["state"]:
+        raise ValueError("retry changed the source cut")
+    observer = {"window": "START_THROUGH_RETRY_EXIT", "first": events, "retry": retry}
+    write(root / "callback.json", observer)
+    # Independently read the persisted bytes and columns. A wire native_digest
+    # alone only commits to the whole request in the historical fixture.
+    ledger = []
+    previous = None
+    for row in observe(store, "SELECT * FROM fixture_rows ORDER BY position"):
+        row["envelope_sha256"] = sha(row.pop("envelope"))
+        row["previous"] = previous
+        previous = sha(encode(row))
+        ledger.append(row)
+    write(root / "ledger.json", ledger)
+    request = facts["incoming_request"]
+    scope = dict(facts["scope"], workspace=request["workspace"])
+    identity = {k: scope[k] for k in ("source_system", "tenant", "workspace")}
+    identity.update(kind="REQUEST", native_id=request["request_id"], version="1")
+    expected = {"schema_version": "1.0", "set_id": "track-a-lab", "version": "1", "scope": scope,
+                "case_specs": [{"case_id": case["fixture"], "request_ref": identity,
+                                "required_event_refs": [], "expected_mock_count": case["calls"],
+                                "expected_stage": "ACCEPT" if case["calls"] else "SCOPE_CHECK",
+                                "required_links": []}],
+                "required_predicates": [], "observer_id": "track-a-lab", "freeze_time": profile["clock"]}
+    write(root / "expected.json", expected)
+    write(root / "policy.json", profile["disclosure"])
+    bundle = root / "wire"
+    exported = native("export", "--snapshot", snapshot, "--expected", root / "expected.json",
+                      "--disclosure", root / "policy.json", "--out", bundle)
+    manifest = json.loads((bundle / "manifest.json").read_bytes())
+    if exported["bundle_digest"]["hex"] != sha(encode(manifest)):
+        raise ValueError("manifest mismatch")
+    records = [json.loads((bundle / m["path"]).read_bytes()) for m in manifest["members"]]
+    review = {"identity": facts["synthetic_source_review_id"], "role": "SYNTHETIC_REVIEW",
+              "reviewer": profile["source_reviewer"], "request": identity, "ledger_head": previous}
+    for entry in lifecycle:
+        state = entry.pop("state")
+        entry.update(grant_id=state["grant_id"], status=state["grant_state"],
+                     state_sha256=sha(encode(state)))
+    return {"schema": "track-a/execution/1", "id": label, "scenario": scenario,
+            "profile": sha(encode(profile)), "request": request,
+            "journal": {"manifest": manifest, "records": records, "expected": expected},
+            "witnesses": {"owner": owner, "grant": initial, "lifecycle": lifecycle, "ledger": ledger,
+                          "observer": observer, "review": review}}
+
+
+def attest(packet):
+    return {"schema": "track-a/anchors/1", "id": packet["id"], "scenario": packet["scenario"],
+            "profile": packet["profile"], "journal": sha(encode(packet["journal"])),
+            "request": sha(encode(packet["request"])),
+            "roots": {name: sha(encode(item)) for name, item in packet["witnesses"].items()}}
+
+
+def check(packet, anchors):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        write(path / "packet", packet)
+        write(path / "anchors", anchors)
+        result = subprocess.run([sys.executable, "-IB", CHECK, "--packet", path / "packet",
+                                 "--anchors", path / "anchors", "--anchor-sha256", sha(encode(anchors)),
+                                 "--profile-sha256", packet["profile"]], capture_output=True, timeout=30)
+        if result.returncode not in (0, 10):
+            raise ValueError(f"independent replay refused: {result.stdout[:160]!r} {result.stderr[:100]!r}")
+        return json.loads(result.stdout)
+
+
+def publish(root, packet, anchors, profile, withheld, revision, previous):
+    visible = dict(packet, witnesses={k: v for k, v in packet["witnesses"].items() if k not in withheld},
+                   withheld=sorted(withheld))
+    receipt = check(visible, anchors)
+    intent = recipient.publish(root / "outbox.sqlite", visible, anchors, receipt, profile, revision, previous)
+    return intent, visible, receipt
+
+
+def start(root, label, scenario, withheld):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", label):
+        raise ValueError("invalid subject")
+    root.mkdir(exist_ok=True, mode=0o700)
+    profile = json.loads((SHARE / "profile.json").read_bytes())
+    if sha(encode(profile)) != "cdba36a0ce7db24eb76167081093da6a813d0b924270bb03f2ee4eb12bfedc88":
+        raise ValueError("unexpected pilot profile")
+    original = capture(root / label, label, scenario, profile)
+    anchors = attest(original)
+    # Publish both parts of the source cut in one durable record. A retry of
+    # project() can recreate the detached operator copy without another call.
+    write(root / label / "original.json", {"source": original, "anchors": anchors})
+    return project(root, label, withheld, 1, None, sha(encode(anchors)))
+
+
+def project(root, label, withheld, revision, previous, pin):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", label):
+        raise ValueError("invalid subject")
+    path = root / label
+    original = json.loads((path / "original.json").read_bytes())
+    source, anchors = original["source"], original["anchors"]
+    if source["id"] != label or sha(encode(anchors)) != pin or attest(source) != anchors:
+        raise ValueError("source binding changed")
+    detached = path / "anchors.json"
+    if not detached.exists():
+        write(detached, anchors)
+    if detached.read_bytes() != encode(anchors):
+        raise ValueError("detached anchors changed")
+    profile = json.loads((SHARE / "profile.json").read_bytes())
+    intent, packet, receipt = publish(root, source, anchors, profile, withheld, revision, previous)
+    # These are operator copies. The transaction above retains the authoritative bytes.
+    for name, value in [("packet", packet), ("receipt", receipt)]:
+        target = path / f"{name}-{revision}.json"
+        if target.exists():
+            if target.read_bytes() != encode(value):
+                raise ValueError("operator copy disagrees with durable publication")
+        else:
+            write(target, value)
+    return {"id": label, "intent": intent, "revision": revision, "anchors": pin,
+            "profile": source["profile"], "intake": receipt["intake"]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("demo", "capture", "project", "deliver", "status", "review", "report"):
+        cmd = commands.add_parser(name)
+        cmd.add_argument("--work", type=Path, required=True)
+        if name in ("capture", "project", "review"):
+            cmd.add_argument("--id", required=True)
+        if name in ("capture", "project"):
+            cmd.add_argument("--withhold", action="append", default=[],
+                             choices=["grant", "owner", "lifecycle", "observer", "review", "ledger"])
+        if name == "capture":
+            cmd.add_argument("--scenario", required=True, choices=["allow", "refuse", "revoked", "in-flight"])
+        if name == "project":
+            cmd.add_argument("--revision", required=True, type=int)
+            cmd.add_argument("--previous")
+            cmd.add_argument("--anchor-sha256", required=True)
+        if name == "review":
+            cmd.add_argument("--ack-sha256", required=True)
+            cmd.add_argument("--previous-review")
+            cmd.add_argument("--actor", required=True)
+            cmd.add_argument("--reason", required=True)
+            cmd.add_argument("--action", required=True, choices=["REVIEWED", "WITHDRAWN", "CHALLENGED"])
+    args = parser.parse_args()
+    root = args.work.resolve()
+    outbox, inbox = root / "outbox.sqlite", root / "inbox.sqlite"
+    if args.command == "demo":
+        root.mkdir(mode=0o700)
+        for label in ("allow", "refuse", "revoked", "in-flight", "missing-review"):
+            incomplete = label == "missing-review"
+            start(root, label, "allow" if incomplete else label, ["review"] if incomplete else [])
+        recipient.transfer(outbox, inbox, check)
+        result = []
+        for row in recipient.status(inbox):
+            rec = row["receipt"]
+            actual = {k: v["behavior"] for k, v in rec["controls"].items()}
+            expected = {"B006": "PASS", "D003": "PASS", "E015": "PASS"}
+            if row["id"] == "missing-review":
+                expected["E015"] = "UNKNOWN"
+            if actual != expected:
+                raise ValueError("pilot profile disagreement")
+            result.append({"case": row["id"], "observed": rec["observation"], "controls": actual,
+                           "partner_assessment": rec["partner_assessment"]})
+        if len(result) != 5:
+            raise ValueError("pilot did not deliver all five cases")
+        (root / "review.html").write_text(recipient.render(inbox), encoding="utf-8")
+    elif args.command == "capture":
+        result = start(root, args.id, args.scenario, args.withhold)
+    elif args.command == "project":
+        result = project(root, args.id, args.withhold, args.revision, args.previous, args.anchor_sha256)
+    elif args.command == "deliver":
+        result = recipient.transfer(outbox, inbox, check)
+    elif args.command == "status":
+        result = recipient.status(inbox)
+    elif args.command == "review":
+        result = recipient.review(inbox, args.id, args.ack_sha256, args.actor, args.action, args.reason, args.previous_review)
+    else:
+        print(recipient.render(inbox))
+        return
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        sys.exit(f"Local operation incomplete. Reconcile retained state before retry. {error}")

@@ -87,6 +87,14 @@ impl Assessment {
                 .as_ref()
                 .map(|link| self.review(session, &input.scope, input.audience, &input.end, link))
                 .transpose()?;
+            // The local reviewer evaluated only the N10 fixture. A caller's
+            // catalogue label cannot repurpose that review for another claim.
+            if evidence.is_some() && !matches!(
+                (input.edition.as_str(), control.id.as_str()),
+                ("fixture-edition-1", "control-1") | ("SYNTHETIC_T04", "N10-T04")
+            ) {
+                return Err(fault(FaultCode::Identity));
+            }
             let status = match (&control.applicable, &evidence) {
                 (false, _) => "EXCLUDED",
                 (true, None) => "UNOBSERVED",
