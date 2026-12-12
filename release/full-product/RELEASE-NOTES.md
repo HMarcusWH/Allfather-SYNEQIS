@@ -8,6 +8,14 @@ The offline pilot captures the historical grant, callback, attempt cost, outcome
 
 This candidate also adds multipart checkpoints above 4,096 records, read-only delivery reconciliation, durable acknowledgement identification, a batched forecast reader, versioned BI checks, optional activation evidence and typed research replay. The builder reuses the second clean release after verifying both builds and publishes the extracted-and-checked archive and checksum together.
 
+## Operator changes
+
+- Run `syneqis-track-a run` with a pinned plan of up to 32 jobs. A restart recovers completed observations and marks uncertain ones for reconciliation. Use `claims` to see repeated disclosures and `status --as-of` to inspect a local event position.
+- A separate local owner may record reliance after review. Challenges suspend it. Earlier receipts remain readable. The authenticated evidence workbench also distinguishes delivery, review and reliance.
+- Use `syneqis-feedback --replay-upgrade --out NEW_DIR` to compare a retained SYNA 9 publication with its SYNA 10 review history.
+- Decision replay checks linked 256-entry segments under the original 4,096-entry limit. Marked policy activations can be recovered after rotation. Independently retain the expected digests.
+- The research compiler compares retained plans and verifies reuse against uncached replay. Analytical changes cannot activate a policy.
+
 ## First run
 
 After verifying and extracting the archive, open `share/syneqis/START-HERE.md`. The briefing example follows one change through approval, a denied request, two audience views and four successive feedback reports. The workbench guide in `share/syneqis/workbench/README.md` also includes a browser exercise with pending decisions.

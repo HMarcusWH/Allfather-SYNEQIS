@@ -52,3 +52,11 @@ For the native interfaces, follow [identity and authority](../modules/authority/
 | [Snapshot or restore authority and configuration](../ops/product/authority-recovery.md) | `syneqis-authority-recovery` | `ops/authority-recovery.md` |
 
 The [roadmap](product-roadmap.md) explains scope and open work. The [build order](build-order.md) maps project identifiers to dependencies. For reproducibility, use the [release procedure](../release/full-product/README.md). The [original handoff runbook](runbook.md), [freeze](build-freeze.md) and [claim limits](claim-ceilings.md) distinguish historical packet checks from release and partner qualification.
+
+## Trace a release and inspect its limits
+
+- [Track A operator walkthrough](../product/exchange/native_evidence/README.md#run-a-pinned-batch-and-resume-after-interruption) covers interrupted capture, retries, review, challenge and local reliance. It also ships as `share/syneqis/track-a/README.md`.
+- [Partner handoff and qualification](track-a-integration.md) separates reproducible local behavior from the evidence that integration owners still need to supply.
+- [Scoped metadata](../crates/export/scoped-metadata.md) explains the owner-held alias mapping and the information that record counts and links still disclose.
+- [Verifier coverage](../crates/verifier/coverage-memory.md) explains the tested package sizes and object limit.
+- [Installed replay](../qualification/core/README.md) and [release reproduction](../release/full-product/README.md) cover independent checks, test omissions and the route from development to release.

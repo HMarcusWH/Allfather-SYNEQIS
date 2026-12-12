@@ -16,6 +16,14 @@ echo "$pilot/review.html"
 
 Open the printed path in a browser. The offline review links a scoped request, grant history, actual callback count and terminal result to three separate local control tests. It includes pre-dispatch and in-flight revocation, retries and missing evidence. The [public replay](qualification/core/README.md) checks the installed program and independently replays the resulting receipts.
 
+| Control in this pilot | Evidence to inspect |
+| --- | --- |
+| B006 | Whether authority and the observed call count agree |
+| D003 | Which exact operation and reservation consumed the attempt |
+| E015 | Whether the history, observed outcome and source review are complete |
+
+For a repeatable exercise, [run a pinned batch](product/exchange/native_evidence/README.md#run-a-pinned-batch-and-resume-after-interruption), then [compare historical and current reliance](product/exchange/native_evidence/README.md#inspect-review-and-reliance-at-a-prior-position). A lost response can be reconciled without issuing the original request again. The [integration guide](docs/track-a-integration.md) identifies which decisions belong to SYNEQIS and the independent reviewer.
+
 ## Follow one decision
 
 A competitor changes its offering from “Standard plan” to “Pilot plan”. SYNEQIS keeps both observations, builds a briefing and submits the exact bytes for review. The demo records one approved local write and one denied request. It then tracks what each audience received and how later feedback changed the assessment.
