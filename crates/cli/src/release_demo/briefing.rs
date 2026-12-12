@@ -46,7 +46,8 @@ fn receipt(event: (i64, RawDigest)) -> Value {
 }
 
 pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
-    let input = adjudication_demo::input(args)?;
+    let retain = args.first().is_some_and(|flag| flag == "--retain-publication-snapshot");
+    let input = adjudication_demo::input(if retain { &args[1..] } else { args })?;
     if !input.supplied { return Err(fault(FaultCode::BadArguments)); }
     let scope = ProductScope {
         source_system: SourceSystemId::parse("demo")?, tenant: TenantId::parse("synthetic")?,
@@ -87,6 +88,26 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
         if retry.receipt != Some(publication) { return Err(missing()); }
         let _replayed = release_result(&retry, "ALREADY_PUBLISHED")?;
 
+        // Only this fixture owns the fresh directory. Close both sessions before
+        // retaining the exact committed database, without rewriting the header.
+        let prior = if retain {
+            drop(reopened);
+            drop(db);
+            for sidecar in crate::database_sidecars(&path) {
+                if sidecar.try_exists().map_err(|_| fault(FaultCode::Io))? {
+                    return Err(fault(FaultCode::InconsistentCut));
+                }
+            }
+            let bytes = crate::read_input(&path, limits().object_bytes)?;
+            if bytes.get(60..64) != Some(&9_u32.to_be_bytes()[..]) {
+                return Err(fault(FaultCode::Unsupported));
+            }
+            super::private_file(&input.directory.join("publication-v9.sqlite3"), &bytes)?;
+            reopened = LocalAuthority::open(&path)?;
+            Some(RawDigest::of(&bytes))
+        } else {
+            None
+        };
         let basis = ReleasePredecessor { request: approved.request, action: approved.action, publication };
         let review = Input { publication: basis, report: &input.pin, audience: "review-full", predecessor: None };
         let secret = &recipient.secret;
@@ -115,7 +136,7 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
         let withdrawal = Input { predecessor: Some(active.1), ..review };
         let withdrawn = event(reopened.briefing_recipient(secret, &scope, Command::Withdraw, &withdrawal)?, "RECORDED")?;
         let later_activation = refused(reopened.briefing_recipient(secret, &scope, Command::Activate, &activation)?, "RELIANCE_WITHDRAWN")?;
-        success(object([
+        let mut result = object([
             ("mode", text("LOCAL_BRIEFING_RELEASE_DEMO")), ("database", text(DATABASE)),
             ("source_cut_sha256", pin(&input.pin)), ("action_sha256", pin(&approved.action)),
             ("request_sha256", pin(&approved.request)), ("denied_request_sha256", pin(&denied.request)),
@@ -126,8 +147,14 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
             ("controls", object([("denied_release", denied_receipt), ("no_reservation", no_reservation),
                 ("unauthorized", unauthorized), ("limited", limited), ("wrong_publication", wrong_publication),
                 ("wrong_report", substituted_report), ("no_review", no_review), ("later_activation", later_activation)])),
-        ]))
+        ]);
+        if let Some(snapshot) = prior {
+            let Value::Object(fields) = &mut result else { return Err(missing()); };
+            fields.insert("publication_snapshot_sha256".into(), pin(&snapshot));
+        }
+        success(result)
     })();
+    let mut db = LocalAuthority::open(&path)?;
     users.revoke(&mut db)?;
     for session in [human, observer, recipient] { db.revoke_session(&session.session_id)?; }
     work
