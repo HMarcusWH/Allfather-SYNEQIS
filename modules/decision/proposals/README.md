@@ -22,3 +22,24 @@ An identical successful retry reports the original digest. A changed body, autho
 The Loopia M04 mission and frozen-envelope behavior and M05 evidence readiness are the sources of these bounded product semantics. The local API uses mission-bound exact native citations. Source registration, general-purpose evidence bundles, the remaining evidence quality states and business proposal families are outside this profile. [M04 proposals](https://github.com/HMarcusWH/allfather-loopia-p01/blob/f0a622f5ae12d52438a654ef82eed34f84c47e77/app/Substrate/M04/Proposals.php) · [M05 readiness](https://github.com/HMarcusWH/allfather-loopia-p01/blob/f0a622f5ae12d52438a654ef82eed34f84c47e77/app/Substrate/M05/Readiness.php)
 
 Run `cargo test --frozen --offline -p syneqis-proposals` for the transactional domain regressions. The [local authority](../../authority/identity/) provides the supported governed entry points.
+
+## Detached replay commitments
+
+On successful submission, the Rust admission result carries
+`proposal_basis`, canonical `syneqis-proposal-basis/v1` bytes. These bind
+the scoped mission objective, creation intent, activation intent and
+submission digest to their original authority positions. A retry yields
+the same document. Denied submissions carry no basis. Retain the SHA-256
+of the original document outside the authority store for independent
+effect replay. The existing submission envelope is unchanged.
+
+The owner may call `LocalAuthority::install_arbiter_policy_with_receipt`
+to obtain a detached `syneqis-policy-activation/v1` document at the same
+time as policy installation. Its `after_position` is the highest authority
+evaluation already recorded in the locked transaction. The new policy
+applies to subsequent positions. A successful retry returns the existing
+head and no fresh receipt. Retain original activation receipts in revision
+order as a canonical JSON array and keep an independent SHA-256 commitment
+to that complete array. Lost or legacy activation positions cannot be
+reconstructed from proposal times. A missing receipt leaves that historical
+claim unobserved.

@@ -418,6 +418,25 @@ impl Command<'_> {
     }
 }
 
+// Use the current transaction's logical database size, including any
+// outstanding WAL pages. SYNA publication, effect and feedback readers
+// accept closed snapshots up to 128 MiB. Dedicated recipient stores have
+// their own application identity and are outside this bound.
+const MAX_SNAPSHOT_BYTES: i64 = 128 << 20;
+fn check_snapshot_budget(db: &mut SqliteSession, reserve: i64) -> Outcome<()> {
+    let rows = db.execute(
+        "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()
+         WHERE (SELECT application_id FROM pragma_application_id())=?",
+        &[n(APP_ID)],
+    )?;
+    match rows.first().map(Vec::as_slice) {
+        None => Ok(()),
+        Some([SqlValue::Integer(bytes)]) if *bytes <= MAX_SNAPSHOT_BYTES - reserve => Ok(()),
+        Some([SqlValue::Integer(_)]) => Err(fault(FaultCode::Limit)),
+        _ => Err(storage()),
+    }
+}
+
 /// Trusted local host only. A path is not a credential. Do not expose this
 /// administrative handle or its database to untrusted callers.
 pub struct LocalAuthority {
@@ -461,6 +480,7 @@ impl LocalAuthority {
         if self.poisoned { return Err(storage()); }
         self.db.execute("BEGIN IMMEDIATE", &[])?;
         let result = f(&mut self.db).and_then(|value| {
+            check_snapshot_budget(&mut self.db, 0)?;
             self.db.execute("COMMIT", &[])?;
             Ok(value)
         });
@@ -479,6 +499,11 @@ impl LocalAuthority {
             let policy = required_policy(db)?;
             let (now, _) = clock(db, 0)?;
             let finding = evaluate_at(db, &policy, secret, scope, permission, &now)?;
+            if permission == "release.publish_local" && finding.may_request() {
+                // Publication also materializes a directory. Reserve space
+                // for its bounded receipt and audit before any file effect.
+                check_snapshot_budget(db, 4 << 20)?;
+            }
             consume(db, finding)
         })
     }
@@ -660,6 +685,21 @@ mod tests {
     use super::*;
     pub(super) fn ok<T>(value: Outcome<T>) -> T {
         value.unwrap_or_else(|_| panic!("authority clock test failed"))
+    }
+
+    #[test]
+    fn budget_includes_uncommitted_pages_and_rolls_back() {
+        let mut authority = LocalAuthority { db: previous_database(), poisoned: false };
+        let used = ok(number(&mut authority.db, "SELECT page_count * page_size FROM pragma_page_count(),pragma_page_size()"));
+        let reserve = MAX_SNAPSHOT_BYTES - used;
+        ok(check_snapshot_budget(&mut authority.db, reserve));
+        let result = authority.tx(|db| {
+            db.execute("CREATE TABLE extra_pages(x BLOB)", &[])?;
+            check_snapshot_budget(db, reserve)
+        });
+        assert!(matches!(result, Err(syneqis_wire::Fault { code: FaultCode::Limit, .. })));
+        assert_eq!(ok(number(&mut authority.db, "SELECT count(*) FROM sqlite_schema WHERE name='extra_pages'")), 0);
+        ok(check_snapshot_budget(&mut authority.db, reserve));
     }
 
     pub(super) fn assert_schema_pin(db: &mut SqliteSession, expected: &str) {

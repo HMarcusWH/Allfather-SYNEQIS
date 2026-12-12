@@ -7,7 +7,7 @@ Choose the profile that produced your files. Both run locally with synthetic dat
 | [Competition briefing](#local-competition-briefing) | `syneqis-feedback --out NEW_DIRECTORY` | Exact company briefing | Scope and withholding metadata |
 | [T04 evidence](#publish-the-t04-evidence) | `syneqis-cli release-demo --out NEW_DIRECTORY` | Request, checkpoint and outcome | One request with two fields withheld |
 
-The briefing observer checks the native recipient events in the owner snapshot. The T04 publication checker (`syneqis-release-check`) accepts SYNA schemas 7–9. It uses the owner’s checkpoint and publication pins. The separate effect checker accepts schemas 5–10 and counts the selected local write. It cannot establish recipient reliance.
+The briefing observer checks the native recipient events in the owner snapshot. The T04 publication checker (`syneqis-release-check`) accepts SYNA schemas 7–10. Schema 10 requires the additional strict briefing event table. A historical T04 publication still uses its original request and publication pins, together with a newly retained snapshot pin for the upgraded file. It uses the owner’s checkpoint and publication pins. The separate effect checker accepts schemas 5–10 and counts the selected local write. It cannot establish recipient reliance.
 
 ## Follow the T04 records
 

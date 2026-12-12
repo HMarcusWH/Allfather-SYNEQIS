@@ -16,6 +16,12 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("SYNEQIS_BIN_DIR", HERE.parents[2] / "target/x86_64-unknown-linux-gnu/release")).resolve()
 CHECK = Path(os.environ.get("SYNEQIS_EFFECT_CHECK", HERE / "check_effect.py")).resolve()
 
+SCOPE = dict(source_system="demo", tenant="synthetic", workspace="council-lab")
+
+
+def wire(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
 
 class EffectObservation(unittest.TestCase):
     @classmethod
@@ -161,6 +167,146 @@ class EffectObservation(unittest.TestCase):
         self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
         self.assertEqual(json.loads(ordinary.stdout)["effect_count"], 0)
         self.refused(self.observe("wrong_workspace", snapshot=copy, **{"snapshot-sha256": snapshot_pin}))
+
+    def test_detached_mission_pin_binds_objective_even_with_rewritten_audit(self):
+        changed = self.root / "rewritten-mission.sqlite3"
+        shutil.copyfile(self.path, changed)
+        with closing(sqlite3.connect(changed)) as db:
+            db.row_factory = sqlite3.Row
+            p = db.execute("SELECT * FROM decision_proposals WHERE proposal_id='written'").fetchone()
+            key = (p["mission_id"],)
+            m = db.execute("SELECT * FROM decision_missions WHERE mission_id=?", key).fetchone()
+            a = db.execute("SELECT * FROM decision_activations WHERE mission_id=?", key).fetchone()
+            receipt = dict(SCOPE, schema="syneqis-proposal-basis/v1", mission=p["mission_id"],
+                           proposal="written", proposal_sha256=p["submission_digest"].hex(),
+                           submitted_at=p["submitted_at"], created_at=m["created_at"],
+                           activated_at=a["activated_at"], creation_sha256=m["intent_digest"].hex(),
+                           activation_sha256=a["intent_digest"].hex(),
+                           objective_sha256=hashlib.sha256(m["objective"].encode()).hexdigest())
+            digest = hashlib.sha256(wire(receipt)).hexdigest()
+            db.execute("DROP TRIGGER decision_missions_no_update")
+            obj = "Alternate research brief"
+            new = wire(dict(json.loads(m["intent"]), objective_sha256=hashlib.sha256(obj.encode()).hexdigest()))
+            db.execute("UPDATE decision_missions SET objective=?,intent=?,intent_digest=? WHERE mission_id=?",
+                       (obj, new, hashlib.sha256(new).digest(), *key))
+            db.commit()
+        options = {"proposal-basis-sha256": digest}
+        original = self.observe(**options)
+        self.assertEqual(original.returncode, 0, original.stderr)
+        self.assertEqual(json.loads(original.stdout)["proposal_basis_sha256"], digest)
+        self.assertEqual(self.observe(snapshot=changed).returncode, 0)
+        self.refused(self.observe(snapshot=changed, **options))
+        self.refused(self.observe("denied", **options))
+
+    def test_detached_policy_activation_boundary_and_inventory(self):
+        path = self.root / "activations.json"
+
+        def observe(data, snapshot=self.path, pin=None):
+            path.write_bytes(data)
+            return self.observe(snapshot=snapshot, **{"policy-activations": path,
+                                "policy-activations-sha256": pin or hashlib.sha256(data).hexdigest()})
+
+        empty = observe(b"[]")
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(json.loads(empty.stdout)["policy_revision_at_verdict"], 0)
+        self.refused(self.observe(**{"policy-activations": path}))
+        self.refused(self.observe(**{"policy-activations-sha256": "aa" * 32}))
+        self.refused(observe(b"[]", pin="ab" * 32))
+        for bad in (b"[]\n", b"[{}]", b"{}", b" " * (1 + (128 << 10))):
+            self.refused(observe(bad))
+        changed = self.root / "rotated-policy.sqlite3"
+        shutil.copyfile(self.path, changed)
+        base = dict(SCOPE, schema="syneqis-arbiter-rules/v1", revision=0, predecessor_sha256=None, rules=[])
+        prior = hashlib.sha256(wire(base)).digest()
+        draft = wire(dict(base, revision=1, predecessor_sha256=prior.hex()))
+        digest = hashlib.sha256(draft).digest()
+        with closing(sqlite3.connect(changed)) as db:
+            # Model a draft before mission creation, selecting a fixture
+            # evaluation outside the independently checked ancestry.
+            pos = db.execute("SELECT min(position) FROM authority_evaluations WHERE permission='valkyrie.register'").fetchone()[0]
+            db.execute("DROP TRIGGER authority_evaluations_no_update")
+            db.execute("UPDATE authority_evaluations SET permission='policy_change.propose' WHERE position=?", (pos,))
+            db.execute("INSERT INTO adjudication_policy_proposals VALUES(?,?,?)", (digest, pos, draft))
+            db.execute("INSERT INTO adjudication_policy_attempts VALUES(?,?,?,'POLICY_PROPOSED')", (pos, digest, digest))
+            db.execute("INSERT INTO adjudication_policy_history VALUES(?,?,?,1,?,?)", (*SCOPE.values(), digest, prior))
+            db.commit()
+        used = json.loads(empty.stdout)["policy_checked_through"]
+        receipt = dict(SCOPE, schema="syneqis-policy-activation/v1", revision=1, policy_sha256=digest.hex(),
+                       predecessor_sha256=prior.hex(), proposed_at=pos, after_position=used)
+        ok = observe(wire([receipt]), changed)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(json.loads(ok.stdout)["policy_revision_at_submission"], 0)
+        for records in ([], [receipt, receipt], [dict(receipt, revision=2)], [dict(receipt, workspace="other")],
+                        [dict(receipt, after_position=pos)], [dict(receipt, after_position=used - 1)],
+                        [dict(receipt, after_position=used + 100000)], [dict(receipt, proposed_at=pos + 1)]):
+            self.refused(observe(wire(records), changed))
+
+    def test_capacity_is_distinct_from_missing_or_inconsistent_evidence(self):
+        for sequence in (4095, 4096, 4097):
+            reply = self.observe(sequence=sequence)
+            self.refused(reply)
+            self.assertEqual(b"LIMIT:" in reply.stderr, sequence > 4096)
+        for size in (127, 128, 129):
+            snapshot = self.root / f"snapshot-{size}.sqlite3"
+            shutil.copyfile(self.path, snapshot)
+            with snapshot.open("r+b") as output:
+                output.truncate(size << 20)
+            # A deliberately different snapshot pin lets us distinguish
+            # in-budget files from an observation capacity refusal.
+            reply = self.observe(snapshot=snapshot, **{"snapshot-sha256": "ef" * 32})
+            self.refused(reply)
+            self.assertIn(b"LIMIT:" if size > 128 else b"snapshot digest mismatch", reply.stderr)
+            snapshot.unlink()
+
+    def test_t04_publication_replays_across_briefing_schema_upgrade(self):
+        # The release observer lives alongside its independent executable
+        # checks in a distribution. Reproduce that layout in this test.
+        bins = self.root / "publication-bin"
+        bins.mkdir()
+        checker = bins / "syneqis-release-check"
+        shutil.copyfile(HERE.parents[1] / "release" / "check_release.py", checker)
+        effect = bins / "syneqis-effect-check"
+        shutil.copyfile(CHECK, effect)
+        effect.chmod(0o700)
+        (bins / "syneqis-verifier").symlink_to(BIN / "syneqis-verifier")
+        release = self.root / "publication"
+        case = json.loads(subprocess.check_output(
+            [BIN / "syneqis-cli", "release-demo", "--out", release], timeout=60))
+        original = release / case["database"]
+        snapshot = release / "upgraded.sqlite3"
+        shutil.copyfile(original, snapshot)
+        original_pin = hashlib.sha256(original.read_bytes()).hexdigest()
+
+        def run(pin):
+            return subprocess.run([
+                sys.executable, "-I", checker, "--snapshot", snapshot, "--snapshot-sha256", pin,
+                "--plan", release / "approved-plan.json", "--source-cut", release / "source-cut.json",
+                "--request-sha256", case["request_sha256"], "--sequence", str(case["history"]["sequence"]),
+                "--tip-sha256", case["history"]["tip"],
+                "--publication-sha256", case["release"]["publication"]["receipt_sha256"],
+                "--release", release / "release" / "review-full", "--audience", "review-full",
+            ], capture_output=True, timeout=30)
+
+        before = run(original_pin)
+        self.assertEqual(before.returncode, 0, before.stderr)
+        with closing(sqlite3.connect(snapshot)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+            db.execute("PRAGMA user_version=10")
+        self.refused(run(hashlib.sha256(snapshot.read_bytes()).hexdigest()))
+        # Model only the additive table used by the read-only compatibility
+        # check. This fixture cannot create or authorize recipient events.
+        with closing(sqlite3.connect(snapshot)) as db:
+            db.execute("CREATE TABLE briefing_recipient_events(position INTEGER PRIMARY KEY, "
+                       "request_digest BLOB, command TEXT, actor TEXT, predecessor BLOB, "
+                       "envelope BLOB, digest BLOB) STRICT")
+        self.refused(run(original_pin))
+        observed = run(hashlib.sha256(snapshot.read_bytes()).hexdigest())
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(observed.stdout, before.stdout)
+        self.assertEqual(hashlib.sha256(original.read_bytes()).hexdigest(), original_pin)
+        with closing(sqlite3.connect(snapshot)) as db:
+            db.execute("PRAGMA user_version=11")
+        self.refused(run(hashlib.sha256(snapshot.read_bytes()).hexdigest()))
 
     def test_requires_bounded_standalone_snapshot(self):
         missing = self.root / "missing.sqlite3"

@@ -24,6 +24,9 @@ pub struct Admission {
     pub reason: String,
     pub digest: Option<RawDigest>,
     pub blocking_reference: Option<Vec<u8>>,
+    /// Canonical detached commitment for an admitted proposal. The owner
+    /// retains these bytes separately from the mutable authority database.
+    pub proposal_basis: Option<Vec<u8>>,
 }
 
 fn fault(code: FaultCode) -> Fault {
@@ -113,6 +116,10 @@ pub fn apply(
         reason: outcome.reason.to_owned(),
         digest: outcome.accepted.then_some(hash),
         blocking_reference: outcome.blocking,
+        proposal_basis: match command {
+            Command::SubmitProposal(p) if outcome.accepted => Some(proposal_basis(db, &intent, p)?),
+            _ => None,
+        },
     };
     store_receipt(db, Some(actor), command, &bytes, &hash, &receipt)?;
     Ok(receipt)
@@ -134,6 +141,7 @@ pub fn record_refusal(
         reason: reason.to_owned(),
         digest: None,
         blocking_reference: None,
+        proposal_basis: None,
     };
     store_receipt(db, actor, command, &bytes, &RawDigest::of(&bytes), &receipt)?;
     Ok(receipt)
@@ -445,4 +453,57 @@ fn submit(db: &mut SqliteSession, intent: &Intent<'_>, p: &ProposalInput<'_>) ->
             &[t(p.id.as_str()),t(p.mission.as_str()),n(ordinal as i64),b(citation.reference.canonical_wire_bytes()),b(citation.digest.as_bytes())])?;
     }
     Ok(Decision::accepted("PROPOSAL_SUBMITTED"))
+}
+
+/// Reconstruct both commands from the admitted assignment while still holding
+/// the same writer lock. Bind the original positions even on an exact retry.
+fn proposal_basis(db: &mut SqliteSession, intent: &Intent<'_>, p: &ProposalInput<'_>) -> Outcome<Vec<u8>> {
+    use SqlValue::{Blob, Integer, Text};
+    let rows = db.execute(
+        "SELECT m.created_at,a.activated_at,p.submitted_at,a.actor,
+            CASE WHEN length(CAST(m.objective AS BLOB))<=4096 THEN m.objective END,
+            CASE WHEN length(m.intent)<=16384 THEN m.intent END,m.intent_digest,
+            CASE WHEN length(a.intent)<=16384 THEN a.intent END,a.intent_digest
+         FROM decision_proposals p
+         JOIN decision_missions m ON m.mission_id=p.mission_id
+         JOIN decision_activations a ON a.mission_id=m.mission_id
+         WHERE p.proposal_id=? AND p.mission_id=? AND p.submission_digest=?
+         AND p.actor=m.creator AND p.actor=?",
+        &[t(p.id.as_str()),t(p.mission.as_str()),b(intent.digest.as_bytes()),t(intent.actor.as_str())],
+    )?;
+    let [row] = rows.as_slice() else { return Err(storage()); };
+    let [Integer(created), Integer(activated), Integer(submitted), Text(activator),
+        Text(objective), Blob(creation), Blob(creation_hash), Blob(activation), Blob(activation_hash)]
+        = row.as_slice() else { return Err(storage()); };
+    let mission = Command::CreateMission(MissionSpec {
+        id: p.mission, objective, agent: p.agent, contract: p.contract, version: p.version,
+    });
+    let activate = Command::ActivateMission(p.mission);
+    let creation_pin = RawDigest::of(creation);
+    let activation_pin = RawDigest::of(activation);
+    if *created <= 0 || created >= activated || activated >= submitted
+        || creation_pin.as_bytes().as_slice() != creation_hash
+        || activation_pin.as_bytes().as_slice() != activation_hash
+        || mission.intent(intent.scope, Some(intent.actor))? != *creation
+        || activate.intent(intent.scope, Some(&OperatorId::parse(activator)?))? != *activation
+    {
+        return Err(storage());
+    }
+    let workspace = intent.scope.workspace.as_ref().ok_or_else(storage)?;
+    let fields = [
+        ("schema", text("syneqis-proposal-basis/v1")),
+        ("source_system", text(intent.scope.source_system.as_str())),
+        ("tenant", text(intent.scope.tenant.as_str())),
+        ("workspace", text(workspace.as_str())),
+        ("mission", text(p.mission.as_str())),
+        ("proposal", text(p.id.as_str())),
+        ("proposal_sha256", hex(&intent.digest)),
+        ("created_at", Value::Integer(*created)),
+        ("activated_at", Value::Integer(*activated)),
+        ("submitted_at", Value::Integer(*submitted)),
+        ("objective_sha256", hex(&RawDigest::of(objective.as_bytes()))),
+        ("creation_sha256", hex(&creation_pin)),
+        ("activation_sha256", hex(&activation_pin)),
+    ];
+    WireV1::canonical_wire(&Value::Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect()), &Limits::hard())
 }
