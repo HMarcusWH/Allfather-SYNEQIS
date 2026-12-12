@@ -65,25 +65,6 @@ jobs:
           else
             python3 -B tools/check_public_bootstrap.py --workspace
           fi
-      - name: Build locked offline workspace
-        run: |
-          RUSTFLAGS="--remap-path-prefix=$PWD=/syneqis-core" cargo +1.85.1 build \
-            --workspace --release --frozen --offline --target x86_64-unknown-linux-gnu
-      - name: Public build and unit test smoke check (not independent qualification)
-        run: cargo +1.85.1 test --workspace --frozen --target x86_64-unknown-linux-gnu
-      - name: Trace a synthetic producer record through export and offline inspection
-        run: |
-          python3 -B tests/test_public_record_trace.py
-          python3 -B tests/test_public_export_scope.py
-          python3 -B tests/test_native_record_store.py
-          python3 -B tests/test_public_revoked_fixture.py
-          python3 -B tests/test_access_replay.py
-          python3 -B tests/test_capability_demo.py
-          python3 -B tests/test_mission_demo.py
-          python3 -B tests/test_adjudication_demo.py
-          python3 -B tests/test_approval_demo.py
-          python3 -B tests/test_intake_demo.py
-          python3 -B -m unittest discover -s modules/assurance/replay -p 'test_*.py'
       - name: Reproduce the public baseline when its receipt or replay tools change
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -99,30 +80,44 @@ jobs:
           python3 -B tools/replay_public_baseline.py --check-source "$RUNNER_TEMP/public-baseline.json"
       # A product candidate must exercise its installed observers even
       # when only a transitively imported Python observer has changed.
-      - name: Reproduce and exercise the complete product distribution
+      - name: Reproduce both offline workspace builds, run Cargo tests and replay the extracted product
         run: |
           revision=$(git rev-parse HEAD)
-          receipt="$RUNNER_TEMP/product-build-receipt.json"
-          python3 -B tools/replay_public_baseline.py --product "$revision" > "$receipt"
-          python3 -B tools/replay_public_baseline.py --product "$revision" --check-source "$receipt"
-          install="$RUNNER_TEMP/syneqis-product"
-          python3 -B tools/stage_product.py --revision "$revision" --receipt "$receipt" \
-            --release-dir target/x86_64-unknown-linux-gnu/release --output "$install"
-          case_dir="$install/share/syneqis/encabulator/affine"
-          "$install/bin/syneqis-re2-check" "$case_dir/proof.json" "$case_dir/goal.json" "$case_dir/policy.json"
-          "$install/bin/syneqis-re2-check" rational-add "$install/share/syneqis/encabulator/rational.json"
-          python3 -B tools/check_installed_research.py "$install"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/develop ]; then
-            cp "$receipt" "$install/product-build-receipt.json"
-            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP" -cf - syneqis-product \
-              | gzip -n > "$RUNNER_TEMP/syneqis-dev-linux-x86_64.tar.gz"
+          out="$RUNNER_TEMP/release"
+          if ! python3 -B release/full-product/build.py --revision "$revision" --out "$out" --ci-archive-name; then
+            tail -n 100 "$out"/*.log
+            exit 1
           fi
+          cat "$out"/{two-build,installed}.log
+          (cd "$out/distribution" && sha256sum --check archive.sha256)
+          printf '%s\n' "$GITHUB_REPOSITORY" "$revision" "$GITHUB_WORKFLOW_REF" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$out/workflow.txt"
+      - name: Run every public test group with the matching installation
+        run: |
+          install="$RUNNER_TEMP/release/syneqis-product"
+          python3 -B tools/public_tests.py --install "$install"
+          pin=$(sha256sum "$install/install-manifest.json" | cut -d' ' -f1)
+          "$install/bin/syneqis-core-replay" --install "$install" --manifest-sha256 "$pin"
       - name: Preserve the merged Linux development build
         if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: syneqis-dev-linux-x86_64-${{ github.sha }}
-          path: ${{ runner.temp }}/syneqis-dev-linux-x86_64.tar.gz
+          path: ${{ runner.temp }}/release/distribution/syneqis-dev-linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Retain the separate development verification record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: syneqis-observations-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/release/distribution/archive.sha256
+            ${{ runner.temp }}/release/product-build-receipt.json
+            ${{ runner.temp }}/release/install-observation.json
+            ${{ runner.temp }}/release/host-observation.json
+            ${{ runner.temp }}/release/workflow.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 30

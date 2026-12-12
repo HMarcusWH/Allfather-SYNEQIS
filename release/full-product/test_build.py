@@ -37,6 +37,7 @@ class ReleaseArchiveTests(unittest.TestCase):
                 return self.command(log, args, **options)
             self.assertFalse(list(output.glob("*.tar.gz")))
             self.assertFalse((output / "archive.sha256").exists())
+            self.assertFalse((output / "distribution").exists())
             installed = args[args.index("--install") + 1] / executable.name
             self.assertEqual(installed.read_bytes(), executable.read_bytes())
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
@@ -64,6 +65,28 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.assertEqual(varied_pin, hashlib.sha256(varied.read_bytes()).hexdigest())
         self.assertEqual((varied.parent / "archive.sha256").read_text(), f"{varied_pin}  {varied.name}\n")
 
+    def test_interruption_never_promotes_a_partial_pair(self):
+        def reviewed(log, args, observation):
+            observation.write_text("{}")
+
+        def interrupted(stage, destination):
+            self.assertEqual({p.name for p in stage.iterdir()},
+                             {"archive.sha256", "SYNEQIS-development-aaaaaaaa-linux-x86_64.tar.gz"})
+            self.assertFalse(destination.exists())
+            raise InterruptedError("interrupted publication")
+
+        with patch.object(build, "publish_directory", side_effect=interrupted), self.assertRaises(InterruptedError):
+            self.publish("interrupted", reviewed)
+        self.assertFalse((self.root / "interrupted/distribution").exists())
+
+        def compete(log, args, observation):
+            observation.write_text("{}")
+            (log.parent / "distribution").mkdir()
+
+        with self.assertRaises(FileExistsError):
+            self.publish("contended", compete)
+        self.assertFalse(list((self.root / "contended/distribution").iterdir()))
+
     def test_failed_install_replay_keeps_log_without_publishing(self):
         def fail_review(log, args, observation):
             log.write_text("synthetic review failure\n")
@@ -74,6 +97,7 @@ class ReleaseArchiveTests(unittest.TestCase):
         output = self.root / "failed"
         self.assertFalse(list(output.glob("*.tar.gz")))
         self.assertFalse(list(output.glob(".syneqis-archive-*")))
+        self.assertFalse((output / "distribution").exists())
         self.assertFalse((output / "archive.sha256").exists())
         self.assertEqual((output / "recovery.log").read_text(), "synthetic review failure\n")
 

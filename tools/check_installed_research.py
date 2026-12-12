@@ -309,10 +309,19 @@ def observe_release(cli, directory):
     observe_receiving(cli,root,directory/"recipient-observation")
 
 
-def check(install, tmp):
+def check(install, tmp, require_schemas=False, require_browser=False):
     binaries = install / "bin"
     assets = install / "share/syneqis"
     cli = binaries / "syneqis-cli"
+    schema = install / "schemas/v1/research-result.schema.json"
+    require(not require_schemas or schema.is_file(), "Required analytical schemas were not supplied")
+    require(not require_browser or os.environ.get("SYNEQIS_CHROMIUM_BINARY"),
+            "Set SYNEQIS_CHROMIUM_BINARY to run the required browser checks")
+    host = json.loads(run(binaries / "syneqis-check-host", "--directory", tmp))
+    require(host["schema"] == "syneqis-host-observation/v1" and "writer_exclusion" in host["checked"],
+            "Installed host check did not confirm SQLite locking")
+    subprocess.run([binaries / "syneqis-track-a", "demo", "--work", tmp / "track-a"],
+                   check=True, timeout=180)
     re2 = binaries / "syneqis-re2-check"
     affine = assets / "encabulator/affine"
     certificate = tmp / "affine.json"
@@ -389,6 +398,9 @@ def check(install, tmp):
     if os.environ.get("SYNEQIS_CHROMIUM_BINARY"):
         subprocess.run([sys.executable, "-B", workbench_test.with_name("test_browser.py")], check=True, timeout=180,
                        env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
+        print("PASS apps/workbench/test_browser.py")
+    else:
+        print("SKIP apps/workbench/test_browser.py (SYNEQIS_CHROMIUM_BINARY not set)")
     install_manifest = hashlib.sha256((install / "install-manifest.json").read_bytes()).hexdigest()
     bounded = json.loads(run(binaries / "syneqis-bounded-read-replay", "--install", install,
                              "--manifest-sha256", install_manifest, "--out", tmp / "bounded-read"))
@@ -423,12 +435,17 @@ def check(install, tmp):
     run(binaries / "syneqis-feedback", "--out", tmp / "feedback")
     observe_rfsa(install, tmp / "rfsa")
     exact_revision = json.loads((install / "install-manifest.json").read_bytes())["commit"]
+    effect_plan = tmp / "rfsa/observation-plan.json"
     assurance = json.loads(run(binaries / "syneqis-rfsa-core", "--install", install,
                                "--install-manifest-sha256", install_manifest, "--revision", exact_revision,
                                "--profile", guides / "rfsa/core-profile.json", "--profile-sha256",
-                               "5a52fc259bd6c2542ad73f7aa172356419c50de7d91767d6d402337ae8dc4431"))
+                               "5a52fc259bd6c2542ad73f7aa172356419c50de7d91767d6d402337ae8dc4431",
+                               "--effect-sample", effect_plan, hashlib.sha256(effect_plan.read_bytes()).hexdigest(),
+                               tmp / "rfsa/independent-snapshot.sqlite3"))
     require(isinstance(assurance, dict) and assurance.get("revision") == exact_revision,
             "Installed core assurance observed a different revision.")
+    require(all(assurance["correspondence"][f"F{i}"]["status"] == "BOUNDED_SAMPLE_OBSERVED"
+                for i in range(1, 7)), "Installed RFSA correspondence sample missing")
     source = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, "-B", source / "tools/check_evolution_fixtures.py", install],
                    check=True, timeout=180)
@@ -448,20 +465,25 @@ def check(install, tmp):
                    check=True, timeout=120, env={**os.environ, "SYNEQIS_BIN_DIR": str(binaries)})
     subprocess.run([sys.executable, "-B", source / "modules/intelligence/distribution/test_distribution.py"],
                    check=True, timeout=180, env={**os.environ, "SYNEQIS_INSTALL": str(install)})
-    schema = install / "schemas/v1/research-result.schema.json"
-    if schema.is_file():
-        for check in ["analysis/epistemic-compiler/test_claims.py", "analysis/mcm-hmwh/test_diagnostic.py",
-                      "research/opica/test_comparison.py"]:
-            subprocess.run([sys.executable, "-B", source / check, "--install", install, "--schema", schema],
-                           check=True, timeout=120)
+    for script in ("analysis/epistemic-compiler/test_claims.py", "analysis/mcm-hmwh/test_diagnostic.py",
+                   "research/opica/test_comparison.py", "research/contracts/tests/check_math_review.py"):
+        if not schema.is_file():
+            require(not require_schemas, "Required analytical schema disappeared")
+            print(f"SKIP {script} (optional wire schemas absent)")
+            continue
+        subprocess.run([sys.executable, "-B", source / script, "--install", install, "--schema", schema],
+                       check=True, timeout=120)
+        print(f"PASS {script}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("install", type=Path)
+    parser.add_argument("--require-schemas", action="store_true", help="fail if analytical schemas are unavailable")
+    parser.add_argument("--require-browser", action="store_true", help="fail if browser inputs are unavailable")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        check(args.install.resolve(), Path(temp))
+        check(args.install.resolve(), Path(temp), args.require_schemas, args.require_browser)
     print("Five installed math receipts checked through council and human approval. "
           "A separate verifier observed 5 single effects and 20 zero-effect requests. "
           "Scheduled intake retained 5 original captures and 5 corrections, and withheld 5 revisions.")

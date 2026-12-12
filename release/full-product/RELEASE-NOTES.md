@@ -2,6 +2,12 @@
 
 Use this Linux x86-64 build to trace evidence through a local decision, inspect the resulting records and replay the outcome. The examples run with synthetic data and no connection to earlier Allfather services.
 
+## Track A development candidate
+
+The offline pilot captures the historical grant, callback, attempt cost, outcome and required review. Run `bin/syneqis-track-a demo --work "$work/track-a"` with an existing private work directory. Open `$work/track-a/review.html`. See `share/syneqis/track-a/README.md` for detached verification, local delivery and corrections.
+
+This candidate also adds multipart checkpoints above 4,096 records, read-only delivery reconciliation, durable acknowledgement identification, a batched forecast reader, versioned BI checks, optional activation evidence and typed research replay. The builder reuses the second clean release after verifying both builds and publishes the extracted-and-checked archive and checksum together.
+
 ## First run
 
 After verifying and extracting the archive, open `share/syneqis/START-HERE.md`. The briefing example follows one change through approval, a denied request, two audience views and four successive feedback reports. The workbench guide in `share/syneqis/workbench/README.md` also includes a browser exercise with pending decisions.
@@ -22,7 +28,7 @@ Keep the archive checksum, `install-manifest.json` and a separately retained `pr
 
 - Use x86-64 GNU/Linux with glibc 2.39+, `/proc`, Python 3.11+ with SQLite and a local filesystem supporting locking and atomic no-replace publication. The workbench listens on loopback.
 - Some operations need a host-issued session and independent input digests. Selected research examples also require the optional v1 schema set.
-- The independent effect checker accepts a snapshot up to 128 MiB and a ledger of up to 4,096 entries. Authority recovery covers one scope, up to 1,024 configuration selections and a database up to 256 MiB. Writes can continue beyond observation limits. A refused observation leaves the outcome unverified.
+- The independent effect checker accepts a snapshot up to 128 MiB and a ledger of up to 4,096 entries. Authority recovery covers one scope, up to 1,024 configuration selections and a database up to 256 MiB. New decision writes reserve replay capacity. A refused observation leaves the outcome unverified.
 
 ## Separate qualification
 

@@ -30,6 +30,8 @@ The [wire tests](../crates/wire/tests/public_wire_contracts.rs) exercise identit
 
 Five installed operations can supply mathematical receipts to council. [Encabulator](../math/encabulator/README.md) checks an affine certificate and rational addition. [FFBBP](../math/ffbbp/README.md) checks a common channel and a binary decision-error bound. [Permansson](../math/permansson/README.md) solves and checks a finite residence example. A result can support a proposal. The subsequent approval still binds an exact action.
 
+The [Track A local execution profile](../product/exchange/native_evidence/README.md) ties the original fixture, actual callback observer, scoped export and distinct test decisions to local publication and replay. The [installed replay](../qualification/core/README.md) adds positive, withheld and changed-input checks. Their public examples carry no private qualification credit.
+
 ## Open qualification and integration work
 
 - **Independent qualification.** Preserve the [historical D0 inputs](build-freeze.md), failed observations and private reviewer custody. The P06 campaign has 46 schedules and 286 expected facts. A product build by itself cannot establish their disposition. The [claim limits](claim-ceilings.md) apply separately to each qualification item.

@@ -4,6 +4,18 @@ SYNEQIS 0.1.0 is a standalone Linux development build for tracing a decision fro
 
 **[Install the build](docs/product-install.md)** · [Run the first case](docs/installed-development-build.md#follow-a-briefing-from-capture-to-feedback) · [Find a command or guide](docs/README.md) · [Release notes](release/full-product/RELEASE-NOTES.md)
 
+## Trace an agent execution
+
+From the extracted installation run the [Track A pilot](product/exchange/native_evidence/README.md).
+
+```sh
+pilot=$(mktemp -d)/pilot
+bin/syneqis-track-a demo --work "$pilot"
+echo "$pilot/review.html"
+```
+
+Open the printed path in a browser. The offline review links a scoped request, grant history, actual callback count and terminal result to three separate local control tests. It includes pre-dispatch and in-flight revocation, retries and missing evidence. The [public replay](qualification/core/README.md) checks the installed program and independently replays the resulting receipts.
+
 ## Follow one decision
 
 A competitor changes its offering from “Standard plan” to “Pilot plan”. SYNEQIS keeps both observations, builds a briefing and submits the exact bytes for review. The demo records one approved local write and one denied request. It then tracks what each audience received and how later feedback changed the assessment.
