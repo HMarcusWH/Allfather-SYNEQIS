@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,7 @@ class Pilot(unittest.TestCase):
         self.assertFalse(rec["authority_granted"])
         self.assertEqual(rec["retention"], "UNOBSERVED")
         self.assertIn("Authority at dispatch", (self.root / "review.html").read_text())
+        self.assertIn("Scheduled grant expiry " + self.profile["valid_until"], (self.root / "review.html").read_text())
 
     def test_source_prepare_is_create_only(self):
         store = self.root / "allow/source.sqlite"
@@ -132,6 +134,62 @@ class Pilot(unittest.TestCase):
             list(pool.map(lambda _: inbox.transfer(self.outbox, self.inbox, upgraded), range(2)))
         self.assertEqual(first, inbox.status(self.inbox))
         self.assertEqual(inbox.transfer(self.outbox, self.inbox, pilot.check), [])
+
+    def test_interrupted_first_transaction_reopens_only_an_empty_inbox(self):
+        intent = self.publish()
+        with self.assertRaises(InterruptedError):
+            with inbox.connection(self.inbox, True):
+                raise InterruptedError()
+        self.assertTrue(self.inbox.exists())
+        other = self.work / "other.sqlite"
+        db = sqlite3.connect(other)
+        db.execute("CREATE TABLE unrelated(n INTEGER)")
+        db.close()
+        with self.assertRaises(ValueError):
+            inbox.transfer(self.outbox, other, pilot.check)
+        self.assertEqual([x["intent"] for x in inbox.transfer(self.outbox, self.inbox, pilot.check)], [intent])
+        self.assertEqual(inbox.transfer(self.outbox, self.inbox, pilot.check), [])
+        self.assertEqual([r["intent"] for r in inbox.status(self.inbox)], [intent])
+
+    def test_project_recovers_from_source_cut_and_committed_outbox(self):
+        source = self.work / "allow"
+        source.mkdir()
+        original = (self.root / "allow/original.json").read_bytes()
+        (source / "original.json").write_bytes(original)
+        pin = inbox.digest(self.anchors)
+        with self.assertRaises(ValueError):
+            pilot.project(self.work, "allow", [], 1, None, "f"*64)
+        self.assertFalse(self.outbox.exists())
+        first = pilot.project(self.work, "allow", [], 1, None, pin)
+        copies = {name: (source / name).read_bytes() for name in
+                  ("anchors.json", "receipt-1.json", "packet-1.json")}
+        for name in copies:
+            (source / name).unlink()
+        self.assertEqual(first, pilot.project(self.work, "allow", [], 1, None, pin))
+        self.assertEqual(copies, {name: (source / name).read_bytes() for name in copies})
+        self.assertEqual((source / "original.json").read_bytes(), original)
+        self.assertEqual(len(inbox.transfer(self.outbox, self.inbox, pilot.check)), 1)
+        self.assertEqual(inbox.transfer(self.outbox, self.inbox, pilot.check), [])
+
+    def test_recipient_rejects_relabelled_withdrawal_and_unexpected_fields(self):
+        intent = self.publish()
+        with inbox.connection(self.outbox, False) as db:
+            item = inbox.versions(db, "allow")[0]["content"]
+        with self.assertRaises(ValueError):
+            inbox.receive(self.inbox, dict(item, extra="undeclared"), pilot.check)
+        ack = inbox.receive(self.inbox, item, pilot.check)
+        inbox.review(self.inbox, "allow", inbox.digest(ack), "local-assessor", "WITHDRAWN", "disputed")
+        with self.assertRaises(ValueError):
+            inbox.receive(self.inbox, dict(item, revision=2, previous=intent), pilot.check)
+        rows = inbox.status(self.inbox)
+        self.assertEqual([(r["review"], r["superseded"]) for r in rows], [("WITHDRAWN", False)])
+
+    def test_withheld_review_still_requires_well_formed_commitments(self):
+        del self.packet["witnesses"]["review"]
+        self.packet["withheld"] = ["review"]
+        self.anchors["roots"]["review"] = "invalid"
+        with self.assertRaises(ValueError):
+            pilot.check(self.packet, self.anchors)
 
     def test_correction_chain_with_stale_reviews_and_withdrawal(self):
         prior = self.publish(withheld=["review"])

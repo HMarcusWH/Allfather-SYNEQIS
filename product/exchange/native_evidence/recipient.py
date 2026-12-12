@@ -56,8 +56,11 @@ def versions(db, label):
         item = json.loads(raw)
         require(encode(item) == raw and digest(item) == intent and item["previous"] == previous
                 and rev == len(entries) + 1 == item["revision"] and item["packet"]["id"] == label)
+        validate_intent(item)
         require(item["receipt"]["packet"] == digest(item["packet"]) and
                 item["receipt"]["anchors"] == digest(item["anchors"]))
+        if entries:
+            require(item["receipt"]["packet"] != entries[-1]["content"]["receipt"]["packet"])
         binding = (item["destination"], item["audience"], item["service"], item["receipt"]["anchors"])
         require(basis is None or basis == binding)
         basis = binding
@@ -102,19 +105,29 @@ def acknowledge(item):
             "partner_assessment": "NOT_ASSESSED"}
 
 
+def validate_intent(item):
+    require(set(item) == {"destination", "service", "audience", "schema", "revision", "previous",
+                          "packet", "anchors", "receipt"})
+    require(item["destination"] == "offline-inbox" and item["service"] == "local-transfer"
+            and item["audience"] == "review-lab" and item["schema"] == "track-a/intent/1")
+    require(type(item["revision"]) is int and 1 <= item["revision"] <= 64)
+
+
 def receive(inbox, item, verify):
     # Recompute the receipt before the first durable acceptance. The supplied
     # pins are a local custody simulation and confer no partner provenance.
-    require(item["destination"] == "offline-inbox" and item["service"] == "local-transfer"
-            and item["audience"] == "review-lab" and item["schema"] == "track-a/intent/1")
+    validate_intent(item)
     revision, label = item["revision"], item["packet"]["id"]
-    require(type(revision) is int and 1 <= revision <= 64)
     ack = acknowledge(item)
     # A committed historical acknowledgement survives checker upgrades.
     # No new evaluation or review event is created for the identical bytes.
     if inbox.exists():
         with connection(inbox, False) as db:
-            rows = versions(db, label)
+            # A rolled back initial transaction can leave an empty file.
+            # An unrelated or partial schema is never treated as a fresh inbox.
+            tables = set(db.execute("SELECT name FROM sqlite_schema WHERE type='table'"))
+            require(not tables or tables == {("versions",), ("reviews",)})
+            rows = versions(db, label) if tables else []
             if revision <= len(rows):
                 require(encode(rows[revision-1]["content"]) == encode(item)
                         and rows[revision-1]["ack"] == ack)
@@ -165,7 +178,12 @@ def history(db, row):
     for raw, pin in db.execute("SELECT event,commitment FROM reviews WHERE intent=? ORDER BY position",
                                (row["intent"],)):
         event = json.loads(raw)
-        require(digest(event) == pin and event["previous"] == previous and
+        require(set(event) == {"action", "actor", "reason", "ack", "previous"} and
+                event["action"] in {"REVIEWED", "CHALLENGED", "WITHDRAWN"} and
+                isinstance(event["reason"], str) and event["reason"].strip() and len(event["reason"]) <= 240 and
+                (event["action"] != "REVIEWED" or row["ack"]["intake"] == "RECEIVED") and
+                (not events or events[-1]["action"] != "WITHDRAWN") and
+                encode(event) == raw and digest(event) == pin and event["previous"] == previous and
                 event["ack"] == digest(row["ack"]) and event["actor"] == "local-assessor")
         events.append(event)
         previous = pin
@@ -174,7 +192,7 @@ def history(db, row):
 
 def review(inbox, label, ack_pin, actor, action, reason, previous=None):
     require(actor == "local-assessor" and action in {"REVIEWED", "CHALLENGED", "WITHDRAWN"})
-    require(isinstance(reason, str) and 0 < len(reason.strip()) <= 240)
+    require(isinstance(reason, str) and reason.strip() and len(reason) <= 240)
     with connection(inbox, True) as db:
         rows = versions(db, label)
         require(rows and digest(rows[-1]["ack"]) == ack_pin)
@@ -217,6 +235,10 @@ def status(inbox):
     return result
 
 
+CONTROL_LABELS = {"B006": "Authority and observed calls", "D003": "Tool binding and attempt cost",
+                  "E015": "Activity history and source review"}
+
+
 def render(inbox):
     parts = ['''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -228,24 +250,35 @@ article{background:white;border-top:4px solid #08786d;padding:18px 4%;margin:24p
 summary{cursor:pointer;padding:9px 0;font-weight:600}small{color:#436373}pre{white-space:pre-wrap;
 overflow-wrap:anywhere;font-size:13px;background:#f4f7f6;padding:14px}b{color:#08665d}
 .hold{color:#913c14}p{margin:8px 0}article>details{border-top:1px solid #d5e0e0}
-header p{max-width:800px}article p{overflow-wrap:anywhere}@media print{article{break-inside:avoid}}</style>
+header p{max-width:800px}article p{overflow-wrap:anywhere}a{color:#08665d}
+nav{display:flex;flex-wrap:wrap;gap:8px 18px}nav a{font-weight:600;overflow-wrap:anywhere}
+h2{overflow-wrap:anywhere}summary span{font-size:.9em;font-weight:400}
+@media print{nav{display:none}article{break-inside:avoid}}</style>
 <header>ALLFATHER &nbsp; / &nbsp; SYNEQIS &nbsp; · &nbsp; OFFLINE PILOT
-<h1>Agent execution evidence</h1><p>Local synthetic observations only. SYNEQIS assessment is pending.
+<h1>Agent execution evidence</h1><p>Local synthetic observations only. SYNEQIS has not assessed these examples.
 No review grants execution authority. Counts cover the initial run and retry.</p></header><main>
 <p>Expand each control to inspect the exact test, scope, claim digest and gaps. PASS means the observed behavior
 matched this local test. A correct refusal can pass. Retention and wider compliance remain unassessed.</p>''']
-    for row in status(inbox):
+    rows = status(inbox)
+    parts.append('<nav aria-label="Cases">' + "".join(
+        f'<a href="#case-{i}">{escape(r["id"])} · v{r["revision"]}</a>' for i, r in enumerate(rows)) + '</nav>')
+    for i, row in enumerate(rows):
         rec = row["receipt"]
         obs = rec["observation"]
         title = escape(row["id"]) + " · v" + str(row["revision"]) + (" · Superseded" if row["superseded"] else "")
         calls = "unknown" if obs["calls"] is None else str(obs["calls"])
-        parts.append(f'<article><small>{escape(rec["intake"])} · Local review {escape(row["review"])}</small>'
-                     f'<h2>{title}</h2><p>{escape(obs["reason"])} · {calls} calls · {obs["spent"]} attempts spent</p>')
+        grant = row["trace"].get("grant")
+        expiry = escape(grant["valid_until"]) if grant else "unverified"
+        parts.append(f'<article id="case-{i}"><small>{escape(rec["intake"])} · Local review {escape(row["review"])}</small>'
+                     f'<h2>{title}</h2><p><strong>{escape(obs["outcome"])}</strong> · {escape(obs["reason"])}</p>'
+                     f'<p>Observed calls <b>{calls}</b> · Attempts spent <b>{obs["spent"]}</b></p>'
+                     f'<p><small>Scheduled grant expiry {expiry} · Earlier revocation may apply. '
+                     'Evidence expiry is unspecified.</small></p>')
         for code, claim in rec["controls"].items():
             style = "" if claim["behavior"] == "PASS" else "hold"
             gaps = ", ".join(f"{k} {v.lower()}" for k,v in claim["gaps"].items())
             parts.append(f'<details><summary>{escape(code)} &nbsp; <b class="{style}">{escape(claim["behavior"])}</b>'
-                         f' · {escape(claim["sufficiency"])} {escape(gaps)}</summary>'
+                         f' · <span>{CONTROL_LABELS[code]} · {escape(claim["sufficiency"])} {escape(gaps)}</span></summary>'
                          f'<pre>{escape(json.dumps(claim, indent=2))}</pre></details>')
         for name, keys in [("Authority at dispatch", ["request","owner","grant","lifecycle"]),
                            ("Observed calls and ledger", ["observer","events","ledger"]),

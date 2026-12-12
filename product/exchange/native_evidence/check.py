@@ -114,6 +114,8 @@ def replay(packet, anchors, profile):
             set(withheld) <= ROLES and not set(witnesses).intersection(withheld), "WITHHELD")
     require(isinstance(witnesses, dict) and isinstance(anchors["roots"], dict) and
             set(witnesses) <= ROLES and set(anchors["roots"]) <= ROLES, "WITNESSES")
+    require(all(isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin)
+                for pin in anchors["roots"].values()), "ROOT_DIGEST")
     gaps = {}
     for key in sorted(ROLES):
         if key not in witnesses:
