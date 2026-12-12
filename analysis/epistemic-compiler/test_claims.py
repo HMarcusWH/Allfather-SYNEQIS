@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -148,11 +149,116 @@ def check(compose, project, schema, root):
     assert summary["records"][0]["conclusions"][0]["withdrawn"] == ["alpha"]
     assert summary["records"][0]["status"] == "PREMISE_GAPS"
     assert reviewed(alpha) == cold
+    # Replay prior evidence independently. A later plan may affect one rule even
+    # when each of the new plan's individual requirements is satisfied.
+    previous = root / "previous.json"
+    previous.write_bytes(plan.read_bytes())
+    prior = ["--previous-plan", previous, plan_pin, "--previous-premise", "alpha", *alpha,
+             "--previous-premise", "beta", *beta]
+    run(compose, "--plan", plan, "--plan-sha256", plan_pin, "--replay-study", error="require --previous-plan")
+    run(compose, "--plan", plan, "--plan-sha256", plan_pin, "--previous-plan", previous,
+        "0" * 64, error="retained digest")
+
+    def replay(submission, *flags):
+        revision = reviewed(submission, *prior, *flags, "--replay-study",
+                            pin=hashlib.sha256(plan.read_bytes()).hexdigest())
+        assert revision["authority"] == "NONE" and revision["current_reliance"] == "NOT_ASSESSED"
+        assert revision["previous"] == cold
+        samples = revision["replay_study"]
+        assert samples["uncached"]["hits"] == 0
+        assert samples["warm"]["hits"] >= samples["cold"]["hits"]
+        assert len({v["report_bytes"] for v in samples.values()}) == 1
+        for row in samples.values():
+            assert row["verification_ns"] > 0 and row["construction_ns"] > 0
+            assert row["premise_checks"] == 2 and row["built"] + row["hits"] == 3
+        assert all(samples[k]["peak_python_bytes"] > 0 for k in ("uncached", "cold", "warm"))
+        return revision, {row["id"]: row for row in revision["changes"]}
+
+    stable, rows = replay(alpha)
+    assert stable["current"] == cold and all(row["action"] == "UNCHANGED" for row in rows.values())
+    assert [stable["replay_study"][k]["hits"] for k in ("cold", "warm", "after_previous")] == [1, 3, 3]
+    assert stable["replay_study"]["cold"]["seeded_hits"] == 0
+    assert stable["replay_study"]["after_previous"]["seeded_hits"] == 3
+    print("AEC bounded replay", json.dumps(stable["replay_study"], sort_keys=True))
+
+    # A cached digest is untrusted even though this process built the graph.
+    compiler = runpy.run_path(str(compose[0] if len(compose) == 1 else HERE / "compose.py"))
+    checker = Path(compose[0]).with_name("syneqis-research-check") if len(compose) == 1 else compose[-1]
+    review = (*compiler["read_plan"](previous, plan_pin), [["alpha", *alpha], ["beta", *beta]], [])
+    nodes = {}
+    assert compiler["compose"](checker, *review, nodes=nodes) == cold
+    nodes[next(iter(nodes))] = "0" * 64
+    try:
+        compiler["compose"](checker, *review, nodes=nodes)
+    except ValueError as error:
+        assert "Dependency replay mismatch" in str(error)
+    else:
+        raise AssertionError("Corrupt dependency hit was accepted")
+    revision, rows = replay(alpha, "--withdrawn", "alpha")
+    assert revision["current"] == withheld and revision["replay_study"]["after_previous"]["hits"] == 3
+    assert rows["both"]["reasons"] == ["withdrawal"] and rows["second"]["action"] == "UNCHANGED"
+    restored = reviewed(alpha, *prior, "--previous-withdrawn", "alpha")
+    assert restored["previous"] == withheld and restored["current"] == cold
+    assert restored["changes"][0]["action"] == "REOPEN_REQUIRED"
+
+    for key, kwargs, field in (("parent", {"input_count": 3}, "input_raw"),
+                               ("policy", {"operation_revision": "2"}, "policy_raw"),
+                               ("attribution", {"checker_source": b"Other checker"}, "checker_source_raw")):
+        replacement, pin, _ = claim_bundle(root / key, schema, "alpha", "shared",
+            premises["alpha"]["claim"]["statement"], "length-checker", observation, **kwargs)
+        if key != "parent":
+            assert pin == alpha_pin
+        revision, rows = replay(replacement)
+        assert field in revision["current"]["premises"]["alpha"]["changed"]
+        assert revision["replay_study"]["after_previous"]["hits"] == 1
+        assert rows["second"]["action"] == "UNCHANGED"
+        for name in ("both", "same-basis"):
+            assert rows[name]["action"] == "REOPEN_REQUIRED" and rows[name]["reasons"] == ["observation/alpha"]
+
+    # Accept a newly pinned checker for alpha. The old and revised plan both
+    # have full support but only consumers of alpha need review.
+    original = required[0]
+    updated = revision["current"]["premises"]["alpha"]["claim"]
+    required[0] = {key: updated[key] for key in original}
+    plan.write_bytes(canonical(graph))
+    revision, rows = replay(replacement)
+    assert all(row["status"] == "SUPPORTED" for row in revision["current"]["conclusions"])
+    assert rows["both"]["reasons"] == ["requirement/alpha", "observation/alpha"]
+    assert rows["second"]["action"] == "UNCHANGED"
+    required[0] = original
+
+    # Revise a single conjunction, including a reordering of the same parents.
+    for needs in (required[1:], required[::-1]):
+        graph["conclusions"][0]["requires"] = needs
+        plan.write_bytes(canonical(graph))
+        revision, rows = replay(alpha)
+        assert revision["current"]["plan_sha256"] != plan_pin
+        assert revision["previous"]["plan_sha256"] == plan_pin
+        assert all(row["status"] == "SUPPORTED" for row in revision["current"]["conclusions"])
+        assert rows["both"]["action"] == "REOPEN_REQUIRED" and rows["both"]["reasons"] == ["required_parents"]
+        assert rows["both"]["previous_parents"] == ["alpha", "beta"]
+        assert rows["both"]["current_parents"] == [item["claim_id"] for item in needs]
+        assert rows["second"]["action"] == rows["same-basis"]["action"] == "UNCHANGED"
+    graph["conclusions"][0]["requires"] = required
+    graph["conclusions"][0]["id"] = "new-conclusion"
+    plan.write_bytes(canonical(graph))
+    revision = reviewed(alpha, *prior, pin=hashlib.sha256(plan.read_bytes()).hexdigest())
+    assert {row["id"]: row["action"] for row in revision["changes"]} == {
+        "both": "REMOVED", "new-conclusion": "ADDED", "second": "UNCHANGED", "same-basis": "UNCHANGED"}
+    graph["conclusions"][0]["id"] = "both"
+    plan.write_bytes(b"  " + previous.read_bytes())
+    revision = reviewed(alpha, *prior, pin=hashlib.sha256(plan.read_bytes()).hexdigest())
+    assert all(row["action"] == "UNCHANGED" for row in revision["changes"])
+    assert revision["current"]["plan_sha256"] != plan_pin
+
     graph["audience"] = "external"
     plan.write_bytes(canonical(graph))
     other = reviewed(alpha, pin=hashlib.sha256(plan.read_bytes()).hexdigest())
     assert other["conclusions"][0]["conjunction_sha256"] != first["conjunction_sha256"]
 
+    revision, rows = replay(alpha)
+    assert revision["current"] == other and all(row["reasons"] == ["audience"] for row in rows.values())
+    assert revision["replay_study"]["after_previous"]["seeded_hits"] == 0
     result = run(project, "--observation", observation_pin, "--claim", *alpha, "--claim", *scoped)
     assert [claim["scope"]["context"] for claim in result["claims"]] == ["narrow", "shared"]
     assert {claim["observation_raw"] for claim in result["claims"]} == {observation_pin}

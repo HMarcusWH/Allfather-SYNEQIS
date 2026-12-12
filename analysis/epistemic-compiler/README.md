@@ -27,3 +27,28 @@ The v2 command requires `--plan-sha256` for the exact saved plan. A trimmed or r
 The compiler checks each submitted premise with R00 before deriving its dependency identity. Conjunctions with the same ordered parents can share a node during that one invocation. The node commits to the plan, scope, audience and the actual observations. Each use rechecks exclusions separately. The next invocation starts cold and replays all supplied premises. No prior decision is imported, and a matched plan leaves current reliance unassessed.
 
 The approach follows the [reviewed Encabulator graph proposal](https://github.com/HMarcusWH/Riemann-Encabulator-2/blob/17da209ab139cbec3857474d0581d849d62e5606/companions/discovery/analysis/proof_graph.py) at the level of dependency identity. This local implementation uses the existing analytical JSON and native R00 contract. It does not import the supplier, its proof registry or its benchmarks.
+
+## Compare retained revisions
+
+Keep both original v2 plans and the bundles used for each. Supply each set of premises independently. An omitted previous premise stays missing even when its current counterpart passes verification.
+
+```sh
+syneqis-epistemic-compiler \
+  --previous-plan prior.json "$prior_plan_sha" \
+  --previous-premise first prior/first "$prior_catalogue" "$prior_report" \
+  --previous-premise second shared/second "$second_catalogue" "$second_report" \
+  --plan current.json --plan-sha256 "$current_plan_sha" \
+  --premise first current/first "$current_catalogue" "$current_report" \
+  --premise second shared/second "$second_catalogue" "$second_report" \
+  > revisions.json
+```
+
+The `syneqis-aec-revisions/v1` report retains both complete comparisons and their plan digests. Read `changes` by conclusion ID. A changed ordered requirement list, expected pin, observed claim, withdrawal, scope or audience produces `REOPEN_REQUIRED`. Additions and removals are separate. A formatting change affects the exact plan digest while leaving equivalent rules unchanged.
+
+For example, if one rule requires both checks and another needs only the second, changing the first checker source reopens only the first rule. This still applies when the new plan pins the new checker and both rules are supported. To replay a withdrawal, add `--withdrawn first` to the command. Use `--previous-withdrawn first` for a historical exclusion. Neither support nor reopening grants current reliance.
+
+## Measure dependency replay
+
+Add `--replay-study` to the revision command for an optional local comparison. This runs the current review without reuse, with an empty graph, with a graph populated by the current review and with the previous review's graph. Every pass calls R00 for each submitted premise, verifies reused digests and applies current withdrawals. A corrupt hit or divergent report stops the comparison. The graph lasts only for this process. A plan byte change prevents reuse across revisions, even for conclusions that remain semantically unchanged.
+
+The study records native premise verification, graph construction and hit verification separately in nanoseconds. `hits` includes repeated rules within a pass. `seeded_hits` counts those found in the initial graph. `report_bytes` measures the serialized current report before its trailing newline. A separate pass measures peak traced Python allocations, excluding child process memory and any preexisting graph. Timing and allocation figures vary by host. Rechecking can cost as much as rebuilding a small conjunction. Omit the study flag for deterministic replay.
