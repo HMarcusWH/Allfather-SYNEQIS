@@ -5,7 +5,7 @@ use syneqis_kernel::RawDigest;
 use syneqis_storage::records::{ImportRecord, RecordStore, StoredRecord};
 use syneqis_wire::{
     Api43BE90E95A9E, ApiC3938B54D1E7, CliReply, Digest, DigestProfile, FaultCode,
-    FromCheckedWire, NativeRef, Outcome, Value, WireV1,
+    FromCheckedWire, NativeRef, Outcome, Value, WireRead, WireV1,
 };
 
 use super::{
@@ -153,7 +153,10 @@ pub(super) fn inspect_batch(args: &[String]) -> Outcome<CliReply> {
     let mut result = Vec::with_capacity(requested.len());
     result.resize_with(requested.len(), || Value::Null);
     for record in cut.records() {
-        if let Some(offset) = index.remove(&record.reference) {
+        // Match the same six-field key as RecordStore::get. Metadata must
+        // still commit to the original bytes retained by the importer.
+        let identity = NativeRef::try_from_wire(&record.reference, &bounds)?;
+        if let Some(offset) = index.remove(identity.canonical_wire_bytes()) {
             result[offset] = metadata(record)?;
         }
     }

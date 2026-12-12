@@ -25,7 +25,10 @@ The scorer submits all selectors in forecast/outcome order through one
 `syneqis-cli record-inspect-batch --db DB --identities REFS --checkpoint-sha256 SHA256`
 call. REFS holds a JSON array of 1–128 distinct references. The command checks
 the whole immutable checkpoint once, resolves each exact canonical reference,
-and returns ordered metadata without payloads. Missing records, duplicate
+and returns ordered metadata without payloads. Individual and batch inspection
+match the same identity regardless of JSON key order or whitespace. The
+reference digest covers the exact imported bytes. The scorer separately
+requires the canonical import format described above. Missing records, duplicate
 selectors, or a stale pin refuse the whole batch. A concurrent append after
 the read snapshot belongs to a later evaluation. Each successful report is
 about the requested cut, with no promise that it is still the latest cut.

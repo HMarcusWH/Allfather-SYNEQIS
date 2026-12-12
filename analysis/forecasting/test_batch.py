@@ -61,6 +61,33 @@ class ForecastBatch(unittest.TestCase):
         self.assertEqual(batch["records"], expected)
         self.assertEqual(batch["checkpoint_digest"]["hex"], self.pin)
 
+    def test_batch_uses_canonical_identity_and_preserves_imported_reference_digest(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            ref, body, db = root / "identity", root / "payload", root / "records.sqlite"
+
+            def native(command, *args):
+                return json.loads(subprocess.check_output([CLI, command, "--db", db, *args], timeout=30))
+
+            selectors, expected = [], []
+            for item in self.plan["cases"][:2]:
+                record = item["forecast"]
+                identity = record["ref"]
+                raw = (json.dumps(identity, indent=2) + "\n").encode() if not selectors else canonical(identity)
+                ref.write_bytes(raw)
+                body.write_bytes(canonical(record["payload"]))
+                native("record-import", "--identity", ref, "--payload", body)
+                ref.write_bytes(canonical(identity))
+                row = native("record-inspect", "--identity", ref)
+                self.assertEqual(row["reference_digest"]["hex"], sha256(raw))
+                expected.append(row)
+                selectors.append(identity)
+            pin = native("record-checkpoint")["checkpoint_digest"]["hex"]
+            ref.write_bytes(canonical(selectors[::-1]))
+            batch = native("record-inspect-batch", "--identities", ref, "--checkpoint-sha256", pin)
+            self.assertEqual(batch["records"], expected[::-1])
+            self.assertEqual(batch["checkpoint_digest"]["hex"], pin)
+
     def test_one_invocation_preserves_chronology_and_calibration(self):
         from fractions import Fraction
         for n in (1, 16, 64):
