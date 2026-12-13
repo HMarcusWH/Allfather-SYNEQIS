@@ -22,6 +22,27 @@ target/debug/syneqis-research-check /tmp/count-example "$catalogue" "$report"
 
 To run both process replays, set `SYNEQIS_RESULT_SCHEMA` to the staged result schema alongside `SYNEQIS_R00_VECTORS` and run `cargo test --frozen -p syneqis-research-contracts -- --include-ignored`.
 
+## Replay R00 against a completed release
+
+The vector custodian supplies the R00-v1 vector directory and a detached JSON inventory. Obtain the SHA-256 of the exact inventory bytes separately from the custodian. The inventory has exactly two fields, `schema` set to `syneqis-r00-vector-inventory/v1` and `files_sha256` mapping each relative path to its lowercase raw SHA-256. Use these seven names at the root and again under `covered/`.
+
+* `synthetic.json`, `reviewer-pins.json`, `expected.json`
+* `request.canonical.json`, `catalogue.canonical.json`, `result.canonical.json`, `checker-report.canonical.json`
+
+Include `residual.canonical.json` in the case whose expected record has one residual. This gives 15 regular JSON files, including nine canonical preimages. No extra members are accepted. Keep the inventory and all controlled inputs outside the repository. Each JSON file has a 16 MiB limit.
+
+Use a clean checkout of the full commit named by the completed Linux build with staged v1 schemas. Retain the completion digest independently at build time. On the trusted offline review host, use the release toolchain and a private working directory outside the checkout. Choose a new log directory and a separate unused output filename.
+
+```sh
+umask 077
+python3 -B release/full-product/check_r00.py \
+  --revision "$REVISION" --out "$RELEASE_DIR" --completion-sha256 "$COMPLETION_SHA256" \
+  --vectors "$VECTOR_DIR" --inventory "$INVENTORY" --inventory-sha256 "$INVENTORY_SHA256" \
+  --evidence "$NEW_LOG_DIR" > "$REPLAY_JSON"
+```
+
+The command verifies the release and staged schema, snapshots the pinned vectors, and runs both ignored integration tests in a temporary checkout. Exit 0 requires both named tests, the original checker binary digest and a successful release recheck. Exit 1 indicates a failed runner or test. Exit 2 indicates a blocked replay. Retain the JSON record and any raw logs privately because failed tests can expose vector details. The record binds the log digests to the commit and both input pins. Qualification remains open and the record grants no authority.
+
 ## Review a typed mathematical witness
 
 An installation with the pinned v1 schemas provides `syneqis-math-review`. The command runs a fixed local checker on the complete, digest-bound inputs. It prepares or reviews an R00 bundle. This is a separate profile alongside the existing numeric contracts. Its inputs are synthetic.

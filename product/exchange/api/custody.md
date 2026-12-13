@@ -70,4 +70,55 @@ For each included local connector database the checker verifies the saved histor
 
 For a separately governed N22 configuration snapshot, freeze its writers together with the exchange. Run the authority snapshot procedure in the installed `share/syneqis/ops/authority-recovery.md` with output at `$estate/authority` and retain the detached receipt SHA-256. Add `--authority-receipt-sha256 "$authority_pin"` to **both** commands. Custody runs a trial native restore against the exchange installation and records the checkpoint, snapshot and native observation digests. A missing or mismatched pin stops publication. The returned copy contains the dormant snapshot. Activate a recovered authority only through its own owner-approved cutover. The combined manifest binds the selected files, without asserting common authority across scopes or freshness against a separately retained newer cut.
 
-This procedure covers the fixed synthetic API profile. A separately selected Track A review profile and the path-bound N10 ledger have their own evidence and recovery requirements. A historical v1 custody manifest can be read only when its complete contents pass the current checks. Preserve the original installation for older connector formats.
+The v2 custody manifest covers the fixed synthetic API profile. A historical v1 custody manifest can be read only when its complete contents pass the current checks. Preserve the original installation for older connector formats.
+
+## Include a governed handoff or a retired review archive
+
+Use the v3 custody manifest to retain either or both optional histories alongside the regular exchange. The scopes remain distinct. The selected Track A profile does not change the API profile, publish events to the exchange or grant review powers. The N10 ledger remains retired. Both operations require the exact originating installation recorded by the API. Verify that installation and its manifest against your independent release record before beginning.
+
+Prepare the following directories before taking the cut. Keep all systems stopped through planning and backup.
+
+| Path under the estate | Contents |
+| --- | --- |
+| `handoff/track` | Original manual Track A v2 work directory with all subject directories, exported wire records, source stores, inbox and outbox |
+| `handoff/profile.json` | The independently selected profile used for these captures |
+| `handoff/authority/lab-a.snapshot` and/or `lab-b.snapshot` | One private, checkpointed N03 database copy per workspace represented in delivered subjects |
+| `handoff/plan.json` | Exact approved plan bytes from the procedure below |
+| `retirement` | Complete four-file output of the owner-approved `syneqis-review-retire archive` procedure |
+
+For a new handoff, choose `$estate/handoff/track` as the work directory for the installed Track A selected-profile procedure. Finish delivery and all reviews. Preserve the profile, capture anchors, both delivery database digests and each authority database digest independently. Run the Track A stopped governance audit against these commitments. Checkpoint the source stores using the procedure above. Copy the stopped authorities only after closing each SQLite connection, confirming there are no sidecars and comparing the copy to the original detached digest. Keep the active authority databases, credentials, disclosure plans, alias seeds for the governed feed and detached responses outside this estate. A historical authority copy contains private session records. Never provision it as a service.
+
+For N10, follow “Retire a closed N10 review pair” in the installed operations guide. Supply `--out "$estate/retirement"` when archiving and retain the receipt digest separately. Do this before planning if including both histories. Leave the live, path-bound pair at its original location under the owner's retirement controls.
+
+### Review and approve the handoff plan
+
+Skip this step for an N10-only extension. Set `issuer` and `profile_pin` from the approved selection. The profile pin covers compact, key-sorted ASCII JSON. The command prints a candidate and leaves the estate unchanged.
+
+```sh
+set -eu
+umask 077
+recovery=$(mktemp -d)
+syneqis-exchange-custody plan --closed --root "$estate" \
+  --issuer "$issuer" --profile-sha256 "$profile_pin" > "$recovery/candidate.json"
+python3 -m json.tool "$recovery/candidate.json"
+sha256sum "$recovery/candidate.json"
+```
+
+Compare every subject anchor, named authority, inbox, outbox, issuer, profile and installation commitment with the separately retained records. Reconcile the inventory and expected consumers with the recovery point. The inventory digest covers the sorted, compact JSON map of estate paths to file digests or null for directories, excluding only the plan itself and the transient callback endpoints. Obtain the recovery owner's approval and retain the SHA-256 of the exact approved candidate bytes, including the terminating newline, outside the archive. An unreviewed candidate establishes no trust. Install the approved file as `handoff/plan.json` without reformatting it.
+
+### Recover the selected scopes
+
+The following Bash example includes both histories. Supply the independently approved plan digest and N10 receipt digest. Omit the corresponding option for each absent scope. Keep any existing N22 and required consumer options on both commands.
+
+```bash
+checks=(--closed --handoff-plan-sha256 "$plan_pin" --retirement-receipt-sha256 "$retirement_pin")
+syneqis-exchange-custody backup "${checks[@]}" --root "$estate" \
+  --out "$recovery/archive" > "$recovery/backup.json"
+# Retain the returned manifest_sha256 independently as archive_pin.
+syneqis-exchange-custody restore "${checks[@]}" --archive "$recovery/archive" \
+  --sha256 "$archive_pin" --out "$recovery/restored" > "$recovery/restore.json"
+```
+
+The checker replays the stopped handoff using the installed governance auditor, checks all subject revisions against their source observations and regenerates the wire export from each base snapshot in isolation. Alternate disclosures must retain the same execution. The handoff limit is 128 versions and 4,096 timeline entries within the overall estate limits. N10 inspection verifies its archived decisions and history. Neither history can be silently dropped by omitting its pin.
+
+Recovery publishes a fresh offline tree with the API credentials revoked. Compare `handoff.observations` and `retirement` across both receipts. Authority snapshots and retirement records are copied read-only. No session is issued and the retired ledger cannot be rebound through this command. The original plan describes the cut before revocation. A subsequent backup of a restored handoff needs a fresh independently reviewed plan. Keep trusted release records and the latest approved digests under separate custody. A complete older archive and its own valid pins can still replay successfully.
