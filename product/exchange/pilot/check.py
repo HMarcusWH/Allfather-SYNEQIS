@@ -19,7 +19,10 @@ def binding(feed):
                                 "view", "edition", "version")}
 
 
-def example(feed, start):
+INTERFACES = ("offline-feed-v2", "loopback-feed-v2")
+
+
+def example(feed, start, interface=INTERFACES[0]):
     """A fictional mapping for the selected channel. Never a grant."""
     wire.require(wire.timestamp(start) < feed["expires_at"])
     controls = {code: dict(test=test, witnesses=feed["required_witnesses"][code],
@@ -28,7 +31,7 @@ def example(feed, start):
                 for code, test in feed["tests"].items()}
     return dict(schema="track-a/pilot-mapping/1", source=binding(feed),
                 target=dict(tenant="example-tenant", workspace="example-workspace",
-                            edition="example-edition", interface="offline-feed-v2",
+                            edition="example-edition", interface=interface,
                             submitter="example-service", reviewer="example-reviewer"),
                 controls=controls, valid_from=start, valid_until=feed["expires_at"],
                 grant_order="UNIQUE_POSITION_THEN_WINDOW_THEN_LATEST",
@@ -46,7 +49,7 @@ def validate(plan, feed):
     wire.fields(target, "tenant workspace edition interface submitter reviewer")
     for value in target.values():
         wire.label(value)
-    wire.require(target["interface"] == "offline-feed-v2" and target["submitter"] != target["reviewer"])
+    wire.require(target["interface"] in INTERFACES and target["submitter"] != target["reviewer"])
     controls = plan["controls"]
     wire.fields(controls, "B006 D003 E015")
     for code, row in controls.items():
@@ -116,7 +119,7 @@ def check(args):
     wire.label(args.recipient)
     feed, current, evidence, by_id = wire.read_feed(args)
     if args.command == "example":
-        return example(feed, args.valid_from)
+        return example(feed, args.valid_from, args.interface)
     plan = wire.read(args.mapping, args.mapping_sha256, 65536)
     validate(plan, feed)
     end = min(plan["valid_until"], feed["expires_at"])
@@ -148,6 +151,7 @@ def main():
         cmd.add_argument("--previous-sha256")
         if action == "example":
             cmd.add_argument("--valid-from", required=True)
+            cmd.add_argument("--interface", choices=INTERFACES, default=INTERFACES[0])
             continue
         cmd.add_argument("--at", required=True)
         cmd.add_argument("--mapping", required=True, type=Path)
