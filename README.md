@@ -10,6 +10,8 @@ SYNEQIS 0.1.0 is a standalone Linux development build for tracing a decision fro
 
 A consumer pulls authorized observations with `GET /v1/evidence` and confirms each import or refusal with `PUT /v1/evidence/{event_id}/receipt`. The reference client retains its inbox and resumes after interruption. The development service runs on loopback with synthetic Track A data. SYNEQIS retains its own review and assessment decisions.
 
+For a reviewed Track A case, use the [governed v2 service](product/exchange/api/pilot-api.md), [v2 OpenAPI contract](product/exchange/api/pilot-openapi.json) and [recipient client](product/exchange/api/pilot-client.md). The client checks the complete history of receipt and reviewer returns on each sync. A challenge or correction requires a fresh comparison. Operate both sides on a trusted local host with synthetic data. The [operational exercise](product/exchange/pilot/operations.md) checks the v1 response process. The [private campaign verifier](qualification/campaign/README.md) checks independently supplied evidence at one selected release.
+
 ## Trace an agent execution
 
 From the extracted installation run the [Track A pilot](product/exchange/native_evidence/README.md).

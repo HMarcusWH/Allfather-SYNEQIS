@@ -428,3 +428,7 @@ against an independently retained sequence and SHA-256.
 | The inventory or a digest differs | Stop using that copy. Compare the commit, receipt, schema option, file modes and contents with independently retained values. Re-extract into a fresh directory. |
 | A previously successful operator request is denied | Check the current policy generation, exact scope, session expiry, evidence restrictions and recorded refusal reason. A prior successful read cannot authorize a subsequent operation. |
 | An approval exists but no write appears | Compare the request and ledger cut with the attempt log. The table under [approved local write](#observe-an-approved-local-write) shows two such cases. |
+
+## Rehearse receipt and reviewer returns
+
+Start at `share/syneqis/exchange-api/pilot-api.md` for the governed v2 service, then use `pilot-client.md` for the receiving side. Both commands bind to the synthetic case and its selected scope. The local roles exercise delivery and review separately. After stopping both sides, check `pilot-recovery.md` before restoring the pair. The v1 monitor and incident exercise are in `pilot.md` and `operations.md` in the same directory.

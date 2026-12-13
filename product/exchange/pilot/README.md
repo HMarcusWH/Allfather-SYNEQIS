@@ -2,6 +2,8 @@
 
 The recipient owns control decisions. These two local commands run separately. One compares the governed offline v2 feed to a proposed mapping. The other checks the HTTP v1 service against operator limits. Neither command opens a connection, updates authority, stores a secret or activates a policy.
 
+To use the same format over a separate local HTTP service, follow the installed `share/syneqis/exchange-api/pilot-api.md` guide. Its mapping must explicitly name `loopback-feed-v2`. The default example below retains the offline interface. To journal v1 alerts, practice acknowledgement and time a stopped restore, use [the operations guide](operations.md).
+
 ## Compare a recipient mapping
 
 Continue the Bash example from the installed `share/syneqis/exchange-api/governed-feed.md`. Keep the mapping and the report in recipient custody. Use fictional aliases. The example generates a proposal from the selected channel for a disposable exercise. Obtain a reviewed mapping and its independent SHA-256 before relying on any external comparison.
