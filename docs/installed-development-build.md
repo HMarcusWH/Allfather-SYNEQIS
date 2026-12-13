@@ -436,3 +436,5 @@ Start at `share/syneqis/exchange-api/pilot-api.md` for the governed v2 service, 
 ## Rehearse the proposed recipient interface
 
 Run `python3 -IB share/syneqis/reference/demo.py` from the installation root. The disposable loopback exercise tests 37 synthetic resources, retries and receipt readback after a source challenge and correction. Use `share/syneqis/reference/README.md` to run a persistent example or open the offline catalogue under `share/syneqis/reference/generated/`. The proposed recipient paths use a separate local service. Existing exchange v1 and pilot v2 paths are unchanged.
+
+For a complete handover rehearsal, run `python3 -IB share/syneqis/reference/rehearse.py` from the installation root. The developer guide is installed at `share/syneqis/reference/HANDOVER.md`. It includes the portable Python SDK, separate conformance client, versioned profiles, offline migration, operational checks and partner acceptance checklist.

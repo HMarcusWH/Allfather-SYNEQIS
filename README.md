@@ -14,6 +14,8 @@ For a reviewed Track A case, use the [governed v2 service](product/exchange/api/
 
 Explore the [proposed recipient API](product/exchange/reference/README.md) for 37 integration points. Each local resource accepts a synthetic observation and returns its current review state. The [offline catalogue](product/exchange/reference/generated/SYNEQIS-Endpoint-Catalogue.html) and [OpenAPI document](product/exchange/reference/generated/SYNEQIS-Reference-OpenAPI.json) describe our proposal. Native SYNEQIS interfaces and decisions require partner confirmation.
 
+Start the [developer handover](product/exchange/reference/HANDOVER.md) with `python3 -IB product/exchange/reference/rehearse.py`. It runs a typed client setup, independent HTTP client checks, receipt reconciliation and three restarts against a disposable synthetic service. The guide explains how to replace the service with your own loopback implementation.
+
 ## Trace an agent execution
 
 From the extracted installation run the [Track A pilot](product/exchange/native_evidence/README.md).

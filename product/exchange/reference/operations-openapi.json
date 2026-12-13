@@ -1,0 +1,1101 @@
+{
+  "components": {
+    "schemas": {
+      "Comparison": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_granted": {
+            "const": false
+          },
+          "channel": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "evaluated_at": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z(?![\\s\\S])",
+            "type": "string"
+          },
+          "feed_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "head_matches": {
+            "type": "boolean"
+          },
+          "held": {
+            "$ref": "#/components/schemas/Inventory"
+          },
+          "inventory_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "journal_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "matches": {
+            "type": "boolean"
+          },
+          "missing": {
+            "$ref": "#/components/schemas/Inventory"
+          },
+          "partner_assessment": {
+            "const": "NOT_ASSESSED"
+          },
+          "profile_sha256": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile_version": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "JOURNAL_FULL",
+                "FEED_EXPIRED"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "role": {
+            "enum": [
+              "intake",
+              "reviewer"
+            ],
+            "type": "string"
+          },
+          "slots_left": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unexpected": {
+            "$ref": "#/components/schemas/Inventory"
+          }
+        },
+        "required": [
+          "role",
+          "journal_sha256",
+          "evaluated_at",
+          "channel",
+          "feed_sha256",
+          "profile_sha256",
+          "profile_version",
+          "authority_granted",
+          "partner_assessment",
+          "ready",
+          "slots_left",
+          "reasons",
+          "head_matches",
+          "matches",
+          "inventory_sha256",
+          "held",
+          "missing",
+          "unexpected"
+        ],
+        "type": "object"
+      },
+      "Diagnostics": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_granted": {
+            "const": false
+          },
+          "channel": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "current": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "evaluated_at": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z(?![\\s\\S])",
+            "type": "string"
+          },
+          "feed_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "held": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inventory_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "journal_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "partner_assessment": {
+            "const": "NOT_ASSESSED"
+          },
+          "profile_sha256": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile_version": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "JOURNAL_FULL",
+                "FEED_EXPIRED"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "role": {
+            "enum": [
+              "intake",
+              "reviewer"
+            ],
+            "type": "string"
+          },
+          "slots_left": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "superseded": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "journal_sha256",
+          "evaluated_at",
+          "channel",
+          "feed_sha256",
+          "profile_sha256",
+          "profile_version",
+          "authority_granted",
+          "partner_assessment",
+          "ready",
+          "slots_left",
+          "reasons",
+          "current",
+          "held",
+          "superseded",
+          "inventory_sha256"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "Inventory": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "integration": {
+              "enum": [
+                "IP-001",
+                "IP-002",
+                "IP-003",
+                "IP-004",
+                "IP-005",
+                "IP-006",
+                "IP-007",
+                "IP-008",
+                "IP-009",
+                "IP-010",
+                "IP-011",
+                "IP-012",
+                "IP-013",
+                "IP-014",
+                "IP-015",
+                "IP-016",
+                "IP-017",
+                "IP-018",
+                "IP-019",
+                "IP-020",
+                "IP-021",
+                "IP-022",
+                "IP-023",
+                "IP-024",
+                "IP-025",
+                "IP-026",
+                "IP-027",
+                "IP-028",
+                "IP-029",
+                "IP-030",
+                "IP-031",
+                "IP-032",
+                "IP-033",
+                "IP-034",
+                "IP-035",
+                "IP-036",
+                "IP-037"
+              ],
+              "type": "string"
+            },
+            "receipt_sha256": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          "required": [
+            "integration",
+            "receipt_sha256"
+          ],
+          "type": "object"
+        },
+        "maxItems": 4096,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "Negotiate": {
+        "additionalProperties": false,
+        "properties": {
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/Offer"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "profile_sha256": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "offers",
+          "profile_sha256"
+        ],
+        "type": "object"
+      },
+      "Offer": {
+        "additionalProperties": false,
+        "properties": {
+          "contract_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})(?![\\s\\S])",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "contract_sha256"
+        ],
+        "type": "object"
+      },
+      "Ready": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_granted": {
+            "const": false
+          },
+          "channel": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "evaluated_at": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z(?![\\s\\S])",
+            "type": "string"
+          },
+          "feed_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "journal_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "partner_assessment": {
+            "const": "NOT_ASSESSED"
+          },
+          "profile_sha256": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile_version": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "enum": [
+                "JOURNAL_FULL",
+                "FEED_EXPIRED"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "role": {
+            "enum": [
+              "intake",
+              "reviewer"
+            ],
+            "type": "string"
+          },
+          "slots_left": {
+            "maximum": 4096,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "journal_sha256",
+          "evaluated_at",
+          "channel",
+          "feed_sha256",
+          "profile_sha256",
+          "profile_version",
+          "authority_granted",
+          "partner_assessment",
+          "ready",
+          "slots_left",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "Reconcile": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/Inventory"
+          },
+          "journal_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          }
+        },
+        "required": [
+          "journal_sha256",
+          "current"
+        ],
+        "type": "object"
+      },
+      "Selected": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_granted": {
+            "const": false
+          },
+          "channel": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "evaluated_at": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z(?![\\s\\S])",
+            "type": "string"
+          },
+          "feed_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "journal_sha256": {
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+            "type": "string"
+          },
+          "partner_assessment": {
+            "const": "NOT_ASSESSED"
+          },
+          "profile_sha256": {
+            "oneOf": [
+              {
+                "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile_version": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "intake",
+              "reviewer"
+            ],
+            "type": "string"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/Offer"
+          }
+        },
+        "required": [
+          "role",
+          "journal_sha256",
+          "evaluated_at",
+          "channel",
+          "feed_sha256",
+          "profile_sha256",
+          "profile_version",
+          "authority_granted",
+          "partner_assessment",
+          "selected"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "intake": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "reviewer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "Synthetic recipient operations",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/integration/v1/diagnostics": {
+      "get": {
+        "operationId": "integrationDiagnostics",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Feed-SHA256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Pilot-Channel",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diagnostics"
+                }
+              }
+            },
+            "description": "Diagnostics"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "intake": []
+          },
+          {
+            "reviewer": []
+          }
+        ]
+      }
+    },
+    "/integration/v1/health": {
+      "get": {
+        "operationId": "integrationHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "status": {
+                      "const": "UP"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Process alive"
+          }
+        }
+      }
+    },
+    "/integration/v1/negotiate": {
+      "post": {
+        "operationId": "integrationNegotiate",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Feed-SHA256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Pilot-Channel",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Negotiate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Selected"
+                }
+              }
+            },
+            "description": "Selected"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "intake": []
+          },
+          {
+            "reviewer": []
+          }
+        ]
+      }
+    },
+    "/integration/v1/openapi.json": {
+      "get": {
+        "operationId": "integrationContract",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Operational OpenAPI document"
+          }
+        }
+      }
+    },
+    "/integration/v1/ready": {
+      "get": {
+        "operationId": "integrationReady",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Feed-SHA256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Pilot-Channel",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ready"
+                }
+              }
+            },
+            "description": "Ready"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Ready"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "intake": []
+          },
+          {
+            "reviewer": []
+          }
+        ]
+      }
+    },
+    "/integration/v1/reconcile": {
+      "post": {
+        "operationId": "integrationReconcile",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Feed-SHA256",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Pilot-Channel",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reconcile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comparison"
+                }
+              }
+            },
+            "description": "Comparison"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unavailable"
+          }
+        },
+        "security": [
+          {
+            "intake": []
+          },
+          {
+            "reviewer": []
+          }
+        ]
+      }
+    }
+  }
+}
