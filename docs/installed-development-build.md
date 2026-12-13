@@ -432,3 +432,7 @@ against an independently retained sequence and SHA-256.
 ## Rehearse receipt and reviewer returns
 
 Start at `share/syneqis/exchange-api/pilot-api.md` for the governed v2 service, then use `pilot-client.md` for the receiving side. Both commands bind to the synthetic case and its selected scope. The local roles exercise delivery and review separately. After stopping both sides, check `pilot-recovery.md` before restoring the pair. The v1 monitor and incident exercise are in `pilot.md` and `operations.md` in the same directory.
+
+## Rehearse the proposed recipient interface
+
+Run `python3 -IB share/syneqis/reference/demo.py` from the installation root. The disposable loopback exercise tests 37 synthetic resources, retries and receipt readback after a source challenge and correction. Use `share/syneqis/reference/README.md` to run a persistent example or open the offline catalogue under `share/syneqis/reference/generated/`. The proposed recipient paths use a separate local service. Existing exchange v1 and pilot v2 paths are unchanged.

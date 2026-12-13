@@ -12,6 +12,8 @@ A consumer pulls authorized observations with `GET /v1/evidence` and confirms ea
 
 For a reviewed Track A case, use the [governed v2 service](product/exchange/api/pilot-api.md), [v2 OpenAPI contract](product/exchange/api/pilot-openapi.json) and [recipient client](product/exchange/api/pilot-client.md). The client checks the complete history of receipt and reviewer returns on each sync. A challenge or correction requires a fresh comparison. Operate both sides on a trusted local host with synthetic data. The [operational exercise](product/exchange/pilot/operations.md) checks the v1 response process. The [private campaign verifier](qualification/campaign/README.md) checks independently supplied evidence at one selected release.
 
+Explore the [proposed recipient API](product/exchange/reference/README.md) for 37 integration points. Each local resource accepts a synthetic observation and returns its current review state. The [offline catalogue](product/exchange/reference/generated/SYNEQIS-Endpoint-Catalogue.html) and [OpenAPI document](product/exchange/reference/generated/SYNEQIS-Reference-OpenAPI.json) describe our proposal. Native SYNEQIS interfaces and decisions require partner confirmation.
+
 ## Trace an agent execution
 
 From the extracted installation run the [Track A pilot](product/exchange/native_evidence/README.md).
