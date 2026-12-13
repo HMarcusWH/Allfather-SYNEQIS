@@ -4,6 +4,7 @@ Use this guide inside an extracted **0.1.0 development distribution**. Start wit
 
 | I want to… | Start here | What I need |
 | --- | --- | --- |
+| Implement a compatible local recipient | [Developer handover](#rehearse-the-proposed-recipient-interface) | Installed SDK, contracts, synthetic fixtures and loopback |
 | Connect a local consumer and reconcile receipts | [Exchange replay](#rehearse-the-partner-api) | Installed files and loopback |
 | Verify an agent execution and a later challenge | [Agent evidence](#trace-an-agent-and-check-recovery) | Installed files only |
 | Follow a complete business case | [Briefing and feedback](#follow-a-briefing-from-capture-to-feedback) | Installed files only |
@@ -437,4 +438,12 @@ Start at `share/syneqis/exchange-api/pilot-api.md` for the governed v2 service, 
 
 Run `python3 -IB share/syneqis/reference/demo.py` from the installation root. The disposable loopback exercise tests 37 synthetic resources, retries and receipt readback after a source challenge and correction. Use `share/syneqis/reference/README.md` to run a persistent example or open the offline catalogue under `share/syneqis/reference/generated/`. The proposed recipient paths use a separate local service. Existing exchange v1 and pilot v2 paths are unchanged.
 
-For a complete handover rehearsal, run `python3 -IB share/syneqis/reference/rehearse.py` from the installation root. The developer guide is installed at `share/syneqis/reference/HANDOVER.md`. It includes the portable Python SDK, separate conformance client, versioned profiles, offline migration, operational checks and partner acceptance checklist.
+For a complete handover rehearsal, use the working directory prepared above:
+
+```sh
+python3 -IB share/syneqis/reference/rehearse.py --output "$work/handover"
+```
+
+Expect PASS, 37 resources and 914 HTTP checks across four service starts. Fresh delivery and restart report MATCH. Challenge and correction report the expected HELD reconciliation with 21 of 37 baseline records held (22 of 38 current receipts). The five output files contain the summary and four inventories. Preserve these files outside the installation.
+
+The developer guide is installed at `share/syneqis/reference/HANDOVER.md`. It includes the portable Python SDK, separate conformance client, versioned profiles, offline migration, operational checks and partner acceptance checklist. The 81 proposed resource, discovery and operational API operations are distinct from the existing exchange v1 and governed pilot v2. These examples do not establish production authorization or independent qualification.
