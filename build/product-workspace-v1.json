@@ -223,6 +223,8 @@
     "share/syneqis/exchange-api/connector.py": "product/exchange/api/connector.py",
     "bin/syneqis-exchange-api": "product/exchange/api/server.py",
     "bin/syneqis-pilot-client": "product/exchange/api/pilot_client.py",
+    "bin/syneqis-pilot-recovery": "product/exchange/api/pilot_recovery.py",
+    "share/syneqis/exchange-api/pilot-recovery.md": "product/exchange/api/pilot-recovery.md",
     "bin/syneqis-pilot-server": "product/exchange/api/pilot_server.py",
     "bin/syneqis-pilot-operations": "product/exchange/pilot/operations.py",
     "share/syneqis/exchange-api/operations.md": "product/exchange/pilot/operations.md",
