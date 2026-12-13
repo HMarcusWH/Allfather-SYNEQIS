@@ -9,6 +9,8 @@ Use the guide links in a source checkout. In an extracted distribution, start at
 | Task | Command or interface | Installed guide |
 | --- | --- | --- |
 | [Connect an evidence inbox](../product/exchange/api/README.md) and [inspect the contract](../product/exchange/api/openapi.json) | `syneqis-exchange-api`, `syneqis-exchange-client`, `syneqis-exchange-replay` | `exchange-api/` |
+| [Explore 37 proposed recipient resources](../product/exchange/reference/README.md) | `python3 -IB share/syneqis/reference/demo.py` | `reference/` |
+| [Rehearse the developer handover](../product/exchange/reference/HANDOVER.md) | `python3 -IB share/syneqis/reference/rehearse.py` | `reference/HANDOVER.md` |
 | [Schedule work](../product/exchange/api/scheduling.md) and [restore the exchange](../product/exchange/api/custody.md) | `syneqis-exchange-worker`, `syneqis-exchange-custody` | `exchange-api/` |
 | [Review an agent trace](../product/exchange/native_evidence/README.md) | `syneqis-track-a`, `syneqis-track-a-check`, `syneqis-core-replay` | `track-a/` |
 | [Import, checkpoint and restore exact revisions](installed-development-build.md#import-and-inspect-a-native-revision) | `syneqis-cli record-import`, `record-checkpoint`, `record-restore` | `START-HERE.md` |

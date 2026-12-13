@@ -428,3 +428,13 @@ against an independently retained sequence and SHA-256.
 | The inventory or a digest differs | Stop using that copy. Compare the commit, receipt, schema option, file modes and contents with independently retained values. Re-extract into a fresh directory. |
 | A previously successful operator request is denied | Check the current policy generation, exact scope, session expiry, evidence restrictions and recorded refusal reason. A prior successful read cannot authorize a subsequent operation. |
 | An approval exists but no write appears | Compare the request and ledger cut with the attempt log. The table under [approved local write](#observe-an-approved-local-write) shows two such cases. |
+
+## Rehearse receipt and reviewer returns
+
+Start at `share/syneqis/exchange-api/pilot-api.md` for the governed v2 service, then use `pilot-client.md` for the receiving side. Both commands bind to the synthetic case and its selected scope. The local roles exercise delivery and review separately. After stopping both sides, check `pilot-recovery.md` before restoring the pair. The v1 monitor and incident exercise are in `pilot.md` and `operations.md` in the same directory.
+
+## Rehearse the proposed recipient interface
+
+Run `python3 -IB share/syneqis/reference/demo.py` from the installation root. The disposable loopback exercise tests 37 synthetic resources, retries and receipt readback after a source challenge and correction. Use `share/syneqis/reference/README.md` to run a persistent example or open the offline catalogue under `share/syneqis/reference/generated/`. The proposed recipient paths use a separate local service. Existing exchange v1 and pilot v2 paths are unchanged.
+
+For a complete handover rehearsal, run `python3 -IB share/syneqis/reference/rehearse.py` from the installation root. The developer guide is installed at `share/syneqis/reference/HANDOVER.md`. It includes the portable Python SDK, separate conformance client, versioned profiles, offline migration, operational checks and partner acceptance checklist.

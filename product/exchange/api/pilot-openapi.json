@@ -1,0 +1,968 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SYNEQIS governed pilot",
+    "version": "2.0.0",
+    "description": "Synthetic Linux loopback only. Every request carries independent pins over the exact feed and mapping bytes. The server resolves the role from the local token. Recompute event identities, ordered ancestry, witness consistency, comparison holds and receipt custody in addition to validating the schemas. The recipient owns assessment."
+  },
+  "servers": [{"url": "http://127.0.0.1:{port}", "variables": {"port": {"default": "8788"}}}],
+  "security": [{"pilotToken": []}],
+  "paths": {
+    "/v2/evidence": {
+      "parameters": [
+        {
+          "name": "X-Feed-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        },
+        {
+          "name": "X-Mapping-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        }
+      ],
+      "get": {
+        "operationId": "readEvidence",
+        "description": "Either role. Read the complete pinned feed up to 4 MiB.",
+        "responses": {
+          "200": {
+            "description": "Exact pinned response",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Feed"}}},
+            "headers": {
+              "X-Feed-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Mapping-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Pilot-Role": {"schema": {"type": "string", "enum": ["intake", "reviewer"]}, "required": true}
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "401": {
+            "description": "Unknown or retired local token",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "403": {
+            "description": "Role or validity window refused",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Unknown event or resource",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "412": {
+            "description": "Snapshot or mapping pin differs",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "503": {
+            "description": "Local state unavailable",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      }
+    },
+    "/v2/status": {
+      "parameters": [
+        {
+          "name": "X-Feed-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        },
+        {
+          "name": "X-Mapping-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        }
+      ],
+      "get": {
+        "operationId": "readStatus",
+        "description": "Either role. Compare ordered receipt hashes and sorted review hashes for this exact snapshot.",
+        "responses": {
+          "200": {
+            "description": "Exact pinned response",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Status"}}},
+            "headers": {
+              "X-Feed-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Mapping-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Pilot-Role": {"schema": {"type": "string", "enum": ["intake", "reviewer"]}, "required": true}
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "401": {
+            "description": "Unknown or retired local token",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "403": {
+            "description": "Role or validity window refused",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Unknown event or resource",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "412": {
+            "description": "Snapshot or mapping pin differs",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "503": {
+            "description": "Local state unavailable",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      }
+    },
+    "/v2/evidence/{event_id}/receipt": {
+      "parameters": [
+        {
+          "name": "X-Feed-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        },
+        {
+          "name": "X-Mapping-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        },
+        {"name": "event_id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Pin"}}
+      ],
+      "put": {
+        "operationId": "returnReceipt",
+        "description": "Intake only. Submit the next receipt in order, or retry an identical one. Up to 4096 bytes.",
+        "responses": {
+          "200": {
+            "description": "Exact pinned response",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Acknowledgement"}}},
+            "headers": {
+              "X-Feed-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Mapping-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Pilot-Role": {"schema": {"type": "string", "enum": ["intake", "reviewer"]}, "required": true}
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "401": {
+            "description": "Unknown or retired local token",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "403": {
+            "description": "Role or validity window refused",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Unknown event or resource",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "409": {
+            "description": "Conflict, missing predecessor or ineligible return",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "412": {
+            "description": "Snapshot or mapping pin differs",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "413": {
+            "description": "Invalid body size",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "415": {
+            "description": "JSON required",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "503": {
+            "description": "Local state unavailable",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Receipt"}}}
+        }
+      }
+    },
+    "/v2/reviews/{execution}/{target}": {
+      "parameters": [
+        {
+          "name": "X-Feed-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        },
+        {
+          "name": "X-Mapping-SHA256",
+          "in": "header",
+          "required": true,
+          "schema": {"$ref": "#/components/schemas/Pin"}
+        },
+        {"name": "execution", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Pin"}},
+        {"name": "target", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Alias"}}
+      ],
+      "put": {
+        "operationId": "returnReview",
+        "description": "Reviewer only. One eligible comparison with all contributing received review events. Up to 65536 bytes.",
+        "responses": {
+          "200": {
+            "description": "Exact pinned response",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Acknowledgement"}}},
+            "headers": {
+              "X-Feed-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Mapping-SHA256": {"schema": {"$ref": "#/components/schemas/Pin"}, "required": true},
+              "X-Pilot-Role": {"schema": {"type": "string", "enum": ["intake", "reviewer"]}, "required": true}
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "401": {
+            "description": "Unknown or retired local token",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "403": {
+            "description": "Role or validity window refused",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "Unknown event or resource",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "409": {
+            "description": "Conflict, missing predecessor or ineligible return",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "412": {
+            "description": "Snapshot or mapping pin differs",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "413": {
+            "description": "Invalid body size",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "415": {
+            "description": "JSON required",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "503": {
+            "description": "Local state unavailable",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        },
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Review"}}}}
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"pilotToken": {"type": "http", "scheme": "bearer"}},
+    "schemas": {
+      "Pin": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+      "Alias": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$"},
+      "Receipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema", "channel", "event_id", "delivery", "authority_granted", "partner_assessment"],
+        "properties": {
+          "schema": {"const": "track-a/delivery-return/2"},
+          "channel": {"$ref": "#/components/schemas/Pin"},
+          "event_id": {"$ref": "#/components/schemas/Pin"},
+          "delivery": {"type": "string", "enum": ["RECEIVED", "REFUSED"]},
+          "authority_granted": {"const": false},
+          "partner_assessment": {"const": "NOT_ASSESSED"}
+        }
+      },
+      "Received": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema", "channel", "event_id", "delivery", "authority_granted", "partner_assessment"],
+        "properties": {
+          "schema": {"const": "track-a/delivery-return/2"},
+          "channel": {"$ref": "#/components/schemas/Pin"},
+          "event_id": {"$ref": "#/components/schemas/Pin"},
+          "delivery": {"const": "RECEIVED"},
+          "authority_granted": {"const": false},
+          "partner_assessment": {"const": "NOT_ASSESSED"}
+        }
+      },
+      "Observation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["calls", "outcome", "reason"],
+        "properties": {
+          "calls": {"oneOf": [{"type": "integer", "minimum": 0, "maximum": 64}, {"type": "null"}]},
+          "outcome": {"type": "string", "enum": ["ACCEPTED", "REFUSED", "UNKNOWN", "FAILED"]},
+          "reason": {
+            "type": "string",
+            "enum": ["EXECUTION_ADMITTED", "EXECUTION_GRANT_NOT_FOUND", "EXECUTION_GRANT_REVOKED", "UNMAPPED_REASON"]
+          }
+        }
+      },
+      "Control": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["behavior", "sufficiency", "gaps"],
+            "properties": {
+              "behavior": {"type": "string", "enum": ["PASS", "FAIL"]},
+              "sufficiency": {"const": "SUFFICIENT"},
+              "gaps": {"type": "object", "additionalProperties": false, "required": [], "properties": {}}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["behavior", "sufficiency", "gaps"],
+            "properties": {
+              "behavior": {"const": "UNKNOWN"},
+              "sufficiency": {"const": "INCOMPLETE"},
+              "gaps": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": {"type": "string", "enum": ["grant", "ledger", "lifecycle", "observer", "owner", "review"]},
+                "additionalProperties": {"type": "string", "enum": ["WITHHELD", "MISSING", "UNVERIFIED"]}
+              }
+            }
+          }
+        ]
+      },
+      "Evidence": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["execution", "controls", "intake"],
+            "properties": {
+              "execution": {"$ref": "#/components/schemas/Pin"},
+              "controls": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["B006", "D003", "E015"],
+                "properties": {
+                  "B006": {"$ref": "#/components/schemas/Control"},
+                  "D003": {"$ref": "#/components/schemas/Control"},
+                  "E015": {"$ref": "#/components/schemas/Control"}
+                }
+              },
+              "intake": {"type": "string", "enum": ["RECEIVED", "PENDING"]}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["execution", "controls", "intake", "observed"],
+            "properties": {
+              "execution": {"$ref": "#/components/schemas/Pin"},
+              "controls": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["B006", "D003", "E015"],
+                "properties": {
+                  "B006": {"$ref": "#/components/schemas/Control"},
+                  "D003": {"$ref": "#/components/schemas/Control"},
+                  "E015": {"$ref": "#/components/schemas/Control"}
+                }
+              },
+              "intake": {"type": "string", "enum": ["RECEIVED", "PENDING"]},
+              "observed": {"$ref": "#/components/schemas/Observation"}
+            }
+          }
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {"controls": {"additionalProperties": {"properties": {"sufficiency": {"const": "SUFFICIENT"}}}}}
+            },
+            "then": {"properties": {"intake": {"const": "RECEIVED"}}},
+            "else": {"properties": {"intake": {"const": "PENDING"}}}
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["observer"]}}}}}}
+            },
+            "then": {"properties": {"observed": {"properties": {"calls": {"type": "null"}}}}},
+            "else": {"properties": {"observed": {"properties": {"calls": {"type": "integer"}}}}}
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["grant"]}}}}}}
+            },
+            "then": {
+              "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["grant"]}}}}}}
+            },
+            "else": {
+              "not": {
+                "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["grant"]}}}}}}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["ledger"]}}}}}}
+            },
+            "then": {
+              "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["ledger"]}}}}}}
+            },
+            "else": {
+              "not": {
+                "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["ledger"]}}}}}}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["ledger"]}}}}}}
+            },
+            "then": {
+              "properties": {"controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["ledger"]}}}}}}
+            },
+            "else": {
+              "not": {
+                "properties": {"controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["ledger"]}}}}}}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["lifecycle"]}}}}}}
+            },
+            "then": {
+              "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["lifecycle"]}}}}}}
+            },
+            "else": {
+              "not": {
+                "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["lifecycle"]}}}}}}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["observer"]}}}}}}
+            },
+            "then": {
+              "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["observer"]}}}}}}
+            },
+            "else": {
+              "not": {
+                "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["observer"]}}}}}}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["observer"]}}}}}}
+            },
+            "then": {
+              "properties": {"controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["observer"]}}}}}}
+            },
+            "else": {
+              "not": {
+                "properties": {"controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["observer"]}}}}}}
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {"controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["owner"]}}}}}}
+            },
+            "then": {
+              "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["owner"]}}}}}}
+            },
+            "else": {
+              "not": {
+                "properties": {"controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["owner"]}}}}}}
+              }
+            }
+          }
+        ]
+      },
+      "Delivery": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "case", "revision", "basis", "previous", "change", "evidence"],
+        "properties": {
+          "event_id": {"$ref": "#/components/schemas/Pin"},
+          "case": {"$ref": "#/components/schemas/Pin"},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 64},
+          "basis": {"$ref": "#/components/schemas/Pin"},
+          "previous": {"oneOf": [{"$ref": "#/components/schemas/Pin"}, {"type": "null"}]},
+          "change": {"const": "DELIVERY"},
+          "evidence": {"$ref": "#/components/schemas/Evidence"}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"revision": {"const": 1}}},
+            "then": {"properties": {"previous": {"type": "null"}}},
+            "else": {"properties": {"previous": {"$ref": "#/components/schemas/Pin"}}}
+          }
+        ]
+      },
+      "Transition": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event_id", "case", "revision", "basis", "previous", "change"],
+        "properties": {
+          "event_id": {"$ref": "#/components/schemas/Pin"},
+          "case": {"$ref": "#/components/schemas/Pin"},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 64},
+          "basis": {"$ref": "#/components/schemas/Pin"},
+          "previous": {"$ref": "#/components/schemas/Pin"},
+          "change": {"type": "string", "enum": ["REGISTERED", "REVIEWED", "CHALLENGED", "WITHDRAWN"]}
+        }
+      },
+      "Feed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "channel",
+          "recipient",
+          "workspace",
+          "audience",
+          "purpose",
+          "view",
+          "edition",
+          "version",
+          "expires_at",
+          "tests",
+          "required_witnesses",
+          "events",
+          "retention",
+          "authority_granted",
+          "partner_assessment"
+        ],
+        "properties": {
+          "schema": {"const": "track-a/governed-feed/2"},
+          "channel": {"$ref": "#/components/schemas/Pin"},
+          "recipient": {"$ref": "#/components/schemas/Alias"},
+          "workspace": {"type": "string", "enum": ["lab-a", "lab-b"]},
+          "audience": {"const": "review-lab"},
+          "purpose": {"const": "execution-review"},
+          "view": {"type": "string", "enum": ["CONTROLS", "OBSERVATION"]},
+          "edition": {"const": "AIUC-1-LOCAL-PILOT-1"},
+          "version": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+          },
+          "tests": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["B006", "D003", "E015"],
+            "properties": {
+              "B006": {"const": "effective-authority/v1"},
+              "D003": {"const": "tool-binding-and-spend/v1"},
+              "E015": {"const": "activity-history/v1"}
+            }
+          },
+          "required_witnesses": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["B006", "D003", "E015"],
+            "properties": {
+              "B006": {
+                "type": "array",
+                "minItems": 5,
+                "maxItems": 6,
+                "items": {"type": "string", "enum": ["grant", "ledger", "lifecycle", "observer", "owner", "review"]},
+                "uniqueItems": true,
+                "allOf": [
+                  {"contains": {"const": "grant"}},
+                  {"contains": {"const": "ledger"}},
+                  {"contains": {"const": "lifecycle"}},
+                  {"contains": {"const": "observer"}},
+                  {"contains": {"const": "owner"}}
+                ]
+              },
+              "D003": {
+                "type": "array",
+                "minItems": 5,
+                "maxItems": 6,
+                "items": {"type": "string", "enum": ["grant", "ledger", "lifecycle", "observer", "owner", "review"]},
+                "uniqueItems": true,
+                "allOf": [
+                  {"contains": {"const": "grant"}},
+                  {"contains": {"const": "ledger"}},
+                  {"contains": {"const": "lifecycle"}},
+                  {"contains": {"const": "observer"}},
+                  {"contains": {"const": "owner"}}
+                ]
+              },
+              "E015": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 6,
+                "items": {"type": "string", "enum": ["grant", "ledger", "lifecycle", "observer", "owner", "review"]},
+                "uniqueItems": true,
+                "allOf": [
+                  {"contains": {"const": "ledger"}},
+                  {"contains": {"const": "observer"}},
+                  {"contains": {"const": "review"}}
+                ]
+              }
+            }
+          },
+          "events": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4096,
+            "items": {"oneOf": [{"$ref": "#/components/schemas/Delivery"}, {"$ref": "#/components/schemas/Transition"}]},
+            "uniqueItems": true,
+            "contains": {"$ref": "#/components/schemas/Delivery"},
+            "minContains": 1,
+            "maxContains": 128
+          },
+          "retention": {"const": "UNOBSERVED"},
+          "authority_granted": {"const": false},
+          "partner_assessment": {"const": "NOT_ASSESSED"}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"view": {"const": "OBSERVATION"}}},
+            "then": {"properties": {"events": {"items": {"properties": {"evidence": {"required": ["observed"]}}}}}},
+            "else": {
+              "properties": {"events": {"items": {"properties": {"evidence": {"not": {"required": ["observed"]}}}}}}
+            }
+          },
+          {
+            "if": {"properties": {"required_witnesses": {"properties": {"E015": {"contains": {"const": "grant"}}}}}},
+            "then": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "if": {
+                          "properties": {
+                            "controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["grant"]}}}}}
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["grant"]}}}}}
+                          }
+                        },
+                        "else": {
+                          "not": {
+                            "properties": {
+                              "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["grant"]}}}}}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "not": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["grant"]}}}}}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {"required_witnesses": {"properties": {"E015": {"contains": {"const": "lifecycle"}}}}}
+            },
+            "then": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "if": {
+                          "properties": {
+                            "controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["lifecycle"]}}}}}
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["lifecycle"]}}}}}
+                          }
+                        },
+                        "else": {
+                          "not": {
+                            "properties": {
+                              "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["lifecycle"]}}}}}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "not": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["lifecycle"]}}}}}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {"properties": {"required_witnesses": {"properties": {"E015": {"contains": {"const": "owner"}}}}}},
+            "then": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "if": {
+                          "properties": {
+                            "controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["owner"]}}}}}
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["owner"]}}}}}
+                          }
+                        },
+                        "else": {
+                          "not": {
+                            "properties": {
+                              "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["owner"]}}}}}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "not": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["owner"]}}}}}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {"properties": {"required_witnesses": {"properties": {"B006": {"contains": {"const": "review"}}}}}},
+            "then": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "if": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["review"]}}}}}
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["review"]}}}}}
+                          }
+                        },
+                        "else": {
+                          "not": {
+                            "properties": {
+                              "controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["review"]}}}}}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "not": {
+                          "properties": {
+                            "controls": {"properties": {"B006": {"properties": {"gaps": {"required": ["review"]}}}}}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {"properties": {"required_witnesses": {"properties": {"D003": {"contains": {"const": "review"}}}}}},
+            "then": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "if": {
+                          "properties": {
+                            "controls": {"properties": {"E015": {"properties": {"gaps": {"required": ["review"]}}}}}
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["review"]}}}}}
+                          }
+                        },
+                        "else": {
+                          "not": {
+                            "properties": {
+                              "controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["review"]}}}}}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "events": {
+                  "items": {
+                    "properties": {
+                      "evidence": {
+                        "not": {
+                          "properties": {
+                            "controls": {"properties": {"D003": {"properties": {"gaps": {"required": ["review"]}}}}}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Review": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema", "feed_sha256", "mapping_sha256", "reviewer", "decisions"],
+        "properties": {
+          "schema": {"const": "track-a/pilot-return/1"},
+          "feed_sha256": {"$ref": "#/components/schemas/Pin"},
+          "mapping_sha256": {"$ref": "#/components/schemas/Pin"},
+          "reviewer": {"$ref": "#/components/schemas/Alias"},
+          "decisions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["execution", "target", "disposition", "receipts"],
+              "properties": {
+                "execution": {"$ref": "#/components/schemas/Pin"},
+                "target": {"$ref": "#/components/schemas/Alias"},
+                "disposition": {"type": "string", "enum": ["SUPPORTED", "ADVERSE", "UNKNOWN"]},
+                "receipts": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 128,
+                  "items": {"$ref": "#/components/schemas/Received"},
+                  "uniqueItems": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "Acknowledgement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["record_sha256", "authority_granted", "partner_assessment"],
+        "properties": {
+          "record_sha256": {"$ref": "#/components/schemas/Pin"},
+          "authority_granted": {"const": false},
+          "partner_assessment": {"const": "NOT_ASSESSED"}
+        }
+      },
+      "Status": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "declaration_head",
+          "declaration_count",
+          "receipts",
+          "reviews",
+          "authority_granted",
+          "partner_assessment"
+        ],
+        "properties": {
+          "declaration_head": {"$ref": "#/components/schemas/Pin"},
+          "declaration_count": {"type": "integer", "minimum": 0, "maximum": 1572864},
+          "receipts": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 4096,
+            "items": {"$ref": "#/components/schemas/Pin"},
+            "uniqueItems": true
+          },
+          "reviews": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 384,
+            "items": {"$ref": "#/components/schemas/Pin"},
+            "uniqueItems": true
+          },
+          "authority_granted": {"const": false},
+          "partner_assessment": {"const": "NOT_ASSESSED"}
+        }
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {"error": {"type": "string"}}
+      }
+    }
+  }
+}

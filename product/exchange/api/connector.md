@@ -116,3 +116,9 @@ connector.sync(transport, database, connection, decide=decide)
 ```
 
 Keep the decision function deterministic and free of external side effects. It runs inside the import transaction and can run again if that transaction rolls back. The client validates and commits the selected delivery, external ID and source digest with the event before sending any receipt. A refusal retains the evidence for local history and reconciliation. Apply an approved retention policy before using this design outside the synthetic pilot. Retries and recovery reuse the saved bytes even if the local decision function changes. A changed disposition sent directly to the service conflicts. Both receipts leave assessment and authority unchanged.
+
+### Use explicit delivery decisions on the command line
+
+To make a terminal refusal, supply `--decisions FILE --decisions-sha256 SHA256` on a normal poll. The digest covers the exact UTF-8 bytes, including any newline. The JSON object has three fields. Set `schema` to `exchange/import-decisions/1`, `connection` to the exact connection name and `decisions` to an object mapping event IDs to `RECEIVED` or `REFUSED`. Obtain the IDs from the scoped feed. The file may be up to 1 MiB.
+
+Include every new event on each requested page. If a decision is missing, that page rolls back before sending a receipt and reports `DECISION_REQUIRED`. Earlier pages remain committed. Supply the updated file and its independent digest on the next poll. Omitting both options selects the receive-all default for **new imports**. Existing imports always reuse their committed decisions. Inspection and receipt recovery reject a decision file.

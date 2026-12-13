@@ -1,0 +1,37 @@
+Compare each case to a pinned feed and return an explicit delivery decision. Confirm the supported native inbox and what a receipt means.
+Match a control, predicate and reviewer to the disclosed edition. The control owner defines the binding and assesses it.
+Recalculate the shorter of two evidence windows. The dashboard owner decides which references to display.
+Compare two alert rates on a supplied population. A change in rate never deploys a detector.
+Recompute a weighted fraction using supplied integer counts. The formula needs report-owner approval.
+Check separation between author and evaluator and compare protocol dates. Experiments never promote themselves.
+Record a task reference and its source scope. The task owner controls creation and assignment.
+Keep the task state separate from the observed outcome. Finishing a task cannot pass a control.
+Compare witness counts to the selected control in the source. SYNEQIS decides whether the evidence suffices.
+Track the basis and duration of an applicability decision. An exception requires an authorized owner.
+Link one requirement version to one control version. The reference makes no inference about other requirements.
+Check comparable population, grain and row counts. Agree the authoritative report format and export rules.
+Compare the declared audience and access decision with the evidence lifetime. No invitation or sign-off is issued.
+Track challenges, withdrawals and expiry. The evidence owner decides if collection should resume.
+Distinguish scheduled collection from observed results. A collection receipt provides no access to a source.
+Identify a finding occurrence by run and occurrence. The owner reconciles uncertain identities.
+Match a reassessment to the specific finding version. Finding closure remains with the owner.
+Match the proposal digest and version to the reviewer’s decision. Approval carries no execution rights.
+Recompute a fictional risk grid against supplied assumptions. Risk acceptance requires the owner.
+Connect distinct incident, case and finding references. Recording a closure request keeps the incident open.
+Preserve the declared awareness time and correction history. The service makes no legal decision and sends no notice.
+Compare written retention with reported observations. An external test must establish actual disposal.
+Run a small integer comparison against an expected result. Rule activation is outside this API.
+Check that assignment and acknowledgement identify the same recipient and version. No permission follows.
+Compare exception scope, expiry and evidence. The service records a disposition without applying an exception.
+Record role, effective dates and intended audience. A named responsibility grants no access.
+Check a fictional group and course assignment. The personnel owner resolves ambiguous matches.
+Link the required artifact version, report population and evidence package. The document owner decides fulfillment.
+Bind supplier and service versions to a declared dependency. Similar names cannot establish identity.
+Check cycle, questionnaire, contract and review evidence. The supplier owner authorizes lifecycle changes.
+Compare supplied synthetic observations from the selected source. The service performs no outside collection.
+Check one technical gate and its evidence references. Only the certification body can advance certification.
+Match the reviewed artifact and permitted audience. Publishing stays outside the service.
+Compare a manually transferred package with its acknowledgement. SDK support requires a separate agreement.
+Keep connector availability, activation, collected evidence and measured coverage distinct.
+Check a fictional delivery receipt against its audience. The service never sends a notification.
+Record a mapping and lifecycle observation. The partner owns accounts, role assignments and credentials.

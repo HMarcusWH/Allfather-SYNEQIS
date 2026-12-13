@@ -2,6 +2,12 @@
 
 Use this Linux x86-64 build to trace evidence through a local decision, inspect the resulting records and replay the outcome. The examples run with synthetic data and no connection to earlier Allfather services.
 
+## Governed pilot API v2
+
+Read `share/syneqis/exchange-api/pilot-api.md` and `pilot-client.md`. The local v2 service consumes a pinned scoped feed with a separate loopback mapping. It records ordered receipts and reviewer declarations, checks both histories through challenges and restarts and never grants partner authority. The installed `pilot-recovery.md` describes the stopped-pair exercise. Keep role files outside either store. Native account identity, the supported partner intake contract and independent acceptance remain open.
+
+For the original service, the command-line client accepts an optional pinned intake decision file. See `share/syneqis/exchange-api/operations.md` to rehearse incident response and restoration with operator-selected limits.
+
 ## Partner exchange API v1
 
 Run `bin/syneqis-exchange-replay` following `share/syneqis/exchange-api/README.md`. The local service exposes a connection-scoped evidence feed and idempotent delivery receipts. The example uses two workspaces, a correction, a challenge and a restart. The distribution includes the OpenAPI contract, resumable client, bounded worker, local HTML report and closed-store recovery commands. The listener remains local to the synthetic installation. Partner assessment and live service operation require separate acceptance.

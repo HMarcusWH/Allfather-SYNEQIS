@@ -1,0 +1,930 @@
+[
+  {
+    "id": "IP-001",
+    "role": "intake",
+    "path": "/reference/v1/runtime-evidence",
+    "body": {
+      "record_id": "example-001",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "channel": "980517a457fa0e031b69e98f8d355def680b34c7cfc85d461dc3f003b2878b6b",
+        "feed_sha256": "04dce7d5fec515bca21f7f54822b913592475268fa82f594e2e99a4450309bf8",
+        "case": "81546f7ee45ab9f55debd69a28054acba0525440d7bb9135f57c1669c4803357",
+        "execution": "9a1dea9d728d6952cb98cb8e74f0b7abc819d0d35e4790b1e41fffbd72409735",
+        "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+        "revision": 1,
+        "local_state": "REVIEWED",
+        "delivery": "RECEIVED",
+        "intake": "RECEIVED",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-004",
+    "role": "intake",
+    "path": "/reference/v1/posture-history",
+    "body": {
+      "record_id": "example-004",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "scope": "example-scope",
+        "source": "example-source",
+        "version": 1,
+        "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holdout_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "frozen_at": "2000-01-01T00:00:00.000Z",
+        "observed_at": "2026-01-01T00:00:00.000Z",
+        "total": 20,
+        "baseline_alerts": 3,
+        "candidate_alerts": 4
+      }
+    }
+  },
+  {
+    "id": "IP-005",
+    "role": "reviewer",
+    "path": "/reference/v1/coverage-calculations",
+    "body": {
+      "record_id": "example-005",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "formula": "local-supported-weight/v1",
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "version": 1,
+        "applicable": 7,
+        "assessed": 5,
+        "supported": 4,
+        "excluded": 2,
+        "applicable_weight": 10,
+        "supported_weight": 6
+      }
+    }
+  },
+  {
+    "id": "IP-006",
+    "role": "reviewer",
+    "path": "/reference/v1/experiment-reviews",
+    "body": {
+      "record_id": "example-006",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "protocol_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidate_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "holdout_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "rollback_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "frozen_at": "2000-01-01T00:00:00.000Z",
+        "tested_at": "2026-01-01T00:00:00.000Z",
+        "author": "example-author",
+        "evaluator": "example-reviewer",
+        "negative_controls": 8,
+        "unexpected": 0,
+        "disposition": "RETAIN_BASELINE"
+      }
+    }
+  },
+  {
+    "id": "IP-007",
+    "role": "intake",
+    "path": "/reference/v1/task-references",
+    "body": {
+      "record_id": "example-007",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "scope": "example-scope",
+        "source_scope": "example-scope",
+        "recommendation_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "task": "example-task",
+        "owner": "example-owner",
+        "issued_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "revoked": false
+      }
+    }
+  },
+  {
+    "id": "IP-010",
+    "role": "reviewer",
+    "path": "/reference/v1/applicability",
+    "body": {
+      "record_id": "example-010",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "scope": "example-scope",
+        "control": "B006",
+        "version": 1,
+        "reason": "example-policy",
+        "requester": "example-owner",
+        "reviewer": "example-reviewer",
+        "starts_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "decision": "APPLICABLE"
+      }
+    }
+  },
+  {
+    "id": "IP-011",
+    "role": "reviewer",
+    "path": "/reference/v1/framework-links",
+    "body": {
+      "record_id": "example-011",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "framework": "example-framework",
+        "requirement": "example-requirement",
+        "version": 1,
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "control": "B006",
+        "crosswalk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mapped_version": 1,
+        "relation": "DIRECT"
+      }
+    }
+  },
+  {
+    "id": "IP-015",
+    "role": "intake",
+    "path": "/reference/v1/collection-receipts",
+    "body": {
+      "record_id": "example-015",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "source_id": "example-source",
+        "scope": "example-scope",
+        "expected_scope": "example-scope",
+        "observation": "SUCCESS",
+        "due_at": "2000-01-01T00:00:00.000Z",
+        "observed_at": "2026-02-01T00:00:00.000Z",
+        "fresh_until": "2099-01-01T00:00:00.000Z",
+        "expected_sources": 1,
+        "expected_records": 1,
+        "source_count": 1,
+        "record_count": 1
+      }
+    }
+  },
+  {
+    "id": "IP-016",
+    "role": "intake",
+    "path": "/reference/v1/finding-occurrences",
+    "body": {
+      "record_id": "example-016",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "finding": "finding-a",
+        "finding_version": 1,
+        "control": "B006",
+        "control_version": 1,
+        "case": "case-a",
+        "run": "run-a",
+        "occurrence": "occurrence-a",
+        "resource": "resource-a",
+        "run_confirmed": true,
+        "lineage": "lineage-a"
+      }
+    }
+  },
+  {
+    "id": "IP-017",
+    "role": "reviewer",
+    "path": "/reference/v1/finding-reassessments",
+    "body": {
+      "record_id": "example-017",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "finding": "finding-a",
+        "finding_version": 1,
+        "control": "B006",
+        "control_version": 1,
+        "test_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "test_observed": true,
+        "owner": "example-owner",
+        "reviewer": "example-reviewer",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "disposition": "SUPPORTED_SCOPED"
+      }
+    }
+  },
+  {
+    "id": "IP-032",
+    "role": "reviewer",
+    "path": "/reference/v1/certification-gates",
+    "body": {
+      "record_id": "example-032",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "control": "example-control",
+        "requirement": "requirement-a",
+        "requirement_edition": 1,
+        "scope_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evidence_inventory_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "result": "PASS",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-033",
+    "role": "reviewer",
+    "path": "/reference/v1/disclosures",
+    "body": {
+      "record_id": "example-033",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "artifact": "report-a",
+        "version": 1,
+        "bundle_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "reviewed_artifact": "report-a",
+        "reviewed_version": 1,
+        "reviewed_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "audience": "audience-a",
+        "allowed_audience": "audience-a",
+        "effect": "ALLOW",
+        "effective_from": "2026-01-01T00:00:00.000Z",
+        "effective_until": "2099-01-01T00:00:00.000Z",
+        "revoked": false,
+        "withdrawn": false
+      }
+    }
+  },
+  {
+    "id": "IP-036",
+    "role": "intake",
+    "path": "/reference/v1/notification-receipts",
+    "body": {
+      "record_id": "example-036",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "notice": "notice-a",
+        "receipt_id": "receipt-a",
+        "policy_version": 1,
+        "audience": "audience-a",
+        "allowed_audience": "audience-a",
+        "status": "DELIVERED",
+        "failure_code": "NONE",
+        "occurred_at": "2026-02-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-037",
+    "role": "reviewer",
+    "path": "/reference/v1/identity-mappings",
+    "body": {
+      "record_id": "example-037",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "identity": "example-service",
+        "kind": "SERVICE",
+        "role": "intake",
+        "scope": "example-scope",
+        "purpose": "execution-review",
+        "lifecycle_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "generation": 1,
+        "state": "ACTIVE",
+        "reviewer": "example-reviewer",
+        "starts_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-002",
+    "role": "reviewer",
+    "path": "/reference/v1/control-bindings",
+    "body": {
+      "record_id": "example-002",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786"
+      },
+      "payload": {
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "version": 1,
+        "control": "B006",
+        "predicate": "effective-authority/v1",
+        "reviewer": "example-reviewer",
+        "disposition": "SUPPORTED"
+      }
+    }
+  },
+  {
+    "id": "IP-012",
+    "role": "reviewer",
+    "path": "/reference/v1/report-comparisons",
+    "body": {
+      "record_id": "example-012",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-005": "708a0e0b2dabaec090f6bb444b0a13d9086267e64239992bc8ca26edd241ae16",
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee"
+      },
+      "payload": {
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "version": 1,
+        "exported_at": "2026-01-01T00:00:00.000Z",
+        "grain": "APPLICABLE_CONTROL",
+        "declared": 7,
+        "rows": 7,
+        "missing": 0,
+        "extra": 0,
+        "duplicates": 0,
+        "signature_claimed": false
+      }
+    }
+  },
+  {
+    "id": "IP-035",
+    "role": "intake",
+    "path": "/reference/v1/connection-coverage",
+    "body": {
+      "record_id": "example-035",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0"
+      },
+      "payload": {
+        "scope": "example-scope",
+        "source_id": "example-source",
+        "available": true,
+        "activation": "ACTIVE",
+        "expected_inventory_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "observed_inventory_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  {
+    "id": "IP-003",
+    "role": "reviewer",
+    "path": "/reference/v1/evidence-detail",
+    "body": {
+      "record_id": "example-003",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815"
+      },
+      "payload": {
+        "control": "B006",
+        "observed_at": "2026-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "receipts": "COMPLETE"
+      }
+    }
+  },
+  {
+    "id": "IP-009",
+    "role": "reviewer",
+    "path": "/reference/v1/evidence-sufficiency",
+    "body": {
+      "record_id": "example-009",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815"
+      },
+      "payload": {
+        "control": "B006",
+        "behavior": "PASS",
+        "required": 5,
+        "verified": 5,
+        "in_scope": true
+      }
+    }
+  },
+  {
+    "id": "IP-019",
+    "role": "reviewer",
+    "path": "/reference/v1/risk-register",
+    "body": {
+      "record_id": "example-019",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-005": "708a0e0b2dabaec090f6bb444b0a13d9086267e64239992bc8ca26edd241ae16",
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3"
+      },
+      "payload": {
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "risk": "risk-a",
+        "template": "template-a",
+        "template_version": 1,
+        "assumptions": "assumptions-a",
+        "assumptions_version": 1,
+        "assumptions_observed": true,
+        "treatment_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "treatment_observed": true,
+        "formula": "local-risk-grid/v1",
+        "inherent_likelihood": 4,
+        "inherent_impact": 3,
+        "displayed_inherent": 12,
+        "residual_likelihood": 2,
+        "residual_impact": 3,
+        "displayed_residual": 6
+      }
+    }
+  },
+  {
+    "id": "IP-008",
+    "role": "reviewer",
+    "path": "/reference/v1/task-outcomes",
+    "body": {
+      "record_id": "example-008",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+      },
+      "payload": {
+        "task": "example-task",
+        "control": "B006",
+        "status": "DONE",
+        "outcome": "OBSERVED",
+        "reviewer": "example-reviewer"
+      }
+    }
+  },
+  {
+    "id": "IP-013",
+    "role": "reviewer",
+    "path": "/reference/v1/auditor-packages",
+    "body": {
+      "record_id": "example-013",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+      },
+      "payload": {
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": 1,
+        "audience": "example-audience",
+        "recipient": "example-auditor",
+        "custodian": "example-custodian",
+        "decision": "DISCLOSED",
+        "starts_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "open_questions": 0
+      }
+    }
+  },
+  {
+    "id": "IP-014",
+    "role": "reviewer",
+    "path": "/reference/v1/evidence-lifecycle",
+    "body": {
+      "record_id": "example-014",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-003": "cc475752ef00296674239f2fed38994b232d39f53e8f1a6aa51f800090e14468"
+      },
+      "payload": {
+        "control": "B006",
+        "state": "CURRENT",
+        "effective_from": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-034",
+    "role": "intake",
+    "path": "/reference/v1/runtime-transfers",
+    "body": {
+      "record_id": "example-034",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+      },
+      "payload": {
+        "mode": "MANUAL",
+        "control": "B006",
+        "package_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "acknowledged_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "receipt": "RECEIVED"
+      }
+    }
+  },
+  {
+    "id": "IP-018",
+    "role": "reviewer",
+    "path": "/reference/v1/approval-queue",
+    "body": {
+      "record_id": "example-018",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf"
+      },
+      "payload": {
+        "task": "example-task",
+        "audience": "example-audience",
+        "proposal_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "proposal_version": 1,
+        "reviewed_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "reviewed_version": 1,
+        "requester": "example-owner",
+        "reviewer": "example-reviewer",
+        "reviewer_assigned": true,
+        "decision": "APPROVED",
+        "scope_revoked": false
+      }
+    }
+  },
+  {
+    "id": "IP-020",
+    "role": "intake",
+    "path": "/reference/v1/incidents",
+    "body": {
+      "record_id": "example-020",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+        "IP-016": "ac615a68357f352be85bdfd6ed952dc3fb4518f28b8b1a9fd6ac8c63b47ede9b",
+        "IP-017": "eca444bb9428ed8a031bbef73395751a8461ccef06b0cef1a6a68a56071d9ddc"
+      },
+      "payload": {
+        "incident": "incident-a",
+        "finding": "finding-a",
+        "finding_version": 1,
+        "risk": "risk-a",
+        "case": "case-a",
+        "source_id": "example-source",
+        "evidence_observed": true,
+        "status": "OPEN"
+      }
+    }
+  },
+  {
+    "id": "IP-022",
+    "role": "reviewer",
+    "path": "/reference/v1/policies",
+    "body": {
+      "record_id": "example-022",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767"
+      },
+      "payload": {
+        "policy": "policy-a",
+        "policy_version": 1,
+        "document_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "scope": "example-scope",
+        "effective_from": "2000-01-01T00:00:00.000Z",
+        "effective_until": "2099-01-01T00:00:00.000Z",
+        "renewal_at": "2098-01-01T00:00:00.000Z",
+        "approval": "APPROVED",
+        "written_retention_days": 7,
+        "observed_retention": "OBSERVED",
+        "observed_retention_days": 7,
+        "implementation_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+      }
+    }
+  },
+  {
+    "id": "IP-024",
+    "role": "intake",
+    "path": "/reference/v1/policy-acknowledgements",
+    "body": {
+      "record_id": "example-024",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-008": "222bf2c0a19071c53c7dc9a06180d0b8612f5401bd25fe50e736d587297ce0c8",
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767"
+      },
+      "payload": {
+        "task": "example-task",
+        "assignment": "assignment-a",
+        "assignment_version": 1,
+        "recipient": "user-a",
+        "recipient_kind": "PERSON",
+        "policy": "policy-a",
+        "policy_version": 1,
+        "status": "ACKNOWLEDGED",
+        "acknowledged_assignment": "assignment-a",
+        "acknowledged_assignment_version": 1,
+        "acknowledged_recipient": "user-a",
+        "acknowledged_recipient_kind": "PERSON",
+        "acknowledged_policy": "policy-a",
+        "acknowledged_policy_version": 1
+      }
+    }
+  },
+  {
+    "id": "IP-021",
+    "role": "reviewer",
+    "path": "/reference/v1/incident-notices",
+    "body": {
+      "record_id": "example-021",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-020": "91b4366bf521d28c1726c2c7469f86789f0c8a8f95daf53d6cda422f26dde6b7"
+      },
+      "payload": {
+        "incident": "incident-a",
+        "awareness_version": 1,
+        "rule_edition": "edition-a",
+        "time_basis": "DECLARED_AWARENESS",
+        "basis_at": "2000-01-01T00:00:00.000Z",
+        "timezone": "UTC",
+        "proposed_disposition": "DO_NOT_NOTIFY",
+        "review": "APPROVED"
+      }
+    }
+  },
+  {
+    "id": "IP-023",
+    "role": "reviewer",
+    "path": "/reference/v1/policy-rule-tests",
+    "body": {
+      "record_id": "example-023",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1"
+      },
+      "payload": {
+        "obligation": "example-requirement",
+        "obligation_version": 1,
+        "rule": "rule-a",
+        "rule_version": 1,
+        "schema": "integer-comparison/v1",
+        "input_basis": "input-a",
+        "input_version": 1,
+        "operator": "AT_MOST",
+        "bound": 7,
+        "value": 7,
+        "input_observed": true,
+        "expected": "TRUE",
+        "expectation_reviewed": true
+      }
+    }
+  },
+  {
+    "id": "IP-025",
+    "role": "reviewer",
+    "path": "/reference/v1/policy-exceptions",
+    "body": {
+      "record_id": "example-025",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-010": "b642ba304b0b582c0999b261f5d283c70331e2e7a7ec361c008f3393970cd1f4",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1",
+        "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce"
+      },
+      "payload": {
+        "policy": "policy-a",
+        "policy_version": 1,
+        "risk": "risk-a",
+        "requested_scope": "example-scope",
+        "reviewed_scope": "example-scope",
+        "justification_observed": true,
+        "compensating_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "compensating_observed": true,
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "disposition": "APPROVED"
+      }
+    }
+  },
+  {
+    "id": "IP-026",
+    "role": "reviewer",
+    "path": "/reference/v1/accountability",
+    "body": {
+      "record_id": "example-026",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1"
+      },
+      "payload": {
+        "entity": "example-task",
+        "person": "user-a",
+        "assignment_role": "RESPONSIBLE",
+        "author": "example-owner",
+        "reviewer": "example-reviewer",
+        "audience": "example-audience",
+        "disclosure": "REVIEWED",
+        "effective_from": "2000-01-01T00:00:00.000Z",
+        "effective_until": "2099-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-028",
+    "role": "reviewer",
+    "path": "/reference/v1/documents",
+    "body": {
+      "record_id": "example-028",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-003": "cc475752ef00296674239f2fed38994b232d39f53e8f1a6aa51f800090e14468",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+        "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf",
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+        "IP-022": "1cd540d4a1ac8b14c22efc3fa0ef9fa8a66aa4c9873d95387e6f5fbeaeeb8476"
+      },
+      "payload": {
+        "policy": "policy-a",
+        "policy_version": 1,
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "requirement": "example-requirement",
+        "requirement_version": 1,
+        "artifact": "document-a",
+        "required_version": 1,
+        "observed_version": 1,
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "declaration": "FULFILLED",
+        "status_until": "2099-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-027",
+    "role": "intake",
+    "path": "/reference/v1/personnel",
+    "body": {
+      "record_id": "example-027",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-010": "b642ba304b0b582c0999b261f5d283c70331e2e7a7ec361c008f3393970cd1f4",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+        "IP-024": "e8a4aab87fbb70b6ad84bf8b255dc531f436056ab50dd19a096bb6434abbbe5e",
+        "IP-026": "1e944c22b3d5a9dfe1cc27804dbc811d11d47704bf200bfa06093853adb10b16"
+      },
+      "payload": {
+        "scope": "example-scope",
+        "group": "group-a",
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "assignment": "assignment-a",
+        "assignment_version": 1,
+        "candidates": 1,
+        "subject_state": "ACTIVE",
+        "course": "course-a",
+        "course_version": 1,
+        "assigned_course_version": 1,
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    }
+  },
+  {
+    "id": "IP-029",
+    "role": "intake",
+    "path": "/reference/v1/suppliers",
+    "body": {
+      "record_id": "example-029",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+        "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce",
+        "IP-028": "4033149344713713c7bbc8687fc690404a65d0fbd5dcaf39f7740a07f83d2571"
+      },
+      "payload": {
+        "supplier": "supplier-a",
+        "supplier_version": 1,
+        "service": "service-a",
+        "service_version": 1,
+        "dependency": "dependency-a",
+        "candidates": 1,
+        "matched_supplier": "supplier-a",
+        "matched_version": 1,
+        "edge": "CURRENT",
+        "risk": "risk-a",
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    }
+  },
+  {
+    "id": "IP-030",
+    "role": "reviewer",
+    "path": "/reference/v1/supplier-reviews",
+    "body": {
+      "record_id": "example-030",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1",
+        "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce",
+        "IP-022": "1cd540d4a1ac8b14c22efc3fa0ef9fa8a66aa4c9873d95387e6f5fbeaeeb8476",
+        "IP-028": "4033149344713713c7bbc8687fc690404a65d0fbd5dcaf39f7740a07f83d2571",
+        "IP-029": "4c38dd80848208bd3891723b5485a4f261bb49ea030c13da12dcbfd3d84bf134"
+      },
+      "payload": {
+        "supplier": "supplier-a",
+        "supplier_version": 1,
+        "service": "service-a",
+        "service_version": 1,
+        "risk": "risk-a",
+        "risk_treatment": "MITIGATED",
+        "lifecycle": "APPROVED",
+        "review_cycle": 1,
+        "completed_cycle": 1,
+        "due_at": "2026-02-01T00:00:00.000Z",
+        "contract_present": true,
+        "contract_until": "2099-01-01T00:00:00.000Z",
+        "dpa_present": true,
+        "dpa_until": "2099-01-01T00:00:00.000Z",
+        "questionnaire_version": 1,
+        "received_questionnaire_version": 1,
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    }
+  },
+  {
+    "id": "IP-031",
+    "role": "intake",
+    "path": "/reference/v1/supplier-changes",
+    "body": {
+      "record_id": "example-031",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-004": "520b5a6fb673d5bebf233a389484d84f17361b4fc0dc673e0626f9e623e5c314",
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+        "IP-029": "4c38dd80848208bd3891723b5485a4f261bb49ea030c13da12dcbfd3d84bf134",
+        "IP-030": "e267a003b51f91d5207969b4ba5e328f066985550178f0a6b612b859df126c59"
+      },
+      "payload": {
+        "supplier": "supplier-a",
+        "supplier_version": 1,
+        "service": "service-a",
+        "service_version": 1,
+        "source_id": "example-source",
+        "source_version": 1,
+        "scope": "example-scope",
+        "baseline_at": "2026-01-01T00:00:00.000Z",
+        "observed_at": "2026-02-01T00:00:00.000Z",
+        "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "current_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "confidence": "CONFIRMED"
+      }
+    }
+  }
+]

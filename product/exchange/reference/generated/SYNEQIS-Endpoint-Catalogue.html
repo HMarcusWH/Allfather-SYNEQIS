@@ -1,0 +1,3303 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SYNEQIS · Proposed recipient API</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f3;color:#172e36;font:15px/1.55 system-ui,sans-serif}
+header{background:#112d35;color:#f4f6ef;padding:26px max(5%,calc(50% - 640px)) 30px}
+.brand{display:flex;align-items:center;gap:13px;letter-spacing:.14em;font-weight:650;font-size:13px}
+.brand svg{color:#71d6bb}.local{margin-left:auto;color:#91e0cb;font:600 12px ui-monospace,monospace;letter-spacing:.07em}
+h1{font-size:clamp(28px,3.5vw,46px);line-height:1.15;margin:26px 0 12px;letter-spacing:-.037em;font-weight:600}
+p{margin:8px 0 17px}header p{max-width:810px;color:#c9d6d7;margin-bottom:0;font-size:16px}
+section,main,footer{width:90%;max-width:1280px;margin:auto}
+section{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:24px 0 16px}
+input,select,button{font:inherit;color:inherit;background:white;border:1px solid #c9d3cf;border-radius:7px;padding:10px 12px}
+button,select{cursor:pointer}button:hover{background:#edf7f3}input{min-width:130px;flex:1}
+#count{min-width:90px;text-align:right;font-size:14px;font-weight:650}
+main{display:grid;gap:18px;grid-template-columns:minmax(310px,34%) minmax(0,1fr);align-items:start}
+nav,article{background:white;border-radius:10px;border:1px solid #d5dfd9;min-width:0}
+nav{max-height:73vh;overflow:auto}nav button{display:block;text-align:left;width:100%;border:none;border-bottom:1px solid #e4eae6;border-radius:0;padding:14px 17px;font-size:15px;font-weight:550}
+nav button[aria-current=true]{background:#e1f3ec;box-shadow:inset 4px 0 #0b806e}
+nav small,article small{display:block;text-transform:uppercase;font:bold 12px ui-monospace,monospace;letter-spacing:.06em;color:#357266;margin-bottom:7px}
+article{padding:clamp(16px,2.6vw,31px)}
+h2{font-size:clamp(23px,2.2vw,30px);line-height:1.2;margin:10px 0 12px;letter-spacing:-.028em}
+#note{font-size:16px;color:#405963}code,pre{font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+.paths{background:#f3f6f5;border-radius:6px;padding:13px}
+.paths div{display:flex;gap:12px;align-items:baseline}.paths div+div{margin-top:9px}
+b{color:#006755;font:700 12px ui-monospace,monospace;min-width:40px}
+h3{margin:23px 0 8px;font-size:15px}.links{display:flex;flex-wrap:wrap;gap:6px;color:#4d635f;font-size:14px}
+.links button{padding:4px 11px;font:13px ui-monospace,monospace;color:#046b5b}
+#effect{margin:19px 0 0;padding:12px 15px;background:#eef6f2;border-left:3px solid #50ab92}
+.tabs{display:flex;gap:5px;flex-wrap:wrap;margin:23px 0 10px}.tabs button{font-size:14px;padding:7px 12px}
+.tabs [aria-pressed=true]{background:#173943;color:white;border-color:#173943}
+pre{background:#102f38;color:#cbf1e7;max-height:540px;overflow:auto;padding:18px;border-radius:7px;white-space:pre-wrap;margin:0}
+footer{color:#546966;padding:22px 0 38px;font-size:14px}
+.empty{padding:18px}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #e29532}
+@media(max-width:780px){main{grid-template-columns:100%}nav{max-height:220px}input{flex-basis:100%}#count{text-align:left}section{padding-top:16px}header{padding-top:19px}.local{font-size:10px}.brand{font-size:11px}select{font-size:14px;padding:9px}article{padding:16px}}
+</style>
+<header><div class="brand"><svg viewBox="0 0 42 34" width="38" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.2"><path d="M2 10 20 1l19 9-19 9zM2 17l18 9 19-9M2 24l18 9 19-9"/></svg>ALLFATHER / SYNEQIS<span class="local">LOCAL PROTOTYPE</span></div>
+<h1>Proposed recipient API</h1><p>Explore 37 integration points. Each has a route to submit a fictional observation and a route to read it back. SYNEQIS retains control of assessment and operational decisions.</p></header>
+<section aria-label="Filter resources"><input type="search" id="query" aria-label="Find an integration point" placeholder="Search by topic, field, path or IP number">
+<select id="role" aria-label="Local role"><option value="">Both roles</option><option value="intake">Intake</option><option value="reviewer">Reviewer</option></select>
+<select id="impact" aria-label="Evidence dependency"><option value="">All sources</option><option value="yes">Uses Track A</option><option value="no">Independent of Track A</option></select>
+<button id="reset">Reset</button><span id="count" aria-live="polite"></span></section>
+<main><nav id="list" aria-label="Proposed resources"></nav>
+<article id="detail"><small id="meta"></small><h2 id="title"></h2><p id="note"></p>
+<div class="paths"><div><b>POST</b><code id="submit"></code></div><div><b>GET</b><code id="read"></code></div></div>
+<h3>Required receipts</h3><div class="links" id="deps"></div>
+<h3>Used directly by</h3><div class="links" id="next"></div><p id="effect"></p>
+<div class="tabs"><button data-view="request">Request</button><button data-view="example">Sample response</button><button data-view="kinds">Payload fields</button></div>
+<pre tabindex="0" id="data"></pre></article></main>
+<footer>Examples use a fictional local review at a fixed time. A receipt records submission only. The service checks source history, related records and dates separately. This offline catalogue sends no requests.</footer>
+<script type="application/json" id="records">[
+  {
+    "id": "IP-001",
+    "title": "Governed runtime evidence reference",
+    "path": "/reference/v1/runtime-evidence",
+    "role": "intake",
+    "deps": [],
+    "note": "Compare each case to a pinned feed and return an explicit delivery decision. Confirm the supported native inbox and what a receipt means.",
+    "linked": true,
+    "request": {
+      "record_id": "example-001",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "channel": "980517a457fa0e031b69e98f8d355def680b34c7cfc85d461dc3f003b2878b6b",
+        "feed_sha256": "04dce7d5fec515bca21f7f54822b913592475268fa82f594e2e99a4450309bf8",
+        "case": "81546f7ee45ab9f55debd69a28054acba0525440d7bb9135f57c1669c4803357",
+        "execution": "9a1dea9d728d6952cb98cb8e74f0b7abc819d0d35e4790b1e41fffbd72409735",
+        "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+        "revision": 1,
+        "local_state": "REVIEWED",
+        "delivery": "RECEIVED",
+        "intake": "RECEIVED",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-001",
+      "receipt_sha256": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+      "record": {
+        "record_id": "example-001",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "channel": "980517a457fa0e031b69e98f8d355def680b34c7cfc85d461dc3f003b2878b6b",
+          "feed_sha256": "04dce7d5fec515bca21f7f54822b913592475268fa82f594e2e99a4450309bf8",
+          "case": "81546f7ee45ab9f55debd69a28054acba0525440d7bb9135f57c1669c4803357",
+          "execution": "9a1dea9d728d6952cb98cb8e74f0b7abc819d0d35e4790b1e41fffbd72409735",
+          "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+          "revision": 1,
+          "local_state": "REVIEWED",
+          "delivery": "RECEIVED",
+          "intake": "RECEIVED",
+          "expires_at": "2099-01-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+        "state": "REVIEWED",
+        "revision": 1,
+        "delivery_return": {
+          "schema": "track-a/delivery-return/2",
+          "channel": "980517a457fa0e031b69e98f8d355def680b34c7cfc85d461dc3f003b2878b6b",
+          "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+          "delivery": "RECEIVED",
+          "authority_granted": false,
+          "partner_assessment": "NOT_ASSESSED"
+        },
+        "delivery_sha256": "c6e8f5a53424bd0769a6530240a93a576d91321f88ec328d8613e52d022bacd3"
+      },
+      "journal_sha256": "02c29fe6b31ede1201663a217dab2bcf65471cb5ea6a6abecec13007496d96fa",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "feed_sha256": "sha256",
+      "channel": "sha256",
+      "case": "sha256",
+      "execution": "sha256",
+      "event_id": "sha256",
+      "revision": "version",
+      "expires_at": "time",
+      "local_state": [
+        "DELIVERY",
+        "REGISTERED",
+        "REVIEWED",
+        "CHALLENGED",
+        "WITHDRAWN"
+      ],
+      "intake": [
+        "RECEIVED",
+        "PENDING"
+      ],
+      "delivery": [
+        "RECEIVED",
+        "REFUSED"
+      ]
+    }
+  },
+  {
+    "id": "IP-002",
+    "title": "Versioned predicate and review",
+    "path": "/reference/v1/control-bindings",
+    "role": "reviewer",
+    "deps": [
+      "IP-001"
+    ],
+    "note": "Match a control, predicate and reviewer to the disclosed edition. The control owner defines the binding and assesses it.",
+    "linked": true,
+    "request": {
+      "record_id": "example-002",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786"
+      },
+      "payload": {
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "version": 1,
+        "control": "B006",
+        "predicate": "effective-authority/v1",
+        "reviewer": "example-reviewer",
+        "disposition": "SUPPORTED"
+      }
+    },
+    "example": {
+      "integration": "IP-002",
+      "receipt_sha256": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815",
+      "record": {
+        "record_id": "example-002",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786"
+        },
+        "payload": {
+          "edition": "AIUC-1-LOCAL-PILOT-1",
+          "version": 1,
+          "control": "B006",
+          "predicate": "effective-authority/v1",
+          "reviewer": "example-reviewer",
+          "disposition": "SUPPORTED"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+        "control": "B006",
+        "version": 1,
+        "declaration": {
+          "schema": "track-a/declared-disposition/2",
+          "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+          "receipt_sha256": "c6e8f5a53424bd0769a6530240a93a576d91321f88ec328d8613e52d022bacd3",
+          "reviewer": "example-reviewer",
+          "control": "B006",
+          "disposition": "SUPPORTED"
+        },
+        "declaration_sha256": "b861fe888c839d2d49961ba7ed3cf249ce97e53a37ee0d09aa0472e60e0e8185"
+      },
+      "journal_sha256": "edd6908d4d543e0cda123011bcfca9dfdffb2fc941b4539cd83934b98c0c3619",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "edition": [
+        "AIUC-1-LOCAL-PILOT-1"
+      ],
+      "version": "version",
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "predicate": [
+        "effective-authority/v1",
+        "tool-binding-and-spend/v1",
+        "activity-history/v1"
+      ],
+      "reviewer": "alias",
+      "disposition": [
+        "SUPPORTED",
+        "ADVERSE",
+        "UNKNOWN"
+      ]
+    }
+  },
+  {
+    "id": "IP-003",
+    "title": "Evidence lineage and freshness",
+    "path": "/reference/v1/evidence-detail",
+    "role": "reviewer",
+    "deps": [
+      "IP-001",
+      "IP-002"
+    ],
+    "note": "Recalculate the shorter of two evidence windows. The dashboard owner decides which references to display.",
+    "linked": true,
+    "request": {
+      "record_id": "example-003",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815"
+      },
+      "payload": {
+        "control": "B006",
+        "observed_at": "2026-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "receipts": "COMPLETE"
+      }
+    },
+    "example": {
+      "integration": "IP-003",
+      "receipt_sha256": "cc475752ef00296674239f2fed38994b232d39f53e8f1a6aa51f800090e14468",
+      "record": {
+        "record_id": "example-003",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+          "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815"
+        },
+        "payload": {
+          "control": "B006",
+          "observed_at": "2026-01-01T00:00:00.000Z",
+          "expires_at": "2099-01-01T00:00:00.000Z",
+          "receipts": "COMPLETE"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+        "revision": 1,
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "score_changed": false
+      },
+      "journal_sha256": "bdd776449f05bd7cf14e0443b79d4bd934f8cee4337d7e3a9c8258a96d6cee6f",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "observed_at": "time",
+      "expires_at": "time",
+      "receipts": [
+        "COMPLETE",
+        "PENDING",
+        "MIXED",
+        "REFUSED"
+      ]
+    }
+  },
+  {
+    "id": "IP-004",
+    "title": "Held-out posture comparison",
+    "path": "/reference/v1/posture-history",
+    "role": "intake",
+    "deps": [],
+    "note": "Compare two alert rates on a supplied population. A change in rate never deploys a detector.",
+    "linked": false,
+    "request": {
+      "record_id": "example-004",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "scope": "example-scope",
+        "source": "example-source",
+        "version": 1,
+        "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holdout_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "frozen_at": "2000-01-01T00:00:00.000Z",
+        "observed_at": "2026-01-01T00:00:00.000Z",
+        "total": 20,
+        "baseline_alerts": 3,
+        "candidate_alerts": 4
+      }
+    },
+    "example": {
+      "integration": "IP-004",
+      "receipt_sha256": "520b5a6fb673d5bebf233a389484d84f17361b4fc0dc673e0626f9e623e5c314",
+      "record": {
+        "record_id": "example-004",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "scope": "example-scope",
+          "source": "example-source",
+          "version": 1,
+          "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "holdout_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "frozen_at": "2000-01-01T00:00:00.000Z",
+          "observed_at": "2026-01-01T00:00:00.000Z",
+          "total": 20,
+          "baseline_alerts": 3,
+          "candidate_alerts": 4
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "alert_rate_delta": {
+          "numerator": 1,
+          "denominator": 20
+        },
+        "detector_promoted": false
+      },
+      "journal_sha256": "e7860bfca471696f3122d2ca4757e0149cc6b035604bdddc330b3110386df289",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "scope": "alias",
+      "source": "alias",
+      "version": "version",
+      "baseline_sha256": "sha256",
+      "holdout_sha256": "sha256",
+      "frozen_at": "time",
+      "observed_at": "time",
+      "total": "count",
+      "baseline_alerts": "count",
+      "candidate_alerts": "count"
+    }
+  },
+  {
+    "id": "IP-005",
+    "title": "Frozen supported weight",
+    "path": "/reference/v1/coverage-calculations",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Recompute a weighted fraction using supplied integer counts. The formula needs report-owner approval.",
+    "linked": false,
+    "request": {
+      "record_id": "example-005",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "formula": "local-supported-weight/v1",
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "version": 1,
+        "applicable": 7,
+        "assessed": 5,
+        "supported": 4,
+        "excluded": 2,
+        "applicable_weight": 10,
+        "supported_weight": 6
+      }
+    },
+    "example": {
+      "integration": "IP-005",
+      "receipt_sha256": "708a0e0b2dabaec090f6bb444b0a13d9086267e64239992bc8ca26edd241ae16",
+      "record": {
+        "record_id": "example-005",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "formula": "local-supported-weight/v1",
+          "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "edition": "AIUC-1-LOCAL-PILOT-1",
+          "version": 1,
+          "applicable": 7,
+          "assessed": 5,
+          "supported": 4,
+          "excluded": 2,
+          "applicable_weight": 10,
+          "supported_weight": 6
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "ratio": {
+          "numerator": 6,
+          "denominator": 10
+        },
+        "unresolved": 2,
+        "excluded": 2
+      },
+      "journal_sha256": "656890c61b44663079d9beb8562b3b9ccbc480fbefb98e6f91824f5381705a7f",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "formula": [
+        "local-supported-weight/v1"
+      ],
+      "population_sha256": "sha256",
+      "edition": [
+        "AIUC-1-LOCAL-PILOT-1"
+      ],
+      "version": "version",
+      "applicable": "count",
+      "assessed": "count",
+      "supported": "count",
+      "excluded": "count",
+      "applicable_weight": "count",
+      "supported_weight": "count"
+    }
+  },
+  {
+    "id": "IP-006",
+    "title": "Offline experiment disposition",
+    "path": "/reference/v1/experiment-reviews",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Check separation between author and evaluator and compare protocol dates. Experiments never promote themselves.",
+    "linked": false,
+    "request": {
+      "record_id": "example-006",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "protocol_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "candidate_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "holdout_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "rollback_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "frozen_at": "2000-01-01T00:00:00.000Z",
+        "tested_at": "2026-01-01T00:00:00.000Z",
+        "author": "example-author",
+        "evaluator": "example-reviewer",
+        "negative_controls": 8,
+        "unexpected": 0,
+        "disposition": "RETAIN_BASELINE"
+      }
+    },
+    "example": {
+      "integration": "IP-006",
+      "receipt_sha256": "23b1be85e7daf8e8b0c15eb7cf555ff98d33006f5489bf834c8de81a19653c1e",
+      "record": {
+        "record_id": "example-006",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "protocol_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "candidate_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "holdout_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "rollback_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "frozen_at": "2000-01-01T00:00:00.000Z",
+          "tested_at": "2026-01-01T00:00:00.000Z",
+          "author": "example-author",
+          "evaluator": "example-reviewer",
+          "negative_controls": 8,
+          "unexpected": 0,
+          "disposition": "RETAIN_BASELINE"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "disposition": "RETAIN_BASELINE",
+        "activated": false
+      },
+      "journal_sha256": "f6384585c02d6f8d64972b734f3997b4ba0d568ce7d97d9e36b890075f5a798f",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "protocol_sha256": "sha256",
+      "baseline_sha256": "sha256",
+      "candidate_sha256": "sha256",
+      "holdout_sha256": "sha256",
+      "rollback_sha256": "sha256",
+      "frozen_at": "time",
+      "tested_at": "time",
+      "author": "alias",
+      "evaluator": "alias",
+      "negative_controls": "count",
+      "unexpected": "count",
+      "disposition": [
+        "RETAIN_BASELINE",
+        "REVIEW_CANDIDATE",
+        "INCONCLUSIVE"
+      ]
+    }
+  },
+  {
+    "id": "IP-007",
+    "title": "Manual recommendation handoff",
+    "path": "/reference/v1/task-references",
+    "role": "intake",
+    "deps": [],
+    "note": "Record a task reference and its source scope. The task owner controls creation and assignment.",
+    "linked": false,
+    "request": {
+      "record_id": "example-007",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "scope": "example-scope",
+        "source_scope": "example-scope",
+        "recommendation_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "task": "example-task",
+        "owner": "example-owner",
+        "issued_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "revoked": false
+      }
+    },
+    "example": {
+      "integration": "IP-007",
+      "receipt_sha256": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+      "record": {
+        "record_id": "example-007",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "scope": "example-scope",
+          "source_scope": "example-scope",
+          "recommendation_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "task": "example-task",
+          "owner": "example-owner",
+          "issued_at": "2000-01-01T00:00:00.000Z",
+          "expires_at": "2099-01-01T00:00:00.000Z",
+          "revoked": false
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "task": "example-task",
+        "task_written": false
+      },
+      "journal_sha256": "6d1d183dfbb8c774a1b2b16a45797ae884a4aefcc4c6a2cdc643016368990918",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "scope": "alias",
+      "source_scope": "alias",
+      "recommendation_sha256": "sha256",
+      "task": "alias",
+      "owner": "alias",
+      "issued_at": "time",
+      "expires_at": "time",
+      "revoked": "flag"
+    }
+  },
+  {
+    "id": "IP-008",
+    "title": "Task state and independent outcome",
+    "path": "/reference/v1/task-outcomes",
+    "role": "reviewer",
+    "deps": [
+      "IP-007",
+      "IP-009"
+    ],
+    "note": "Keep the task state separate from the observed outcome. Finishing a task cannot pass a control.",
+    "linked": true,
+    "request": {
+      "record_id": "example-008",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+      },
+      "payload": {
+        "task": "example-task",
+        "control": "B006",
+        "status": "DONE",
+        "outcome": "OBSERVED",
+        "reviewer": "example-reviewer"
+      }
+    },
+    "example": {
+      "integration": "IP-008",
+      "receipt_sha256": "222bf2c0a19071c53c7dc9a06180d0b8612f5401bd25fe50e736d587297ce0c8",
+      "record": {
+        "record_id": "example-008",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+          "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+        },
+        "payload": {
+          "task": "example-task",
+          "control": "B006",
+          "status": "DONE",
+          "outcome": "OBSERVED",
+          "reviewer": "example-reviewer"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "status": "DONE",
+        "outcome": "OBSERVED",
+        "control_changed": false
+      },
+      "journal_sha256": "d4e7b4fe5e29edcc9de6835d6b643f87f9e1af1968ae8f888101bf2462636a2a",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "task": "alias",
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "status": [
+        "OPEN",
+        "DONE",
+        "REOPENED"
+      ],
+      "outcome": [
+        "UNVERIFIED",
+        "OBSERVED",
+        "DISPUTED"
+      ],
+      "reviewer": "alias"
+    }
+  },
+  {
+    "id": "IP-009",
+    "title": "Per-control witness coverage",
+    "path": "/reference/v1/evidence-sufficiency",
+    "role": "reviewer",
+    "deps": [
+      "IP-001",
+      "IP-002"
+    ],
+    "note": "Compare witness counts to the selected control in the source. SYNEQIS decides whether the evidence suffices.",
+    "linked": true,
+    "request": {
+      "record_id": "example-009",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815"
+      },
+      "payload": {
+        "control": "B006",
+        "behavior": "PASS",
+        "required": 5,
+        "verified": 5,
+        "in_scope": true
+      }
+    },
+    "example": {
+      "integration": "IP-009",
+      "receipt_sha256": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+      "record": {
+        "record_id": "example-009",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+          "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815"
+        },
+        "payload": {
+          "control": "B006",
+          "behavior": "PASS",
+          "required": 5,
+          "verified": 5,
+          "in_scope": true
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "missing": 0,
+        "behavior": "PASS",
+        "in_scope": true
+      },
+      "journal_sha256": "6d53128d7e9346229e19a67b15fa0606e8711a69a21747b22c98c8f572c55d21",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "behavior": [
+        "PASS",
+        "FAIL",
+        "UNKNOWN"
+      ],
+      "required": "version",
+      "verified": "count",
+      "in_scope": "flag"
+    }
+  },
+  {
+    "id": "IP-010",
+    "title": "Applicability and waiver review",
+    "path": "/reference/v1/applicability",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Track the basis and duration of an applicability decision. An exception requires an authorized owner.",
+    "linked": false,
+    "request": {
+      "record_id": "example-010",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "scope": "example-scope",
+        "control": "B006",
+        "version": 1,
+        "reason": "example-policy",
+        "requester": "example-owner",
+        "reviewer": "example-reviewer",
+        "starts_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "decision": "APPLICABLE"
+      }
+    },
+    "example": {
+      "integration": "IP-010",
+      "receipt_sha256": "b642ba304b0b582c0999b261f5d283c70331e2e7a7ec361c008f3393970cd1f4",
+      "record": {
+        "record_id": "example-010",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "scope": "example-scope",
+          "control": "B006",
+          "version": 1,
+          "reason": "example-policy",
+          "requester": "example-owner",
+          "reviewer": "example-reviewer",
+          "starts_at": "2000-01-01T00:00:00.000Z",
+          "expires_at": "2099-01-01T00:00:00.000Z",
+          "decision": "APPLICABLE"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "in_denominator": true,
+        "waiver_applied": false
+      },
+      "journal_sha256": "56bd387b4c714efdbe12d7bccdd758bf1bf16dece5b8f3324771afd526bc518d",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "scope": "alias",
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "version": "version",
+      "reason": "alias",
+      "requester": "alias",
+      "reviewer": "alias",
+      "starts_at": "time",
+      "expires_at": "time",
+      "decision": [
+        "APPLICABLE",
+        "EXCLUDED",
+        "WAIVER",
+        "REVOKED"
+      ]
+    }
+  },
+  {
+    "id": "IP-011",
+    "title": "Versioned requirement and control link",
+    "path": "/reference/v1/framework-links",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Link one requirement version to one control version. The reference makes no inference about other requirements.",
+    "linked": false,
+    "request": {
+      "record_id": "example-011",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "framework": "example-framework",
+        "requirement": "example-requirement",
+        "version": 1,
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "control": "B006",
+        "crosswalk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mapped_version": 1,
+        "relation": "DIRECT"
+      }
+    },
+    "example": {
+      "integration": "IP-011",
+      "receipt_sha256": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+      "record": {
+        "record_id": "example-011",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "framework": "example-framework",
+          "requirement": "example-requirement",
+          "version": 1,
+          "edition": "AIUC-1-LOCAL-PILOT-1",
+          "control": "B006",
+          "crosswalk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "mapped_version": 1,
+          "relation": "DIRECT"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "requirement": "example-requirement",
+        "control": "B006",
+        "relation": "DIRECT"
+      },
+      "journal_sha256": "2199cfa94d561fde73339519abd8cb5d21fa4d2d4cfc33948db2a6f4fac543f8",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "framework": "alias",
+      "requirement": "alias",
+      "version": "version",
+      "edition": [
+        "AIUC-1-LOCAL-PILOT-1"
+      ],
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "crosswalk_sha256": "sha256",
+      "mapped_version": "version",
+      "relation": [
+        "DIRECT",
+        "PARTIAL",
+        "AMBIGUOUS"
+      ]
+    }
+  },
+  {
+    "id": "IP-012",
+    "title": "Frozen control count comparison",
+    "path": "/reference/v1/report-comparisons",
+    "role": "reviewer",
+    "deps": [
+      "IP-005",
+      "IP-011"
+    ],
+    "note": "Check comparable population, grain and row counts. Agree the authoritative report format and export rules.",
+    "linked": false,
+    "request": {
+      "record_id": "example-012",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-005": "708a0e0b2dabaec090f6bb444b0a13d9086267e64239992bc8ca26edd241ae16",
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee"
+      },
+      "payload": {
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "edition": "AIUC-1-LOCAL-PILOT-1",
+        "version": 1,
+        "exported_at": "2026-01-01T00:00:00.000Z",
+        "grain": "APPLICABLE_CONTROL",
+        "declared": 7,
+        "rows": 7,
+        "missing": 0,
+        "extra": 0,
+        "duplicates": 0,
+        "signature_claimed": false
+      }
+    },
+    "example": {
+      "integration": "IP-012",
+      "receipt_sha256": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+      "record": {
+        "record_id": "example-012",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-005": "708a0e0b2dabaec090f6bb444b0a13d9086267e64239992bc8ca26edd241ae16",
+          "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee"
+        },
+        "payload": {
+          "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "edition": "AIUC-1-LOCAL-PILOT-1",
+          "version": 1,
+          "exported_at": "2026-01-01T00:00:00.000Z",
+          "grain": "APPLICABLE_CONTROL",
+          "declared": 7,
+          "rows": 7,
+          "missing": 0,
+          "extra": 0,
+          "duplicates": 0,
+          "signature_claimed": false
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "comparable": true,
+        "members_verified": false,
+        "signature_verified": false,
+        "expected": 7,
+        "distinct": 7
+      },
+      "journal_sha256": "d639df8422929fa37f0cd6b7c9f3f8f99a79306902c255fce7ae6e9f2c8552d8",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "population_sha256": "sha256",
+      "edition": [
+        "AIUC-1-LOCAL-PILOT-1"
+      ],
+      "version": "version",
+      "exported_at": "time",
+      "grain": [
+        "APPLICABLE_CONTROL",
+        "ASSESSED_CONTROL"
+      ],
+      "declared": "count",
+      "rows": "count",
+      "missing": "count",
+      "extra": "count",
+      "duplicates": "count",
+      "signature_claimed": "flag"
+    }
+  },
+  {
+    "id": "IP-013",
+    "title": "Scoped package access reference",
+    "path": "/reference/v1/auditor-packages",
+    "role": "reviewer",
+    "deps": [
+      "IP-001",
+      "IP-009"
+    ],
+    "note": "Compare the declared audience and access decision with the evidence lifetime. No invitation or sign-off is issued.",
+    "linked": true,
+    "request": {
+      "record_id": "example-013",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+      },
+      "payload": {
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "version": 1,
+        "audience": "example-audience",
+        "recipient": "example-auditor",
+        "custodian": "example-custodian",
+        "decision": "DISCLOSED",
+        "starts_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "open_questions": 0
+      }
+    },
+    "example": {
+      "integration": "IP-013",
+      "receipt_sha256": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf",
+      "record": {
+        "record_id": "example-013",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+          "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+        },
+        "payload": {
+          "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "version": 1,
+          "audience": "example-audience",
+          "recipient": "example-auditor",
+          "custodian": "example-custodian",
+          "decision": "DISCLOSED",
+          "starts_at": "2000-01-01T00:00:00.000Z",
+          "expires_at": "2099-01-01T00:00:00.000Z",
+          "open_questions": 0
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "control": "B006",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "invited": false,
+        "signed_off": false
+      },
+      "journal_sha256": "1fa62438146bce187c78a2bb3c6804332d76c271c9088cf2dc9719584da59b68",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "package_sha256": "sha256",
+      "version": "version",
+      "audience": "alias",
+      "recipient": "alias",
+      "custodian": "alias",
+      "decision": [
+        "DISCLOSED",
+        "REFUSED",
+        "REVOKED"
+      ],
+      "starts_at": "time",
+      "expires_at": "time",
+      "open_questions": "count"
+    }
+  },
+  {
+    "id": "IP-014",
+    "title": "Evidence lifecycle and reliance",
+    "path": "/reference/v1/evidence-lifecycle",
+    "role": "reviewer",
+    "deps": [
+      "IP-003"
+    ],
+    "note": "Track challenges, withdrawals and expiry. The evidence owner decides if collection should resume.",
+    "linked": true,
+    "request": {
+      "record_id": "example-014",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-003": "cc475752ef00296674239f2fed38994b232d39f53e8f1a6aa51f800090e14468"
+      },
+      "payload": {
+        "control": "B006",
+        "state": "CURRENT",
+        "effective_from": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-014",
+      "receipt_sha256": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+      "record": {
+        "record_id": "example-014",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-003": "cc475752ef00296674239f2fed38994b232d39f53e8f1a6aa51f800090e14468"
+        },
+        "payload": {
+          "control": "B006",
+          "state": "CURRENT",
+          "effective_from": "2000-01-01T00:00:00.000Z",
+          "expires_at": "2099-01-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "state": "CURRENT",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "renewed": false
+      },
+      "journal_sha256": "498b46ae64488b768c505afb7cacda8fd8f34ee268fc9314ddb8344c3bf9dcf6",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "state": [
+        "CURRENT",
+        "CHALLENGED",
+        "SUPERSEDED",
+        "WITHDRAWN",
+        "REVOKED"
+      ],
+      "effective_from": "time",
+      "expires_at": "time"
+    }
+  },
+  {
+    "id": "IP-015",
+    "title": "Collection scope, counts and freshness",
+    "path": "/reference/v1/collection-receipts",
+    "role": "intake",
+    "deps": [],
+    "note": "Distinguish scheduled collection from observed results. A collection receipt provides no access to a source.",
+    "linked": false,
+    "request": {
+      "record_id": "example-015",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "source_id": "example-source",
+        "scope": "example-scope",
+        "expected_scope": "example-scope",
+        "observation": "SUCCESS",
+        "due_at": "2000-01-01T00:00:00.000Z",
+        "observed_at": "2026-02-01T00:00:00.000Z",
+        "fresh_until": "2099-01-01T00:00:00.000Z",
+        "expected_sources": 1,
+        "expected_records": 1,
+        "source_count": 1,
+        "record_count": 1
+      }
+    },
+    "example": {
+      "integration": "IP-015",
+      "receipt_sha256": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+      "record": {
+        "record_id": "example-015",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "source_id": "example-source",
+          "scope": "example-scope",
+          "expected_scope": "example-scope",
+          "observation": "SUCCESS",
+          "due_at": "2000-01-01T00:00:00.000Z",
+          "observed_at": "2026-02-01T00:00:00.000Z",
+          "fresh_until": "2099-01-01T00:00:00.000Z",
+          "expected_sources": 1,
+          "expected_records": 1,
+          "source_count": 1,
+          "record_count": 1
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "observation": "SUCCESS",
+        "source_id": "example-source",
+        "due": true,
+        "source_count": 1,
+        "record_count": 1,
+        "fresh_until": "2099-01-01T00:00:00.000Z"
+      },
+      "journal_sha256": "60c897201c5eceab612ddbad40fc5a73709fd45cfbad95333e097c48b8ae54e0",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "source_id": "alias",
+      "scope": "alias",
+      "expected_scope": "alias",
+      "observation": [
+        "DUE",
+        "ATTEMPTED",
+        "SUCCESS",
+        "REFUSED",
+        "MISSING"
+      ],
+      "due_at": "time",
+      "observed_at": "time",
+      "fresh_until": "time",
+      "expected_sources": "count",
+      "expected_records": "count",
+      "source_count": "count",
+      "record_count": "count"
+    }
+  },
+  {
+    "id": "IP-016",
+    "title": "Finding occurrence and case lineage",
+    "path": "/reference/v1/finding-occurrences",
+    "role": "intake",
+    "deps": [],
+    "note": "Identify a finding occurrence by run and occurrence. The owner reconciles uncertain identities.",
+    "linked": false,
+    "request": {
+      "record_id": "example-016",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "finding": "finding-a",
+        "finding_version": 1,
+        "control": "B006",
+        "control_version": 1,
+        "case": "case-a",
+        "run": "run-a",
+        "occurrence": "occurrence-a",
+        "resource": "resource-a",
+        "run_confirmed": true,
+        "lineage": "lineage-a"
+      }
+    },
+    "example": {
+      "integration": "IP-016",
+      "receipt_sha256": "ac615a68357f352be85bdfd6ed952dc3fb4518f28b8b1a9fd6ac8c63b47ede9b",
+      "record": {
+        "record_id": "example-016",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "finding": "finding-a",
+          "finding_version": 1,
+          "control": "B006",
+          "control_version": 1,
+          "case": "case-a",
+          "run": "run-a",
+          "occurrence": "occurrence-a",
+          "resource": "resource-a",
+          "run_confirmed": true,
+          "lineage": "lineage-a"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "run": "run-a",
+        "occurrence": "occurrence-a",
+        "lineage": "lineage-a",
+        "finding_version": 1
+      },
+      "journal_sha256": "132fea1a3e666691f77087c1a51d15fe2ba8543ad7b31346f1bf369d8088a4f9",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "finding": "alias",
+      "finding_version": "version",
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "control_version": "version",
+      "case": "alias",
+      "run": "alias",
+      "occurrence": "alias",
+      "resource": "alias",
+      "run_confirmed": "flag",
+      "lineage": "alias"
+    }
+  },
+  {
+    "id": "IP-017",
+    "title": "Independent finding reassessment",
+    "path": "/reference/v1/finding-reassessments",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Match a reassessment to the specific finding version. Finding closure remains with the owner.",
+    "linked": false,
+    "request": {
+      "record_id": "example-017",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "finding": "finding-a",
+        "finding_version": 1,
+        "control": "B006",
+        "control_version": 1,
+        "test_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "test_observed": true,
+        "owner": "example-owner",
+        "reviewer": "example-reviewer",
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "disposition": "SUPPORTED_SCOPED"
+      }
+    },
+    "example": {
+      "integration": "IP-017",
+      "receipt_sha256": "eca444bb9428ed8a031bbef73395751a8461ccef06b0cef1a6a68a56071d9ddc",
+      "record": {
+        "record_id": "example-017",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "finding": "finding-a",
+          "finding_version": 1,
+          "control": "B006",
+          "control_version": 1,
+          "test_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "test_observed": true,
+          "owner": "example-owner",
+          "reviewer": "example-reviewer",
+          "expires_at": "2099-01-01T00:00:00.000Z",
+          "disposition": "SUPPORTED_SCOPED"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "disposition": "SUPPORTED_SCOPED",
+        "finding_closed": false
+      },
+      "journal_sha256": "8dbb2523335723e5c70d1e19152888cdf8ca0f606100a6abc8de9d8bed2b5cc7",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "finding": "alias",
+      "finding_version": "version",
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "control_version": "version",
+      "test_sha256": "sha256",
+      "test_observed": "flag",
+      "owner": "alias",
+      "reviewer": "alias",
+      "expires_at": "time",
+      "disposition": [
+        "SUPPORTED_SCOPED",
+        "UNSUPPORTED",
+        "GAP",
+        "INCOMPLETE",
+        "CHALLENGED",
+        "SUPERSEDED"
+      ]
+    }
+  },
+  {
+    "id": "IP-018",
+    "title": "Proposal and independent disposition",
+    "path": "/reference/v1/approval-queue",
+    "role": "reviewer",
+    "deps": [
+      "IP-007",
+      "IP-009",
+      "IP-013"
+    ],
+    "note": "Match the proposal digest and version to the reviewer’s decision. Approval carries no execution rights.",
+    "linked": true,
+    "request": {
+      "record_id": "example-018",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf"
+      },
+      "payload": {
+        "task": "example-task",
+        "audience": "example-audience",
+        "proposal_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "proposal_version": 1,
+        "reviewed_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "reviewed_version": 1,
+        "requester": "example-owner",
+        "reviewer": "example-reviewer",
+        "reviewer_assigned": true,
+        "decision": "APPROVED",
+        "scope_revoked": false
+      }
+    },
+    "example": {
+      "integration": "IP-018",
+      "receipt_sha256": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1",
+      "record": {
+        "record_id": "example-018",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+          "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+          "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf"
+        },
+        "payload": {
+          "task": "example-task",
+          "audience": "example-audience",
+          "proposal_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "proposal_version": 1,
+          "reviewed_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "reviewed_version": 1,
+          "requester": "example-owner",
+          "reviewer": "example-reviewer",
+          "reviewer_assigned": true,
+          "decision": "APPROVED",
+          "scope_revoked": false
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "decision": "APPROVED",
+        "execution_granted": false
+      },
+      "journal_sha256": "9fd8188431ad1af56683a558100ee2f65bc4aee3ccccb91f8c627f7edd72e6b7",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "task": "alias",
+      "audience": "alias",
+      "proposal_sha256": "sha256",
+      "proposal_version": "version",
+      "reviewed_sha256": "sha256",
+      "reviewed_version": "version",
+      "requester": "alias",
+      "reviewer": "alias",
+      "reviewer_assigned": "flag",
+      "decision": [
+        "APPROVED",
+        "PENDING",
+        "REJECTED"
+      ],
+      "scope_revoked": "flag"
+    }
+  },
+  {
+    "id": "IP-019",
+    "title": "Tenant risk and treatment comparison",
+    "path": "/reference/v1/risk-register",
+    "role": "reviewer",
+    "deps": [
+      "IP-005",
+      "IP-011",
+      "IP-012"
+    ],
+    "note": "Recompute a fictional risk grid against supplied assumptions. Risk acceptance requires the owner.",
+    "linked": false,
+    "request": {
+      "record_id": "example-019",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-005": "708a0e0b2dabaec090f6bb444b0a13d9086267e64239992bc8ca26edd241ae16",
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3"
+      },
+      "payload": {
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "risk": "risk-a",
+        "template": "template-a",
+        "template_version": 1,
+        "assumptions": "assumptions-a",
+        "assumptions_version": 1,
+        "assumptions_observed": true,
+        "treatment_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "treatment_observed": true,
+        "formula": "local-risk-grid/v1",
+        "inherent_likelihood": 4,
+        "inherent_impact": 3,
+        "displayed_inherent": 12,
+        "residual_likelihood": 2,
+        "residual_impact": 3,
+        "displayed_residual": 6
+      }
+    },
+    "example": {
+      "integration": "IP-019",
+      "receipt_sha256": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce",
+      "record": {
+        "record_id": "example-019",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-005": "708a0e0b2dabaec090f6bb444b0a13d9086267e64239992bc8ca26edd241ae16",
+          "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+          "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3"
+        },
+        "payload": {
+          "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "risk": "risk-a",
+          "template": "template-a",
+          "template_version": 1,
+          "assumptions": "assumptions-a",
+          "assumptions_version": 1,
+          "assumptions_observed": true,
+          "treatment_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "treatment_observed": true,
+          "formula": "local-risk-grid/v1",
+          "inherent_likelihood": 4,
+          "inherent_impact": 3,
+          "displayed_inherent": 12,
+          "residual_likelihood": 2,
+          "residual_impact": 3,
+          "displayed_residual": 6
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "risk": "risk-a",
+        "risk_accepted": false,
+        "inherent": 12,
+        "residual": 6
+      },
+      "journal_sha256": "115ed7b4b2920f3d9367caefe577e61b3123cd61849a8ff879e55479a5651e4c",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "population_sha256": "sha256",
+      "risk": "alias",
+      "template": "alias",
+      "template_version": "version",
+      "assumptions": "alias",
+      "assumptions_version": "version",
+      "assumptions_observed": "flag",
+      "treatment_sha256": "sha256",
+      "treatment_observed": "flag",
+      "formula": [
+        "local-risk-grid/v1",
+        "OTHER"
+      ],
+      "inherent_likelihood": "count",
+      "inherent_impact": "count",
+      "displayed_inherent": "count",
+      "residual_likelihood": "count",
+      "residual_impact": "count",
+      "displayed_residual": "count"
+    }
+  },
+  {
+    "id": "IP-020",
+    "title": "Incident and evidence references",
+    "path": "/reference/v1/incidents",
+    "role": "intake",
+    "deps": [
+      "IP-014",
+      "IP-015",
+      "IP-016",
+      "IP-017"
+    ],
+    "note": "Connect distinct incident, case and finding references. Recording a closure request keeps the incident open.",
+    "linked": true,
+    "request": {
+      "record_id": "example-020",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+        "IP-016": "ac615a68357f352be85bdfd6ed952dc3fb4518f28b8b1a9fd6ac8c63b47ede9b",
+        "IP-017": "eca444bb9428ed8a031bbef73395751a8461ccef06b0cef1a6a68a56071d9ddc"
+      },
+      "payload": {
+        "incident": "incident-a",
+        "finding": "finding-a",
+        "finding_version": 1,
+        "risk": "risk-a",
+        "case": "case-a",
+        "source_id": "example-source",
+        "evidence_observed": true,
+        "status": "OPEN"
+      }
+    },
+    "example": {
+      "integration": "IP-020",
+      "receipt_sha256": "91b4366bf521d28c1726c2c7469f86789f0c8a8f95daf53d6cda422f26dde6b7",
+      "record": {
+        "record_id": "example-020",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+          "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+          "IP-016": "ac615a68357f352be85bdfd6ed952dc3fb4518f28b8b1a9fd6ac8c63b47ede9b",
+          "IP-017": "eca444bb9428ed8a031bbef73395751a8461ccef06b0cef1a6a68a56071d9ddc"
+        },
+        "payload": {
+          "incident": "incident-a",
+          "finding": "finding-a",
+          "finding_version": 1,
+          "risk": "risk-a",
+          "case": "case-a",
+          "source_id": "example-source",
+          "evidence_observed": true,
+          "status": "OPEN"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "status": "OPEN",
+        "incident_closed": false
+      },
+      "journal_sha256": "20d61d1929a529474b54d1c733735a3b3e0c8f8aa977d1ce004ac8a3aae023ff",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "incident": "alias",
+      "finding": "alias",
+      "finding_version": "version",
+      "risk": "alias",
+      "case": "alias",
+      "source_id": "alias",
+      "evidence_observed": "flag",
+      "status": [
+        "OPEN",
+        "CORRECTED",
+        "CLOSURE_REQUESTED"
+      ]
+    }
+  },
+  {
+    "id": "IP-021",
+    "title": "Declared awareness and notification review",
+    "path": "/reference/v1/incident-notices",
+    "role": "reviewer",
+    "deps": [
+      "IP-020"
+    ],
+    "note": "Preserve the declared awareness time and correction history. The service makes no legal decision and sends no notice.",
+    "linked": true,
+    "request": {
+      "record_id": "example-021",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-020": "91b4366bf521d28c1726c2c7469f86789f0c8a8f95daf53d6cda422f26dde6b7"
+      },
+      "payload": {
+        "incident": "incident-a",
+        "awareness_version": 1,
+        "rule_edition": "edition-a",
+        "time_basis": "DECLARED_AWARENESS",
+        "basis_at": "2000-01-01T00:00:00.000Z",
+        "timezone": "UTC",
+        "proposed_disposition": "DO_NOT_NOTIFY",
+        "review": "APPROVED"
+      }
+    },
+    "example": {
+      "integration": "IP-021",
+      "receipt_sha256": "fe002e72cc87b5e1c1db665cbdaa8116cff2998ca33eff7ee8b1fd201844aa32",
+      "record": {
+        "record_id": "example-021",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-020": "91b4366bf521d28c1726c2c7469f86789f0c8a8f95daf53d6cda422f26dde6b7"
+        },
+        "payload": {
+          "incident": "incident-a",
+          "awareness_version": 1,
+          "rule_edition": "edition-a",
+          "time_basis": "DECLARED_AWARENESS",
+          "basis_at": "2000-01-01T00:00:00.000Z",
+          "timezone": "UTC",
+          "proposed_disposition": "DO_NOT_NOTIFY",
+          "review": "APPROVED"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "time_basis": "DECLARED_AWARENESS",
+        "proposed_disposition": "DO_NOT_NOTIFY",
+        "notice_sent": false,
+        "aware_at": "2000-01-01T00:00:00.000Z"
+      },
+      "journal_sha256": "8e88f7c9cb80730720e8103317b0a9e54fefaf0d0cc39a03627f818df09d7b4c",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "incident": "alias",
+      "awareness_version": "version",
+      "rule_edition": "alias",
+      "time_basis": [
+        "DECLARED_AWARENESS",
+        "MISSING",
+        "OWNER_CORRECTION"
+      ],
+      "basis_at": "time",
+      "timezone": [
+        "UTC"
+      ],
+      "proposed_disposition": [
+        "NOTIFY",
+        "DO_NOT_NOTIFY",
+        "UNDECIDED"
+      ],
+      "review": [
+        "APPROVED",
+        "PENDING",
+        "REJECTED"
+      ]
+    }
+  },
+  {
+    "id": "IP-022",
+    "title": "Policy edition, renewal and observed retention",
+    "path": "/reference/v1/policies",
+    "role": "reviewer",
+    "deps": [
+      "IP-001",
+      "IP-002",
+      "IP-009",
+      "IP-014"
+    ],
+    "note": "Compare written retention with reported observations. An external test must establish actual disposal.",
+    "linked": true,
+    "request": {
+      "record_id": "example-022",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767"
+      },
+      "payload": {
+        "policy": "policy-a",
+        "policy_version": 1,
+        "document_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "scope": "example-scope",
+        "effective_from": "2000-01-01T00:00:00.000Z",
+        "effective_until": "2099-01-01T00:00:00.000Z",
+        "renewal_at": "2098-01-01T00:00:00.000Z",
+        "approval": "APPROVED",
+        "written_retention_days": 7,
+        "observed_retention": "OBSERVED",
+        "observed_retention_days": 7,
+        "implementation_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+      }
+    },
+    "example": {
+      "integration": "IP-022",
+      "receipt_sha256": "1cd540d4a1ac8b14c22efc3fa0ef9fa8a66aa4c9873d95387e6f5fbeaeeb8476",
+      "record": {
+        "record_id": "example-022",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+          "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815",
+          "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+          "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767"
+        },
+        "payload": {
+          "policy": "policy-a",
+          "policy_version": 1,
+          "document_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+          "scope": "example-scope",
+          "effective_from": "2000-01-01T00:00:00.000Z",
+          "effective_until": "2099-01-01T00:00:00.000Z",
+          "renewal_at": "2098-01-01T00:00:00.000Z",
+          "approval": "APPROVED",
+          "written_retention_days": 7,
+          "observed_retention": "OBSERVED",
+          "observed_retention_days": 7,
+          "implementation_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "written_retention_days": 7,
+        "observed_retention": "OBSERVED",
+        "observed_retention_days": 7
+      },
+      "journal_sha256": "f2b262bc45cd4533e4d4e8313d57e8d48484002efb95f56fa625f6be07bf9de4",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "policy": "alias",
+      "policy_version": "version",
+      "document_sha256": "sha256",
+      "scope": "alias",
+      "effective_from": "time",
+      "effective_until": "time",
+      "renewal_at": "time",
+      "approval": [
+        "APPROVED",
+        "PENDING",
+        "REJECTED"
+      ],
+      "written_retention_days": "count",
+      "observed_retention": [
+        "UNOBSERVED",
+        "OBSERVED"
+      ],
+      "observed_retention_days": "count",
+      "implementation_sha256": "sha256"
+    }
+  },
+  {
+    "id": "IP-023",
+    "title": "Frozen rule and expectation comparison",
+    "path": "/reference/v1/policy-rule-tests",
+    "role": "reviewer",
+    "deps": [
+      "IP-009",
+      "IP-011",
+      "IP-012",
+      "IP-018"
+    ],
+    "note": "Run a small integer comparison against an expected result. Rule activation is outside this API.",
+    "linked": true,
+    "request": {
+      "record_id": "example-023",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1"
+      },
+      "payload": {
+        "obligation": "example-requirement",
+        "obligation_version": 1,
+        "rule": "rule-a",
+        "rule_version": 1,
+        "schema": "integer-comparison/v1",
+        "input_basis": "input-a",
+        "input_version": 1,
+        "operator": "AT_MOST",
+        "bound": 7,
+        "value": 7,
+        "input_observed": true,
+        "expected": "TRUE",
+        "expectation_reviewed": true
+      }
+    },
+    "example": {
+      "integration": "IP-023",
+      "receipt_sha256": "c7af26723a29eacd5d3b0aedcd8d5754073353cf5b2ed5bcc92a0688b3b326fe",
+      "record": {
+        "record_id": "example-023",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+          "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+          "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+          "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1"
+        },
+        "payload": {
+          "obligation": "example-requirement",
+          "obligation_version": 1,
+          "rule": "rule-a",
+          "rule_version": 1,
+          "schema": "integer-comparison/v1",
+          "input_basis": "input-a",
+          "input_version": 1,
+          "operator": "AT_MOST",
+          "bound": 7,
+          "value": 7,
+          "input_observed": true,
+          "expected": "TRUE",
+          "expectation_reviewed": true
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "cases_compared": 1,
+        "activated": false,
+        "observed": true
+      },
+      "journal_sha256": "72c4fff7cd63b325c0b97dfc088a885eaa469406c68e43041758c3a6b140a73b",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "obligation": "alias",
+      "obligation_version": "version",
+      "rule": "alias",
+      "rule_version": "version",
+      "schema": [
+        "integer-comparison/v1",
+        "OTHER"
+      ],
+      "input_basis": "alias",
+      "input_version": "version",
+      "operator": [
+        "AT_MOST",
+        "AT_LEAST",
+        "EQUALS",
+        "OTHER"
+      ],
+      "bound": "count",
+      "value": "count",
+      "input_observed": "flag",
+      "expected": [
+        "TRUE",
+        "FALSE",
+        "MISSING"
+      ],
+      "expectation_reviewed": "flag"
+    }
+  },
+  {
+    "id": "IP-024",
+    "title": "Assignment and policy acknowledgement",
+    "path": "/reference/v1/policy-acknowledgements",
+    "role": "intake",
+    "deps": [
+      "IP-007",
+      "IP-008",
+      "IP-014"
+    ],
+    "note": "Check that assignment and acknowledgement identify the same recipient and version. No permission follows.",
+    "linked": true,
+    "request": {
+      "record_id": "example-024",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-008": "222bf2c0a19071c53c7dc9a06180d0b8612f5401bd25fe50e736d587297ce0c8",
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767"
+      },
+      "payload": {
+        "task": "example-task",
+        "assignment": "assignment-a",
+        "assignment_version": 1,
+        "recipient": "user-a",
+        "recipient_kind": "PERSON",
+        "policy": "policy-a",
+        "policy_version": 1,
+        "status": "ACKNOWLEDGED",
+        "acknowledged_assignment": "assignment-a",
+        "acknowledged_assignment_version": 1,
+        "acknowledged_recipient": "user-a",
+        "acknowledged_recipient_kind": "PERSON",
+        "acknowledged_policy": "policy-a",
+        "acknowledged_policy_version": 1
+      }
+    },
+    "example": {
+      "integration": "IP-024",
+      "receipt_sha256": "e8a4aab87fbb70b6ad84bf8b255dc531f436056ab50dd19a096bb6434abbbe5e",
+      "record": {
+        "record_id": "example-024",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+          "IP-008": "222bf2c0a19071c53c7dc9a06180d0b8612f5401bd25fe50e736d587297ce0c8",
+          "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767"
+        },
+        "payload": {
+          "task": "example-task",
+          "assignment": "assignment-a",
+          "assignment_version": 1,
+          "recipient": "user-a",
+          "recipient_kind": "PERSON",
+          "policy": "policy-a",
+          "policy_version": 1,
+          "status": "ACKNOWLEDGED",
+          "acknowledged_assignment": "assignment-a",
+          "acknowledged_assignment_version": 1,
+          "acknowledged_recipient": "user-a",
+          "acknowledged_recipient_kind": "PERSON",
+          "acknowledged_policy": "policy-a",
+          "acknowledged_policy_version": 1
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "status": "ACKNOWLEDGED",
+        "grant_created": false
+      },
+      "journal_sha256": "96697213fe11e4357534bef15b153c6d02806e4d329f5bd571a66b2b46aff970",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "task": "alias",
+      "assignment": "alias",
+      "assignment_version": "version",
+      "recipient": "alias",
+      "recipient_kind": [
+        "PERSON",
+        "GROUP"
+      ],
+      "policy": "alias",
+      "policy_version": "version",
+      "status": [
+        "ACKNOWLEDGED",
+        "PENDING",
+        "MISSING",
+        "SUPERSEDED"
+      ],
+      "acknowledged_assignment": "alias",
+      "acknowledged_assignment_version": "version",
+      "acknowledged_recipient": "alias",
+      "acknowledged_recipient_kind": [
+        "PERSON",
+        "GROUP"
+      ],
+      "acknowledged_policy": "alias",
+      "acknowledged_policy_version": "version"
+    }
+  },
+  {
+    "id": "IP-025",
+    "title": "Exception scope and compensating evidence",
+    "path": "/reference/v1/policy-exceptions",
+    "role": "reviewer",
+    "deps": [
+      "IP-010",
+      "IP-018",
+      "IP-019"
+    ],
+    "note": "Compare exception scope, expiry and evidence. The service records a disposition without applying an exception.",
+    "linked": true,
+    "request": {
+      "record_id": "example-025",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-010": "b642ba304b0b582c0999b261f5d283c70331e2e7a7ec361c008f3393970cd1f4",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1",
+        "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce"
+      },
+      "payload": {
+        "policy": "policy-a",
+        "policy_version": 1,
+        "risk": "risk-a",
+        "requested_scope": "example-scope",
+        "reviewed_scope": "example-scope",
+        "justification_observed": true,
+        "compensating_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "compensating_observed": true,
+        "expires_at": "2099-01-01T00:00:00.000Z",
+        "disposition": "APPROVED"
+      }
+    },
+    "example": {
+      "integration": "IP-025",
+      "receipt_sha256": "ea82c6d17a125fe46c8e5d30f4656a1dca999cd8562bcae4b2e00d187c0635d9",
+      "record": {
+        "record_id": "example-025",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-010": "b642ba304b0b582c0999b261f5d283c70331e2e7a7ec361c008f3393970cd1f4",
+          "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1",
+          "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce"
+        },
+        "payload": {
+          "policy": "policy-a",
+          "policy_version": 1,
+          "risk": "risk-a",
+          "requested_scope": "example-scope",
+          "reviewed_scope": "example-scope",
+          "justification_observed": true,
+          "compensating_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "compensating_observed": true,
+          "expires_at": "2099-01-01T00:00:00.000Z",
+          "disposition": "APPROVED"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "disposition": "APPROVED",
+        "exception_applied": false
+      },
+      "journal_sha256": "3dac0a1b35ee10828dd84c654486150afdbffbd77c2d9cc2a4f655dd7f1d04bf",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "policy": "alias",
+      "policy_version": "version",
+      "risk": "alias",
+      "requested_scope": "alias",
+      "reviewed_scope": "alias",
+      "justification_observed": "flag",
+      "compensating_sha256": "sha256",
+      "compensating_observed": "flag",
+      "expires_at": "time",
+      "disposition": [
+        "APPROVED",
+        "PENDING",
+        "REJECTED"
+      ]
+    }
+  },
+  {
+    "id": "IP-026",
+    "title": "Accountability role and disclosure review",
+    "path": "/reference/v1/accountability",
+    "role": "reviewer",
+    "deps": [
+      "IP-007",
+      "IP-013",
+      "IP-018"
+    ],
+    "note": "Record role, effective dates and intended audience. A named responsibility grants no access.",
+    "linked": true,
+    "request": {
+      "record_id": "example-026",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1"
+      },
+      "payload": {
+        "entity": "example-task",
+        "person": "user-a",
+        "assignment_role": "RESPONSIBLE",
+        "author": "example-owner",
+        "reviewer": "example-reviewer",
+        "audience": "example-audience",
+        "disclosure": "REVIEWED",
+        "effective_from": "2000-01-01T00:00:00.000Z",
+        "effective_until": "2099-01-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-026",
+      "receipt_sha256": "1e944c22b3d5a9dfe1cc27804dbc811d11d47704bf200bfa06093853adb10b16",
+      "record": {
+        "record_id": "example-026",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+          "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf",
+          "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1"
+        },
+        "payload": {
+          "entity": "example-task",
+          "person": "user-a",
+          "assignment_role": "RESPONSIBLE",
+          "author": "example-owner",
+          "reviewer": "example-reviewer",
+          "audience": "example-audience",
+          "disclosure": "REVIEWED",
+          "effective_from": "2000-01-01T00:00:00.000Z",
+          "effective_until": "2099-01-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "assignment_role": "RESPONSIBLE",
+        "grant_created": false
+      },
+      "journal_sha256": "c0d74759c19e61ffb29f57918273dfe6ab58f8aa95418f15b871928686dc6e80",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "entity": "alias",
+      "person": "alias",
+      "assignment_role": [
+        "RESPONSIBLE",
+        "ACCOUNTABLE",
+        "CONSULTED",
+        "INFORMED"
+      ],
+      "author": "alias",
+      "reviewer": "alias",
+      "audience": "alias",
+      "disclosure": [
+        "REVIEWED",
+        "WITHHELD",
+        "PENDING"
+      ],
+      "effective_from": "time",
+      "effective_until": "time"
+    }
+  },
+  {
+    "id": "IP-027",
+    "title": "Training assignment applicability",
+    "path": "/reference/v1/personnel",
+    "role": "intake",
+    "deps": [
+      "IP-010",
+      "IP-012",
+      "IP-015",
+      "IP-024",
+      "IP-026"
+    ],
+    "note": "Check a fictional group and course assignment. The personnel owner resolves ambiguous matches.",
+    "linked": true,
+    "request": {
+      "record_id": "example-027",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-010": "b642ba304b0b582c0999b261f5d283c70331e2e7a7ec361c008f3393970cd1f4",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+        "IP-024": "e8a4aab87fbb70b6ad84bf8b255dc531f436056ab50dd19a096bb6434abbbe5e",
+        "IP-026": "1e944c22b3d5a9dfe1cc27804dbc811d11d47704bf200bfa06093853adb10b16"
+      },
+      "payload": {
+        "scope": "example-scope",
+        "group": "group-a",
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "assignment": "assignment-a",
+        "assignment_version": 1,
+        "candidates": 1,
+        "subject_state": "ACTIVE",
+        "course": "course-a",
+        "course_version": 1,
+        "assigned_course_version": 1,
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-027",
+      "receipt_sha256": "23b046776b6e714b775141ff44fd42333bfb30e179433208d39cf8e19a0c91d2",
+      "record": {
+        "record_id": "example-027",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-010": "b642ba304b0b582c0999b261f5d283c70331e2e7a7ec361c008f3393970cd1f4",
+          "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+          "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+          "IP-024": "e8a4aab87fbb70b6ad84bf8b255dc531f436056ab50dd19a096bb6434abbbe5e",
+          "IP-026": "1e944c22b3d5a9dfe1cc27804dbc811d11d47704bf200bfa06093853adb10b16"
+        },
+        "payload": {
+          "scope": "example-scope",
+          "group": "group-a",
+          "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "assignment": "assignment-a",
+          "assignment_version": 1,
+          "candidates": 1,
+          "subject_state": "ACTIVE",
+          "course": "course-a",
+          "course_version": 1,
+          "assigned_course_version": 1,
+          "expires_at": "2099-01-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "candidates": 1,
+        "personnel_decision": "NONE"
+      },
+      "journal_sha256": "0fbda4080b6797aecc2f5128c895cc761d86fdb029743fc073e798b0466d493b",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "scope": "alias",
+      "group": "alias",
+      "population_sha256": "sha256",
+      "assignment": "alias",
+      "assignment_version": "version",
+      "candidates": "count",
+      "subject_state": [
+        "ACTIVE",
+        "REMOVED",
+        "UNKNOWN"
+      ],
+      "course": "alias",
+      "course_version": "version",
+      "assigned_course_version": "version",
+      "expires_at": "time"
+    }
+  },
+  {
+    "id": "IP-028",
+    "title": "Document requirement and reviewed revision",
+    "path": "/reference/v1/documents",
+    "role": "reviewer",
+    "deps": [
+      "IP-003",
+      "IP-009",
+      "IP-012",
+      "IP-013",
+      "IP-014",
+      "IP-022"
+    ],
+    "note": "Link the required artifact version, report population and evidence package. The document owner decides fulfillment.",
+    "linked": true,
+    "request": {
+      "record_id": "example-028",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-003": "cc475752ef00296674239f2fed38994b232d39f53e8f1a6aa51f800090e14468",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+        "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+        "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf",
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+        "IP-022": "1cd540d4a1ac8b14c22efc3fa0ef9fa8a66aa4c9873d95387e6f5fbeaeeb8476"
+      },
+      "payload": {
+        "policy": "policy-a",
+        "policy_version": 1,
+        "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "requirement": "example-requirement",
+        "requirement_version": 1,
+        "artifact": "document-a",
+        "required_version": 1,
+        "observed_version": 1,
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "declaration": "FULFILLED",
+        "status_until": "2099-01-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-028",
+      "receipt_sha256": "4033149344713713c7bbc8687fc690404a65d0fbd5dcaf39f7740a07f83d2571",
+      "record": {
+        "record_id": "example-028",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-003": "cc475752ef00296674239f2fed38994b232d39f53e8f1a6aa51f800090e14468",
+          "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b",
+          "IP-012": "f3d58e612e5897d1e0818f86940f160afc4c83ec88cf02a6afdb41987aa762a3",
+          "IP-013": "961a03dfca5e3a8755a8919c399cedb87a6b7ac992227a3ec24a58a45a1a1abf",
+          "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+          "IP-022": "1cd540d4a1ac8b14c22efc3fa0ef9fa8a66aa4c9873d95387e6f5fbeaeeb8476"
+        },
+        "payload": {
+          "policy": "policy-a",
+          "policy_version": 1,
+          "population_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "requirement": "example-requirement",
+          "requirement_version": 1,
+          "artifact": "document-a",
+          "required_version": 1,
+          "observed_version": 1,
+          "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "declaration": "FULFILLED",
+          "status_until": "2099-01-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "declaration": "FULFILLED",
+        "sufficiency": "REVIEW_REQUIRED"
+      },
+      "journal_sha256": "bcbb4c966da3919c22169d2cf385a152e0a823a15047a3a87c2adc33c198842c",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "policy": "alias",
+      "policy_version": "version",
+      "population_sha256": "sha256",
+      "requirement": "alias",
+      "requirement_version": "version",
+      "artifact": "alias",
+      "required_version": "version",
+      "observed_version": "count",
+      "package_sha256": "sha256",
+      "declaration": [
+        "MISSING",
+        "LINKED",
+        "FULFILLED",
+        "SNOOZED"
+      ],
+      "status_until": "time"
+    }
+  },
+  {
+    "id": "IP-029",
+    "title": "Supplier and service dependency",
+    "path": "/reference/v1/suppliers",
+    "role": "intake",
+    "deps": [
+      "IP-011",
+      "IP-019",
+      "IP-028"
+    ],
+    "note": "Bind supplier and service versions to a declared dependency. Similar names cannot establish identity.",
+    "linked": true,
+    "request": {
+      "record_id": "example-029",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+        "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce",
+        "IP-028": "4033149344713713c7bbc8687fc690404a65d0fbd5dcaf39f7740a07f83d2571"
+      },
+      "payload": {
+        "supplier": "supplier-a",
+        "supplier_version": 1,
+        "service": "service-a",
+        "service_version": 1,
+        "dependency": "dependency-a",
+        "candidates": 1,
+        "matched_supplier": "supplier-a",
+        "matched_version": 1,
+        "edge": "CURRENT",
+        "risk": "risk-a",
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "example": {
+      "integration": "IP-029",
+      "receipt_sha256": "4c38dd80848208bd3891723b5485a4f261bb49ea030c13da12dcbfd3d84bf134",
+      "record": {
+        "record_id": "example-029",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-011": "6840e2ee44d6dd5e71a843a3094b2a48b8c181b344e7131243ae29d88ff2acee",
+          "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce",
+          "IP-028": "4033149344713713c7bbc8687fc690404a65d0fbd5dcaf39f7740a07f83d2571"
+        },
+        "payload": {
+          "supplier": "supplier-a",
+          "supplier_version": 1,
+          "service": "service-a",
+          "service_version": 1,
+          "dependency": "dependency-a",
+          "candidates": 1,
+          "matched_supplier": "supplier-a",
+          "matched_version": 1,
+          "edge": "CURRENT",
+          "risk": "risk-a",
+          "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "supplier": "supplier-a",
+        "supplier_version": 1,
+        "service": "service-a",
+        "service_version": 1,
+        "edge": "CURRENT"
+      },
+      "journal_sha256": "681c550fa9c9233c6c4a6dda728badb184e5703d17f227041fef226a0b5ec6e6",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "supplier": "alias",
+      "supplier_version": "version",
+      "service": "alias",
+      "service_version": "version",
+      "dependency": "alias",
+      "candidates": "count",
+      "matched_supplier": "alias",
+      "matched_version": "version",
+      "edge": [
+        "CURRENT",
+        "UNKNOWN",
+        "SUPERSEDED"
+      ],
+      "risk": "alias",
+      "package_sha256": "sha256"
+    }
+  },
+  {
+    "id": "IP-030",
+    "title": "Supplier review and lifecycle evidence",
+    "path": "/reference/v1/supplier-reviews",
+    "role": "reviewer",
+    "deps": [
+      "IP-014",
+      "IP-018",
+      "IP-019",
+      "IP-022",
+      "IP-028",
+      "IP-029"
+    ],
+    "note": "Check cycle, questionnaire, contract and review evidence. The supplier owner authorizes lifecycle changes.",
+    "linked": true,
+    "request": {
+      "record_id": "example-030",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+        "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1",
+        "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce",
+        "IP-022": "1cd540d4a1ac8b14c22efc3fa0ef9fa8a66aa4c9873d95387e6f5fbeaeeb8476",
+        "IP-028": "4033149344713713c7bbc8687fc690404a65d0fbd5dcaf39f7740a07f83d2571",
+        "IP-029": "4c38dd80848208bd3891723b5485a4f261bb49ea030c13da12dcbfd3d84bf134"
+      },
+      "payload": {
+        "supplier": "supplier-a",
+        "supplier_version": 1,
+        "service": "service-a",
+        "service_version": 1,
+        "risk": "risk-a",
+        "risk_treatment": "MITIGATED",
+        "lifecycle": "APPROVED",
+        "review_cycle": 1,
+        "completed_cycle": 1,
+        "due_at": "2026-02-01T00:00:00.000Z",
+        "contract_present": true,
+        "contract_until": "2099-01-01T00:00:00.000Z",
+        "dpa_present": true,
+        "dpa_until": "2099-01-01T00:00:00.000Z",
+        "questionnaire_version": 1,
+        "received_questionnaire_version": 1,
+        "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    "example": {
+      "integration": "IP-030",
+      "receipt_sha256": "e267a003b51f91d5207969b4ba5e328f066985550178f0a6b612b859df126c59",
+      "record": {
+        "record_id": "example-030",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-014": "4874945d77cc3ef84e6cf76c491d39d0894cadf7c05cf9570c3ef61b47014767",
+          "IP-018": "aeb7c71abc61114c4be9e7d7878f16406b5cceff0c6546a0599a7389335f52b1",
+          "IP-019": "e5125d8be0837358c308f9599db1a79c4e6581c8067919f027f83044174c9bce",
+          "IP-022": "1cd540d4a1ac8b14c22efc3fa0ef9fa8a66aa4c9873d95387e6f5fbeaeeb8476",
+          "IP-028": "4033149344713713c7bbc8687fc690404a65d0fbd5dcaf39f7740a07f83d2571",
+          "IP-029": "4c38dd80848208bd3891723b5485a4f261bb49ea030c13da12dcbfd3d84bf134"
+        },
+        "payload": {
+          "supplier": "supplier-a",
+          "supplier_version": 1,
+          "service": "service-a",
+          "service_version": 1,
+          "risk": "risk-a",
+          "risk_treatment": "MITIGATED",
+          "lifecycle": "APPROVED",
+          "review_cycle": 1,
+          "completed_cycle": 1,
+          "due_at": "2026-02-01T00:00:00.000Z",
+          "contract_present": true,
+          "contract_until": "2099-01-01T00:00:00.000Z",
+          "dpa_present": true,
+          "dpa_until": "2099-01-01T00:00:00.000Z",
+          "questionnaire_version": 1,
+          "received_questionnaire_version": 1,
+          "package_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "review": "COMPLETE",
+        "declared_lifecycle": "APPROVED",
+        "declared_treatment": "MITIGATED",
+        "lifecycle_changed": false
+      },
+      "journal_sha256": "82d4ea05b31ae66731a393a175e0f892f00124f060972b523f07be13fad39020",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "supplier": "alias",
+      "supplier_version": "version",
+      "service": "alias",
+      "service_version": "version",
+      "risk": "alias",
+      "risk_treatment": [
+        "ACCEPTED",
+        "MITIGATED",
+        "UNKNOWN"
+      ],
+      "lifecycle": [
+        "PENDING",
+        "APPROVED",
+        "ACTIVE",
+        "OFFBOARDED"
+      ],
+      "review_cycle": "version",
+      "completed_cycle": "count",
+      "due_at": "time",
+      "contract_present": "flag",
+      "contract_until": "time",
+      "dpa_present": "flag",
+      "dpa_until": "time",
+      "questionnaire_version": "version",
+      "received_questionnaire_version": "count",
+      "package_sha256": "sha256"
+    }
+  },
+  {
+    "id": "IP-031",
+    "title": "Fictional supplier observations",
+    "path": "/reference/v1/supplier-changes",
+    "role": "intake",
+    "deps": [
+      "IP-004",
+      "IP-007",
+      "IP-015",
+      "IP-029",
+      "IP-030"
+    ],
+    "note": "Compare supplied synthetic observations from the selected source. The service performs no outside collection.",
+    "linked": true,
+    "request": {
+      "record_id": "example-031",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-004": "520b5a6fb673d5bebf233a389484d84f17361b4fc0dc673e0626f9e623e5c314",
+        "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+        "IP-029": "4c38dd80848208bd3891723b5485a4f261bb49ea030c13da12dcbfd3d84bf134",
+        "IP-030": "e267a003b51f91d5207969b4ba5e328f066985550178f0a6b612b859df126c59"
+      },
+      "payload": {
+        "supplier": "supplier-a",
+        "supplier_version": 1,
+        "service": "service-a",
+        "service_version": 1,
+        "source_id": "example-source",
+        "source_version": 1,
+        "scope": "example-scope",
+        "baseline_at": "2026-01-01T00:00:00.000Z",
+        "observed_at": "2026-02-01T00:00:00.000Z",
+        "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "current_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "confidence": "CONFIRMED"
+      }
+    },
+    "example": {
+      "integration": "IP-031",
+      "receipt_sha256": "3a95286c120a5aa63bcac1a534cc5db958729817e5b17b7591a716f41fe41699",
+      "record": {
+        "record_id": "example-031",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-004": "520b5a6fb673d5bebf233a389484d84f17361b4fc0dc673e0626f9e623e5c314",
+          "IP-007": "66544a19eb458fa2d72463cd51de12feca4c0ed2dd108bd9dd93279648dfdd5c",
+          "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0",
+          "IP-029": "4c38dd80848208bd3891723b5485a4f261bb49ea030c13da12dcbfd3d84bf134",
+          "IP-030": "e267a003b51f91d5207969b4ba5e328f066985550178f0a6b612b859df126c59"
+        },
+        "payload": {
+          "supplier": "supplier-a",
+          "supplier_version": 1,
+          "service": "service-a",
+          "service_version": 1,
+          "source_id": "example-source",
+          "source_version": 1,
+          "scope": "example-scope",
+          "baseline_at": "2026-01-01T00:00:00.000Z",
+          "observed_at": "2026-02-01T00:00:00.000Z",
+          "baseline_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "current_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "confidence": "CONFIRMED"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "comparison": "STABLE",
+        "supplier_changed": false
+      },
+      "journal_sha256": "3d7b9e43da42afdb6124635bc7d178b6854e044314712435154e9475e1bae171",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "supplier": "alias",
+      "supplier_version": "version",
+      "service": "alias",
+      "service_version": "version",
+      "source_id": "alias",
+      "source_version": "version",
+      "scope": "alias",
+      "baseline_at": "time",
+      "observed_at": "time",
+      "baseline_sha256": "sha256",
+      "current_sha256": "sha256",
+      "confidence": [
+        "CONFIRMED",
+        "UNCERTAIN"
+      ]
+    }
+  },
+  {
+    "id": "IP-032",
+    "title": "Technical gate observation",
+    "path": "/reference/v1/certification-gates",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Check one technical gate and its evidence references. Only the certification body can advance certification.",
+    "linked": false,
+    "request": {
+      "record_id": "example-032",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "control": "example-control",
+        "requirement": "requirement-a",
+        "requirement_edition": 1,
+        "scope_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "evidence_inventory_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "result": "PASS",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-032",
+      "receipt_sha256": "3a1d8f0b98c98c89b164caa0ee6a013178ce44974fdc9be2db2c88f2548ebdcf",
+      "record": {
+        "record_id": "example-032",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "control": "example-control",
+          "requirement": "requirement-a",
+          "requirement_edition": 1,
+          "scope_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "evidence_inventory_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "result": "PASS",
+          "expires_at": "2099-01-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "declared_result": "PASS",
+        "milestone": "OWNER_PENDING"
+      },
+      "journal_sha256": "0877fc3f6ba96828ac4b65d8d69d75e23cd043e8aaa3e5db26c72f745ff8f0aa",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "control": "alias",
+      "requirement": "alias",
+      "requirement_edition": "version",
+      "scope_sha256": "sha256",
+      "evidence_inventory_sha256": "sha256",
+      "result": [
+        "PASS",
+        "FAIL",
+        "MISSING",
+        "NOT_APPLICABLE"
+      ],
+      "expires_at": "time"
+    }
+  },
+  {
+    "id": "IP-033",
+    "title": "Reviewed artifact and fictional access decision",
+    "path": "/reference/v1/disclosures",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Match the reviewed artifact and permitted audience. Publishing stays outside the service.",
+    "linked": false,
+    "request": {
+      "record_id": "example-033",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "artifact": "report-a",
+        "version": 1,
+        "bundle_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "reviewed_artifact": "report-a",
+        "reviewed_version": 1,
+        "reviewed_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "audience": "audience-a",
+        "allowed_audience": "audience-a",
+        "effect": "ALLOW",
+        "effective_from": "2026-01-01T00:00:00.000Z",
+        "effective_until": "2099-01-01T00:00:00.000Z",
+        "revoked": false,
+        "withdrawn": false
+      }
+    },
+    "example": {
+      "integration": "IP-033",
+      "receipt_sha256": "8a1ca137c37c79111932da130ee68693642325d3527758efb8afcc6fcb15f53c",
+      "record": {
+        "record_id": "example-033",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "artifact": "report-a",
+          "version": 1,
+          "bundle_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "reviewed_artifact": "report-a",
+          "reviewed_version": 1,
+          "reviewed_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "audience": "audience-a",
+          "allowed_audience": "audience-a",
+          "effect": "ALLOW",
+          "effective_from": "2026-01-01T00:00:00.000Z",
+          "effective_until": "2099-01-01T00:00:00.000Z",
+          "revoked": false,
+          "withdrawn": false
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "published": false
+      },
+      "journal_sha256": "7f599a1309a5f42e806c26f534936723817c1472c1029cd30f1eb562143e745d",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "artifact": "alias",
+      "version": "version",
+      "bundle_sha256": "sha256",
+      "reviewed_artifact": "alias",
+      "reviewed_version": "version",
+      "reviewed_sha256": "sha256",
+      "audience": "alias",
+      "allowed_audience": "alias",
+      "effect": [
+        "ALLOW",
+        "DENY"
+      ],
+      "effective_from": "time",
+      "effective_until": "time",
+      "revoked": "flag",
+      "withdrawn": "flag"
+    }
+  },
+  {
+    "id": "IP-034",
+    "title": "Offline transfer and receipt",
+    "path": "/reference/v1/runtime-transfers",
+    "role": "intake",
+    "deps": [
+      "IP-001",
+      "IP-002",
+      "IP-009"
+    ],
+    "note": "Compare a manually transferred package with its acknowledgement. SDK support requires a separate agreement.",
+    "linked": true,
+    "request": {
+      "record_id": "example-034",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+        "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815",
+        "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+      },
+      "payload": {
+        "mode": "MANUAL",
+        "control": "B006",
+        "package_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "acknowledged_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "receipt": "RECEIVED"
+      }
+    },
+    "example": {
+      "integration": "IP-034",
+      "receipt_sha256": "cf2246846baac95bb3ad47ba8a7773763563c85a75e384a96da6592d0f6f9481",
+      "record": {
+        "record_id": "example-034",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-001": "cc2665726ff66e0d7a2caabe0254505dfe1da23e839b4a5e87e263cce8c24786",
+          "IP-002": "adaddbdb314deefa24bfa4933f1287542ab478b8cc2c0c82e71ae1aaf4d94815",
+          "IP-009": "9ea83876ac14600bfe4b86936138a97e0cf5dca5c9cf0f26a52498e38d4fde8b"
+        },
+        "payload": {
+          "mode": "MANUAL",
+          "control": "B006",
+          "package_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "acknowledged_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "receipt": "RECEIVED"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "event_id": "450a35e484bb805488840cfc03ad7dee1739a5af9816205e1766b063d8e524a0",
+        "receipt": "RECEIVED",
+        "sdk_called": false
+      },
+      "journal_sha256": "9843eaabb9ef3e2ff2f06cc870127448e1294c7c4791ff61ff4f2f9c8fa9c6b5",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "mode": [
+        "MANUAL",
+        "OFFLINE"
+      ],
+      "control": [
+        "B006",
+        "D003",
+        "E015"
+      ],
+      "package_sha256": "sha256",
+      "acknowledged_sha256": "sha256",
+      "receipt": [
+        "RECEIVED",
+        "PENDING",
+        "REFUSED"
+      ]
+    }
+  },
+  {
+    "id": "IP-035",
+    "title": "Connector and collection coverage",
+    "path": "/reference/v1/connection-coverage",
+    "role": "intake",
+    "deps": [
+      "IP-015"
+    ],
+    "note": "Keep connector availability, activation, collected evidence and measured coverage distinct.",
+    "linked": false,
+    "request": {
+      "record_id": "example-035",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {
+        "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0"
+      },
+      "payload": {
+        "scope": "example-scope",
+        "source_id": "example-source",
+        "available": true,
+        "activation": "ACTIVE",
+        "expected_inventory_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "observed_inventory_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "example": {
+      "integration": "IP-035",
+      "receipt_sha256": "9c305b0d23bc80a3a9f5fad067e2fba4f3d78bc33ddf30b7db32ee3558c5b2cd",
+      "record": {
+        "record_id": "example-035",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {
+          "IP-015": "ad1bf99d7b03382bc114f2607189d85bc0e205b897954264cee9533bb8dbd0c0"
+        },
+        "payload": {
+          "scope": "example-scope",
+          "source_id": "example-source",
+          "available": true,
+          "activation": "ACTIVE",
+          "expected_inventory_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "observed_inventory_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "available": true,
+        "activation": "ACTIVE",
+        "observation": "SUCCESS",
+        "expected_sources": 1,
+        "observed_sources": 1,
+        "records": 1
+      },
+      "journal_sha256": "fc28f1caad3c2f582dd1db2586938313c883cdad12e9bbaf747db05658a6b5c4",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "scope": "alias",
+      "source_id": "alias",
+      "available": "flag",
+      "activation": [
+        "UNKNOWN",
+        "INACTIVE",
+        "ACTIVE"
+      ],
+      "expected_inventory_sha256": "sha256",
+      "observed_inventory_sha256": "sha256"
+    }
+  },
+  {
+    "id": "IP-036",
+    "title": "Supplied notification delivery observation",
+    "path": "/reference/v1/notification-receipts",
+    "role": "intake",
+    "deps": [],
+    "note": "Check a fictional delivery receipt against its audience. The service never sends a notification.",
+    "linked": false,
+    "request": {
+      "record_id": "example-036",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "notice": "notice-a",
+        "receipt_id": "receipt-a",
+        "policy_version": 1,
+        "audience": "audience-a",
+        "allowed_audience": "audience-a",
+        "status": "DELIVERED",
+        "failure_code": "NONE",
+        "occurred_at": "2026-02-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-036",
+      "receipt_sha256": "626a29feabee2d3d58144ea4963f0b67e8efde5a05e346eac99d2fcb2beb3b08",
+      "record": {
+        "record_id": "example-036",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "notice": "notice-a",
+          "receipt_id": "receipt-a",
+          "policy_version": 1,
+          "audience": "audience-a",
+          "allowed_audience": "audience-a",
+          "status": "DELIVERED",
+          "failure_code": "NONE",
+          "occurred_at": "2026-02-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "reported_status": "DELIVERED",
+        "failure_code": "NONE",
+        "notifications_sent": 0
+      },
+      "journal_sha256": "7046268d3bb2a9a9ee44d0b92ad17afa3701c2e208dfac34003e76f7474e3de2",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "notice": "alias",
+      "receipt_id": "alias",
+      "policy_version": "version",
+      "audience": "alias",
+      "allowed_audience": "alias",
+      "status": [
+        "ATTEMPTED",
+        "DELIVERED",
+        "FAILED"
+      ],
+      "failure_code": [
+        "NONE",
+        "UNAVAILABLE",
+        "REJECTED"
+      ],
+      "occurred_at": "time"
+    }
+  },
+  {
+    "id": "IP-037",
+    "title": "Scoped identity lifecycle reference",
+    "path": "/reference/v1/identity-mappings",
+    "role": "reviewer",
+    "deps": [],
+    "note": "Record a mapping and lifecycle observation. The partner owns accounts, role assignments and credentials.",
+    "linked": false,
+    "request": {
+      "record_id": "example-037",
+      "version": 1,
+      "previous_sha256": null,
+      "dependencies": {},
+      "payload": {
+        "identity": "example-service",
+        "kind": "SERVICE",
+        "role": "intake",
+        "scope": "example-scope",
+        "purpose": "execution-review",
+        "lifecycle_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "generation": 1,
+        "state": "ACTIVE",
+        "reviewer": "example-reviewer",
+        "starts_at": "2000-01-01T00:00:00.000Z",
+        "expires_at": "2099-01-01T00:00:00.000Z"
+      }
+    },
+    "example": {
+      "integration": "IP-037",
+      "receipt_sha256": "6717cf864da123356a218020f440aca84e6cf7b5be3091af36a2aef87dae73d0",
+      "record": {
+        "record_id": "example-037",
+        "version": 1,
+        "previous_sha256": null,
+        "dependencies": {},
+        "payload": {
+          "identity": "example-service",
+          "kind": "SERVICE",
+          "role": "intake",
+          "scope": "example-scope",
+          "purpose": "execution-review",
+          "lifecycle_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "generation": 1,
+          "state": "ACTIVE",
+          "reviewer": "example-reviewer",
+          "starts_at": "2000-01-01T00:00:00.000Z",
+          "expires_at": "2099-01-01T00:00:00.000Z"
+        }
+      },
+      "stage": "RECORDED",
+      "holds": [],
+      "evaluated_at": "2030-01-02T00:00:00.000Z",
+      "details": {
+        "role": "intake",
+        "generation": 1,
+        "credential_issued": false
+      },
+      "journal_sha256": "31b2fe429aab7885a2e5f1dec613d0636351ccb66c325a97e75744ef34d84108",
+      "effect": "REFERENCE_ONLY",
+      "authority_granted": false,
+      "partner_assessment": "NOT_ASSESSED"
+    },
+    "kinds": {
+      "identity": "alias",
+      "kind": [
+        "SERVICE",
+        "HUMAN"
+      ],
+      "role": [
+        "intake",
+        "reviewer"
+      ],
+      "scope": "alias",
+      "purpose": "alias",
+      "lifecycle_sha256": "sha256",
+      "generation": "version",
+      "state": [
+        "ACTIVE",
+        "ROTATED",
+        "RETIRED",
+        "SUSPENDED"
+      ],
+      "reviewer": "alias",
+      "starts_at": "time",
+      "expires_at": "time"
+    }
+  }
+]
+</script>
+<script>
+const items=JSON.parse(document.getElementById("records").textContent), el=id=>document.getElementById(id);
+let selected=items.find(r=>r.id===location.hash.slice(1))||items[0], view="request";
+function button(str,fn){const b=document.createElement("button");b.textContent=str;b.onclick=fn;return b}
+function clearFilters(){el("query").value="";el("role").value="";el("impact").value=""}
+function go(id){clearFilters();selected=items.find(r=>r.id===id);render();el("list").querySelector('[aria-current=true]').scrollIntoView({block:"nearest"})}
+function links(name,ids){
+ const box=el(name);box.replaceChildren();
+ if(!ids.length)box.textContent="None";
+ ids.forEach(id=>{const b=button(id,()=>go(id));b.title=items.find(r=>r.id===id).title;box.append(b)})
+}
+function draw(){
+ const r=selected;
+ for(const b of document.querySelectorAll("#list button"))b.setAttribute("aria-current",String(b.dataset.id===r.id));
+ el("meta").textContent=r.id+"  /  "+r.role+"  /  "+(r.linked?"Track A evidence":"Separate source");
+ el("title").textContent=r.title;el("note").textContent=r.note;el("submit").textContent=r.path;
+ el("read").textContent=r.path+"/{receipt_sha256}";
+ links("deps",r.deps);links("next",items.filter(t=>t.deps.includes(r.id)).map(t=>t.id));
+ el("effect").textContent=r.linked?"The challenge rehearsal put this observation on hold. The original receipt stayed available.":"This observation stayed available when the Track A evidence was challenged.";
+ el("data").textContent=JSON.stringify(r[view],null,2);el("data").scrollTop=0;
+ for(const b of document.querySelectorAll("[data-view]"))b.setAttribute("aria-pressed",String(b.dataset.view===view))
+}
+function render(){
+ const query=el("query").value.trim().toLowerCase(), role=el("role").value, impact=el("impact").value;
+ const matches=items.filter(r=>(!role||r.role===role)&&(!impact||r.linked===(impact==="yes"))&&
+ [r.id,r.title,r.path,r.note,...Object.keys(r.kinds)].join(" ").toLowerCase().includes(query));
+ const list=el("list");list.replaceChildren();el("count").textContent=matches.length+" of 37";el("detail").hidden=!matches.length;
+ if(!matches.length){const p=document.createElement("div");p.className="empty";p.textContent="No matching resources. Clear a filter or try another term.";list.append(p);return}
+ if(!matches.includes(selected))selected=matches[0];
+ for(const r of matches){const b=button(r.title,()=>{selected=r;draw()});b.dataset.id=r.id;
+ const m=document.createElement("small");m.textContent=r.id+"  /  "+r.role;b.prepend(m);list.append(b)}
+ draw()
+}
+for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>{view=b.dataset.view;draw()};
+for(const id of ["query","role","impact"])el(id).oninput=render;
+el("reset").onclick=()=>{clearFilters();selected=items[0];render();el("list").scrollTop=0};render();
+</script></html>
