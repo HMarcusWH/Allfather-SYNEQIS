@@ -4,6 +4,8 @@
 
 Use the guide links in a source checkout. In an extracted distribution, start at `share/syneqis/START-HERE.md`. The **Installed guide** column gives the directory under `share/syneqis/` containing each `README.md`, or the file itself. Commands listed together with `syneqis-cli` share that prefix when only the subcommand is shown. Run installed commands from `syneqis-product/` using `bin/`. Keep output and credentials outside the installation.
 
+For a release owner, the [integration kit assembly and delivery checklist](../release/full-product/README.md#assemble-the-integration-kit) identifies the exact installed paths, matching source and retained verification records. The recipient [handover guide](../product/exchange/reference/HANDOVER.md) is the developer entry point.
+
 ## Decisions and evidence
 
 | Task | Command or interface | Installed guide |

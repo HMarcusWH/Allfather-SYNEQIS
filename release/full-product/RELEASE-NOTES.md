@@ -2,6 +2,21 @@
 
 Use this Linux x86-64 build to trace evidence through a local decision, inspect the resulting records and replay the outcome. The examples run with synthetic data and no connection to earlier Allfather services.
 
+## Recipient integration kit
+
+The development distribution includes a proposed recipient contract for 37 integration points: 37 submissions, 37 readbacks, one resource discovery operation and six operational operations. These are local synthetic resources, not the existing SYNEQIS backend.
+
+Start with `share/syneqis/reference/HANDOVER.md`. It includes the typed Python SDK, separate conformance client, example profile, compatible offline migration, connection setup, readiness and receipt reconciliation. The generated OpenAPI documents, request examples, route matrix and offline catalogue are included. The existing v1 and governed v2 interfaces are separate.
+
+From the verified installation root, run:
+
+```sh
+lab=$(mktemp -d)
+python3 -IB share/syneqis/reference/rehearse.py --output "$lab/reports"
+```
+
+Expect 914 HTTP checks across fresh, restart, challenge and correction phases. A challenge or incomplete correction holds affected observations rather than granting reliance. All results remain synthetic. The recipient owns native mappings, controls, assessment and production operation. The reference uses one selected scope per instance and loopback transport; the agreed native contract, deployment and independent qualification are not established by this exercise.
+
 ## Governed pilot API v2
 
 Read `share/syneqis/exchange-api/pilot-api.md` and `pilot-client.md`. The local v2 service consumes a pinned scoped feed with a separate loopback mapping. It records ordered receipts and reviewer declarations, checks both histories through challenges and restarts and never grants partner authority. The installed `pilot-recovery.md` describes the stopped-pair exercise. Keep role files outside either store. Native account identity, the supported partner intake contract and independent acceptance remain open.

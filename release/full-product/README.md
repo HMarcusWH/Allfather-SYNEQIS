@@ -55,6 +55,42 @@ Integrate changes through protected `develop`. Compare the tree of the tested re
 
 Retain the archive, independent checksum, receipt and installation observation together. The [CI workflow](../../.github/workflows/qualify.yml) runs the same builder with `--ci-archive-name` for the fixed `syneqis-dev-linux-x86_64.tar.gz` filename. A successful `develop` push retains that development artifact and a separate `syneqis-observations-<full-commit>` artifact. The second download contains the checksum, receipt, install and host observations and workflow identity. Match both downloads to the same commit, run and attempt. Independent custody of the trusted digest remains a separate review step. Neither path records independent partner acceptance.
 
+## Assemble the integration kit
+
+The 0.1.0 development distribution is the runtime and synthetic partner implementation kit. Do not copy its installed files into a different hierarchy: the manifest, guides and examples identify their original paths. Start at the [developer handover](../../product/exchange/reference/HANDOVER.md).
+
+| Deliverable | Location or source |
+| --- | --- |
+| Runtime and standard evidence exchange | Verified archive, including `bin/`, `lib/` and `share/syneqis/exchange-api/` |
+| Recipient contract | `share/syneqis/reference/generated/SYNEQIS-Reference-OpenAPI.json`, `routes.csv`, `requests.json` and the offline catalogue in the same directory |
+| Operational contract | `share/syneqis/reference/operations-openapi.json` |
+| SDK and examples | `share/syneqis/reference/syneqis_sdk.py`, `syneqis_models.py`, `examples/` and `example-profile.json` |
+| Reference and conformance | `share/syneqis/reference/reference_service.py`, `conformance.py`, `connection.py`, `rehearse.py` and supporting files in that directory |
+| Installation and operation | `share/syneqis/START-HERE.md`, `RELEASE-NOTES.md`, `reference/HANDOVER.md` and the installed recovery guides |
+| Source-side verification | Matching full source checkout, [release tools](README.md), [qualification evidence checker](../../qualification/campaign/README.md) and tracked test suites |
+| Evidence | Independently retained checksum, build receipt, installation and host observations, completion record and test reports from the selected build |
+
+The recipient proposal contains 37 submission routes, 37 readback routes, resource discovery and six operational routes (81 operations). This count excludes the separate v1 exchange and governed v2 pilot interfaces. The proposal is not an inventory of an existing SYNEQIS service.
+
+After verifying the extracted archive and the host, run the installed handover example from the installation root. Use a new private report directory outside it.
+
+```sh
+lab=$(mktemp -d)
+python3 -IB share/syneqis/reference/rehearse.py --output "$lab/reports"
+```
+
+The example checks 914 HTTP observations over four phases. Fresh delivery and restart reconcile with no holds. Challenge and correction must hold the affected 21 baseline records and the extra current correction record. The reports retain 38 current receipts and one superseded receipt in the exercise history. A held result in the advanced phases is expected; it is not operational acceptance. The client can also check a separately implemented local recipient using the published fixtures.
+
+### Release and delivery checklist
+
+- [ ] Select the reviewed full Git commit and verify the corresponding tree, clean build, public tests and installation replay.
+- [ ] After promotion to `main`, rebuild against its actual merged commit. Do not relabel a `develop` artifact as a `main` artifact. The current workflow uploads development artifacts only for pushes to `develop`; a green `main` run does not by itself retain a downloadable main archive or complete custody record.
+- [ ] Retain the successful build marker and its complete referenced files, the archive digest and the separate public test and handover reports. Verify completion and private custody using the following sections.
+- [ ] Review the applicable source-use and delivery permissions, including [third-party notices](../../THIRD_PARTY_NOTICES.md). The repository's public visibility does not grant a general license. Do not include supplier archives, real tenant records, private vectors, credentials or independent reviewer material in the partner development kit.
+- [ ] Provide the selected archive, matching source revision and developer documentation through an approved channel. Record the approved recipient, revision, archive digest and any separately permitted source materials.
+
+The kit is for a trusted local synthetic integration exercise. SYNEQIS owners still select the native controls, identity mappings, supported transport, acknowledgement semantics and operational requirements. Their developers implement the native mapping and demonstrate compatibility. Independent reviewers evaluate the frozen qualification campaign and six formal obligations. These activities do not become complete merely because the kit is delivered.
+
 ## Verify completion and prepare the independent review
 
 Capture the successful builder's JSON output and keep its `completion_sha256` in separate custody. Only a successful exit returns the digest after publication, synchronization and source recheck. A visible archive or marker from an interrupted run is insufficient. The following command checks a retained result from a clean checkout at the same revision.

@@ -19,6 +19,8 @@ Once the archive has been verified and extracted, run `bin/syneqis-check-host --
 
 The [exchange rehearsal](installed-development-build.md#rehearse-the-partner-api) also needs permission to open a temporary loopback HTTP listener. The API contract is included in every distribution under `share/syneqis/exchange-api/openapi.json`. It can be read without installing the optional wire schemas.
 
+For a partner developer, the same archive contains the recipient reference implementation, SDK, schemas and conformance exercise. Read `share/syneqis/reference/HANDOVER.md` after extraction. No separate installation of earlier Allfather services is needed. The example uses a disposable loopback service and does not establish a native partner connection.
+
 ## Choose the distribution
 
 | Source | What you receive | Verification |
@@ -76,6 +78,18 @@ python3 -m json.tool "$work/result.json"
 ```
 
 Expect `feedback_records` to equal 4. The [briefing walkthrough](installed-development-build.md#follow-a-briefing-from-capture-to-feedback) explains each file. To inspect a single record in a local browser, use the [workbench example](../apps/workbench/README.md#run-with-a-local-synthetic-record).
+
+## Rehearse the developer handover
+
+From the verified installation root, run the [handover example](installed-development-build.md#rehearse-the-proposed-recipient-interface).
+
+```sh
+cd "$INSTALL_TREE"
+lab=$(mktemp -d)
+python3 -IB share/syneqis/reference/rehearse.py --output "$lab/reports"
+```
+
+Expect a PASS report with 37 resources and 914 HTTP checks, matching receipt inventories after restart and expected holds after challenge and correction. Keep the report directory outside the installation. For a separate local implementation, follow the installed handover guide and use only synthetic fixtures and temporary local role tokens.
 
 ## Stage an existing build manually
 
