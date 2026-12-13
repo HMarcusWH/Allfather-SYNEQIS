@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use syneqis_kernel::{
-    NativeRef, OperatorId, ProductScope, ProposalId, RawDigest, Timestamp, ValidatedText, WireRead,
+    utc_millis, NativeRef, OperatorId, ProductScope, ProposalId, RawDigest, Timestamp, ValidatedText, WireRead,
 };
 use syneqis_proposals::Citation;
 use syneqis_wire::{ApiC3938B54D1E7, Fault, FaultCode, Id, Limits, Outcome, Value, WireV1};
@@ -291,13 +291,19 @@ fn predecessor(fields: &Fields, observed_at: &str) -> Outcome<Option<RawDigest>>
             }
         }
         CAPTURE_V2 if fields.len() == 17 => {
-            let due = timestamp(fields, "first_due_at")?;
-            let expiry = timestamp(fields, "first_expires_at")?;
+            let due = utc_millis(string(fields, "first_due_at")?)?;
+            let expiry = utc_millis(string(fields, "first_expires_at")?)?;
+            let observed = utc_millis(observed_at)?;
             let occurrence = integer(fields, "occurrence")?;
             let offset = integer(fields, "scheduled_offset_ms")?;
-            if due >= expiry || observed_at < due || !(1..=32).contains(&occurrence)
-                || !(0..3_600_000).contains(&offset)
+            let duration = expiry - due;
+            if duration <= 0 || !(1..=32).contains(&occurrence)
+                || !(0..3_600_000).contains(&offset) || duration + offset > 3_600_000
                 || (occurrence == 1) != (offset == 0)
+                || (occurrence > 1 && (offset % (occurrence - 1) != 0
+                    || offset / (occurrence - 1) < duration))
+                || expiry + offset > utc_millis("9999-12-31T23:59:59.999Z")?
+                || !(due + offset..expiry + offset).contains(&observed)
             {
                 return Err(shape());
             }

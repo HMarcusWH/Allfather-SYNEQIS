@@ -140,3 +140,84 @@ bin/syneqis-track-a report --work "$run" > "$work/current.html"
 Keep the entire case directory, detached pins, outbox, inbox and sidecars under controlled local custody. Stop writers before copying a closed store. A committed transfer can be retried with `deliver`. If interrupted after capture and before publication, reconcile the source ledger and callback log first. With an intact original and independently retained anchor, `project --revision 1` can recreate the first publication. An interrupted or unobserved callback must be investigated without automatically invoking the source again. The outbox processes at most 128 intents per call, with at most 64 revisions per subject. Repeat delivery until the returned array is empty.
 
 The profile is versioned independently of the original R-017 and N10 bindings. A customer connection still needs the recipient's versioned examples, integration and identity agreement, mapping owner, service limits, tested retention and rollback, and independent review. The named control tests are local hypotheses. They cannot establish compliance, approval or a partner assessment.
+
+## Select a profile and reconcile multiple disclosures
+
+The manual commands also accept an independently pinned `track-a/expectations/2` document. Use a new directory for each profile. Keep the issuer, profile commitment, source anchors and release inventory under separate custody. The issuer is an expected identity in the local policy. A file digest alone cannot authenticate a real issuer.
+
+The selected profile adds a version number, issuer, approved source owner and source reviewer, named submitter and reviewers, local authority policy digests, expiry, expected event sequences and a map from case labels to executions. Its three control tests can require additional supporting witnesses. It retains the fixed synthetic Rust request, control meanings, scope and disclosure policy. A change to those fields needs a separately supported verifier. Revision 1 of the example uses two new synthetic source identities. The original `profile.json` and its digest remain unchanged.
+
+Run these Bash examples from the installation root. All examples use synthetic cases. The profile digest covers compact sorted ASCII JSON. Each authority digest covers the exact policy bytes.
+
+```bash
+umask 077
+lab=$(mktemp -d)
+run="$lab/track"
+assets=share/syneqis/track-a
+pin=c55908e61120206b9d2cfefc73fa681ff2b3c3ba7d4e4c8ac4f621f2f1c3d520
+selected=(--profile "$assets/profile-v2.json" --profile-sha256 "$pin" --issuer synthetic-lab)
+bin/syneqis-track-a capture --work "$run" "${selected[@]}" --id one --scenario allow > "$lab/one.json"
+anchor=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["anchors"])' < "$lab/one.json")
+bin/syneqis-track-a capture --work "$run" "${selected[@]}" --id one-limited --scenario allow \
+  --source-anchor-sha256 "$anchor" --withhold review
+bin/syneqis-track-a capture --work "$run" "${selected[@]}" --id two --scenario allow
+bin/syneqis-track-a deliver --work "$run" "${selected[@]}"
+bin/syneqis-track-a claims --work "$run"
+bin/syneqis-track-a-check "${selected[@]}" --anchor-sha256 "$anchor" \
+  --packet "$run/one/packet-1.json" --anchors "$run/one/anchors.json"
+```
+
+The producer records a distinct capture ID before the first callback. Preparing `one-limited` reuses `one` and never dispatches. The two labels contribute one execution per control. Their E015 group retains the withheld review and remains incomplete. The independent capture `two` counts separately even when the fixture ledger and outcome are identical. The group key is private to the source. These local reports include evidence visible to the lab and must stay with its owner.
+
+Use the same profile arguments for a corrected `project` or repeated `deliver`. Each correction gets its own acknowledgement and starts open. The scheduled worker and HTTP v1 adapter continue to use the original profile. They cannot ingest the selected profile.
+
+## Register and review the selected receipt
+
+The trusted local operator provisions the authority store and issues short-lived sessions. Keep session files outside the work directory and every backup. This example adapts the published lab-b policy to lab-a. Its resulting digest is pinned by the selected profile.
+
+```bash
+auth="$lab/authority.sqlite"
+python3 - "$assets/lab-b-policy.json" "$lab/policy.json" <<'PY'
+from pathlib import Path
+import sys
+Path(sys.argv[2]).write_bytes(Path(sys.argv[1]).read_bytes().replace(b"lab-b", b"lab-a"))
+PY
+bin/syneqis-cli authority-local install-policy --db "$auth" --expected-generation new \
+  --policy "$lab/policy.json" --policy-sha256 aaad97740cde5063cd94d5e9efb22286966a87cfeafc1ffb8a433187464b881c
+for actor in submitter reviewer
+do
+  bin/syneqis-cli authority-local issue-session --db "$auth" --operator "$actor" \
+    --ttl-seconds 300 --credential-out "$lab/$actor.session"
+done
+track_one_field() {
+  bin/syneqis-track-a status --work "$run" | python3 -c \
+    'import json,sys;print(next(x for x in json.load(sys.stdin) if x["id"]=="one" and not x["superseded"])[sys.argv[1]])' "$1"
+}
+review=(--work "$run" "${selected[@]}" --authority-db "$auth" --id one --ack-sha256 "$(track_one_field ack_sha256)")
+bin/syneqis-track-a govern "${review[@]}" --action REGISTERED \
+  --reason "Submit the exact local receipt" < "$lab/submitter.session"
+bin/syneqis-track-a govern "${review[@]}" --action REVIEWED --previous-review "$(track_one_field review_head)" \
+  --reason "Checked the execution and evidence gaps" < "$lab/reviewer.session"
+prior=$(track_one_field as_of)
+bin/syneqis-track-a govern "${review[@]}" --action CHALLENGED --previous-review "$(track_one_field review_head)" \
+  --reason "Repeat the evidence check" < "$lab/reviewer.session"
+bin/syneqis-track-a report --work "$run" --as-of "$prior" > "$lab/prior.html"
+bin/syneqis-track-a report --work "$run" --evidence-at 2099-01-01T00:00:00.000Z > "$lab/expired.html"
+```
+
+Registration leaves review open. Each action replays the exact receipt and requires fresh N03 checks for the full lab audience and the requested operation. Registration requires `evidence.submit`. Review, challenge and withdrawal require `evidence.annotate` from a different, listed reviewer. Each event retains both authority positions, actor, policy digest, timestamp, acknowledgement and predecessor. Freshness at review uses the N03 clock. An incomplete or expired receipt cannot become reviewed. It can still be challenged. The old label-only review and reliance commands cannot act on these receipts.
+
+The optional `--evidence-at` in status, claims and report evaluates expiry at a stated UTC instant. Without it, validity reflects the last recorded governance event, or remains unevaluated. The evidence expires at the exact declared boundary. This time is distinct from the historical execution grant and the operator's session expiry. A historical review conveys no current permission, partner decision or activation.
+
+## Verify a stopped copy of the governed handoff
+
+Stop writers and make coordinated, closed copies of both SQLite handoff stores and the relevant authority stores. Retain each complete file digest outside the copies. Compare a restored copy to those original digests. The following local rehearsal obtains the pins directly from the stopped files. Keep the exact checker installation and profile alongside the recovery record.
+
+```bash
+bin/syneqis-track-a audit-governance --work "$run" "${selected[@]}" \
+  --inbox-sha256 "$(sha256sum "$run/inbox.sqlite" | cut -d' ' -f1)" \
+  --outbox-sha256 "$(sha256sum "$run/outbox.sqlite" | cut -d' ' -f1)" \
+  --authority-db "$auth" --authority-sha256 "$(sha256sum "$auth" | cut -d' ' -f1)"
+```
+
+Supply one `--authority-db` and matching `--authority-sha256` in the same order per workspace represented in the handoff. The audit requires closed, single-link files without SQLite sidecars, up to 128 MiB per file, 128 versions total and 4,096 timeline events. It checks the matching sent and received versions, acknowledgements, replayed receipts, history and historical policy and session evaluations. Any outstanding delivery blocks this completed-handoff check. The audit never invokes a callback or issues a new session. Keep the original source case directories and independent pins separately. This procedure covers the recipient handoff and its governance evidence. The API v1 estate backup and N03 authority restoration have separate procedures.

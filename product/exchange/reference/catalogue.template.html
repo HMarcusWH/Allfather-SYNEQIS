@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SYNEQIS · Proposed recipient API</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f3;color:#172e36;font:15px/1.55 system-ui,sans-serif}
+header{background:#112d35;color:#f4f6ef;padding:26px max(5%,calc(50% - 640px)) 30px}
+.brand{display:flex;align-items:center;gap:13px;letter-spacing:.14em;font-weight:650;font-size:13px}
+.brand svg{color:#71d6bb}.local{margin-left:auto;color:#91e0cb;font:600 12px ui-monospace,monospace;letter-spacing:.07em}
+h1{font-size:clamp(28px,3.5vw,46px);line-height:1.15;margin:26px 0 12px;letter-spacing:-.037em;font-weight:600}
+p{margin:8px 0 17px}header p{max-width:810px;color:#c9d6d7;margin-bottom:0;font-size:16px}
+section,main,footer{width:90%;max-width:1280px;margin:auto}
+section{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:24px 0 16px}
+input,select,button{font:inherit;color:inherit;background:white;border:1px solid #c9d3cf;border-radius:7px;padding:10px 12px}
+button,select{cursor:pointer}button:hover{background:#edf7f3}input{min-width:130px;flex:1}
+#count{min-width:90px;text-align:right;font-size:14px;font-weight:650}
+main{display:grid;gap:18px;grid-template-columns:minmax(310px,34%) minmax(0,1fr);align-items:start}
+nav,article{background:white;border-radius:10px;border:1px solid #d5dfd9;min-width:0}
+nav{max-height:73vh;overflow:auto}nav button{display:block;text-align:left;width:100%;border:none;border-bottom:1px solid #e4eae6;border-radius:0;padding:14px 17px;font-size:15px;font-weight:550}
+nav button[aria-current=true]{background:#e1f3ec;box-shadow:inset 4px 0 #0b806e}
+nav small,article small{display:block;text-transform:uppercase;font:bold 12px ui-monospace,monospace;letter-spacing:.06em;color:#357266;margin-bottom:7px}
+article{padding:clamp(16px,2.6vw,31px)}
+h2{font-size:clamp(23px,2.2vw,30px);line-height:1.2;margin:10px 0 12px;letter-spacing:-.028em}
+#note{font-size:16px;color:#405963}code,pre{font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+.paths{background:#f3f6f5;border-radius:6px;padding:13px}
+.paths div{display:flex;gap:12px;align-items:baseline}.paths div+div{margin-top:9px}
+b{color:#006755;font:700 12px ui-monospace,monospace;min-width:40px}
+h3{margin:23px 0 8px;font-size:15px}.links{display:flex;flex-wrap:wrap;gap:6px;color:#4d635f;font-size:14px}
+.links button{padding:4px 11px;font:13px ui-monospace,monospace;color:#046b5b}
+#effect{margin:19px 0 0;padding:12px 15px;background:#eef6f2;border-left:3px solid #50ab92}
+.tabs{display:flex;gap:5px;flex-wrap:wrap;margin:23px 0 10px}.tabs button{font-size:14px;padding:7px 12px}
+.tabs [aria-pressed=true]{background:#173943;color:white;border-color:#173943}
+pre{background:#102f38;color:#cbf1e7;max-height:540px;overflow:auto;padding:18px;border-radius:7px;white-space:pre-wrap;margin:0}
+footer{color:#546966;padding:22px 0 38px;font-size:14px}
+.empty{padding:18px}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #e29532}
+@media(max-width:780px){main{grid-template-columns:100%}nav{max-height:220px}input{flex-basis:100%}#count{text-align:left}section{padding-top:16px}header{padding-top:19px}.local{font-size:10px}.brand{font-size:11px}select{font-size:14px;padding:9px}article{padding:16px}}
+</style>
+<header><div class="brand"><svg viewBox="0 0 42 34" width="38" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.2"><path d="M2 10 20 1l19 9-19 9zM2 17l18 9 19-9M2 24l18 9 19-9"/></svg>ALLFATHER / SYNEQIS<span class="local">LOCAL PROTOTYPE</span></div>
+<h1>Proposed recipient API</h1><p>Explore 37 integration points. Each has a route to submit a fictional observation and a route to read it back. SYNEQIS retains control of assessment and operational decisions.</p></header>
+<section aria-label="Filter resources"><input type="search" id="query" aria-label="Find an integration point" placeholder="Search by topic, field, path or IP number">
+<select id="role" aria-label="Local role"><option value="">Both roles</option><option value="intake">Intake</option><option value="reviewer">Reviewer</option></select>
+<select id="impact" aria-label="Evidence dependency"><option value="">All sources</option><option value="yes">Uses Track A</option><option value="no">Independent of Track A</option></select>
+<button id="reset">Reset</button><span id="count" aria-live="polite"></span></section>
+<main><nav id="list" aria-label="Proposed resources"></nav>
+<article id="detail"><small id="meta"></small><h2 id="title"></h2><p id="note"></p>
+<div class="paths"><div><b>POST</b><code id="submit"></code></div><div><b>GET</b><code id="read"></code></div></div>
+<h3>Required receipts</h3><div class="links" id="deps"></div>
+<h3>Used directly by</h3><div class="links" id="next"></div><p id="effect"></p>
+<div class="tabs"><button data-view="request">Request</button><button data-view="example">Sample response</button><button data-view="kinds">Payload fields</button></div>
+<pre tabindex="0" id="data"></pre></article></main>
+<footer>Examples use a fictional local review at a fixed time. A receipt records submission only. The service checks source history, related records and dates separately. This offline catalogue sends no requests.</footer>
+<script type="application/json" id="records">__DATA__</script>
+<script>
+const items=JSON.parse(document.getElementById("records").textContent), el=id=>document.getElementById(id);
+let selected=items.find(r=>r.id===location.hash.slice(1))||items[0], view="request";
+function button(str,fn){const b=document.createElement("button");b.textContent=str;b.onclick=fn;return b}
+function clearFilters(){el("query").value="";el("role").value="";el("impact").value=""}
+function go(id){clearFilters();selected=items.find(r=>r.id===id);render();el("list").querySelector('[aria-current=true]').scrollIntoView({block:"nearest"})}
+function links(name,ids){
+ const box=el(name);box.replaceChildren();
+ if(!ids.length)box.textContent="None";
+ ids.forEach(id=>{const b=button(id,()=>go(id));b.title=items.find(r=>r.id===id).title;box.append(b)})
+}
+function draw(){
+ const r=selected;
+ for(const b of document.querySelectorAll("#list button"))b.setAttribute("aria-current",String(b.dataset.id===r.id));
+ el("meta").textContent=r.id+"  /  "+r.role+"  /  "+(r.linked?"Track A evidence":"Separate source");
+ el("title").textContent=r.title;el("note").textContent=r.note;el("submit").textContent=r.path;
+ el("read").textContent=r.path+"/{receipt_sha256}";
+ links("deps",r.deps);links("next",items.filter(t=>t.deps.includes(r.id)).map(t=>t.id));
+ el("effect").textContent=r.linked?"The challenge rehearsal put this observation on hold. The original receipt stayed available.":"This observation stayed available when the Track A evidence was challenged.";
+ el("data").textContent=JSON.stringify(r[view],null,2);el("data").scrollTop=0;
+ for(const b of document.querySelectorAll("[data-view]"))b.setAttribute("aria-pressed",String(b.dataset.view===view))
+}
+function render(){
+ const query=el("query").value.trim().toLowerCase(), role=el("role").value, impact=el("impact").value;
+ const matches=items.filter(r=>(!role||r.role===role)&&(!impact||r.linked===(impact==="yes"))&&
+ [r.id,r.title,r.path,r.note,...Object.keys(r.kinds)].join(" ").toLowerCase().includes(query));
+ const list=el("list");list.replaceChildren();el("count").textContent=matches.length+" of 37";el("detail").hidden=!matches.length;
+ if(!matches.length){const p=document.createElement("div");p.className="empty";p.textContent="No matching resources. Clear a filter or try another term.";list.append(p);return}
+ if(!matches.includes(selected))selected=matches[0];
+ for(const r of matches){const b=button(r.title,()=>{selected=r;draw()});b.dataset.id=r.id;
+ const m=document.createElement("small");m.textContent=r.id+"  /  "+r.role;b.prepend(m);list.append(b)}
+ draw()
+}
+for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>{view=b.dataset.view;draw()};
+for(const id of ["query","role","impact"])el(id).oninput=render;
+el("reset").onclick=()=>{clearFilters();selected=items[0];render();el("list").scrollTop=0};render();
+</script></html>

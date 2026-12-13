@@ -14,12 +14,15 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
 BIN = HERE if HERE.name == "bin" else Path(os.environ.get("SYNEQIS_BIN_DIR", "bin")).resolve()
-TRACK = BIN / "syneqis-track-a"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HERE.parent / "share/syneqis/ops" if HERE.name == "bin" else HERE.parents[2] / "tools"))
+from atomic_publish import publish_directory as publish_plan
+
+TRACK = BIN / "syneqis-track-a" if HERE.name == "bin" else HERE.parent / "native_evidence/track_a.py"
 API = BIN / "syneqis-exchange-api"
 NAME = re.compile("[a-z][a-z0-9-]{0,47}")
 LIMITS = {"capacity": (128, 4096), "max_attempts": (4, 10), "retry_seconds": (5, 3600),
@@ -95,6 +98,58 @@ def settings(db):
     return row
 
 
+def recovery_budget(root, db, extra_jobs=0):
+    """Reserve the fixed synthetic first publication, plus room for the API."""
+    # Keep these limits in step with custody.scan. Count actual retained bytes
+    # so late reviews and corrected versions reduce available capacity too.
+    entries, size, largest = 0, 0, 0
+    config = settings(db)
+    folders = [root]
+    if config["api_state"]:
+        folders.append(root / config["api_state"])
+    def onerror(err):
+        raise err
+
+    for folder in folders:
+        private_dir(folder)
+        for base, _, files in os.walk(folder, onerror=onerror):
+            entries += 1
+            for leaf in files:
+                info = (Path(base) / leaf).lstat()
+                if stat.S_ISFIFO(info.st_mode):
+                    continue
+                entries += 1
+                size += info.st_size
+                largest = max(largest, info.st_size)
+            require(entries <= 8192, "closed recovery entry limit exceeded")
+    # Conservatively charge another complete pass for unfinished batches.
+    batches, jobs = db.execute("""
+        SELECT count(distinct batch),count(*) FROM jobs JOIN batches ON batch=name
+        WHERE state NOT IN ('DONE','CLOSED')""").fetchone()
+    jobs += extra_jobs
+    batches += int(extra_jobs > 0)
+    entries += 256 + 8 * batches + 48 * jobs
+    size += (16 << 20) + (256 << 10) * batches + (1536 << 10) * jobs
+    largest += (768 << 10) * jobs
+    return {"projected_entries": entries, "entries_remaining": 8192 - entries,
+            "projected_bytes": size, "bytes_remaining": (256 << 20) - size,
+            "single_file_bytes_remaining": (128 << 20) - largest}
+
+
+def budget_status(root, db):
+    # An unavailable sibling should not prevent reporting an operator stop.
+    try:
+        return recovery_budget(root, db)
+    except (OSError, ValueError):
+        return {"unavailable": True}
+
+
+def retained_file(path, raw):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+            and info.st_mode & 0o077 == 0 and bounded_file(path) == raw, "conflicting retained bytes")
+
+
 def submit(root, db, name, plan, pin, delay):
     require(NAME.fullmatch(name) and name != "pilot", "invalid or reserved batch name")
     require(0 <= delay <= 31536000, "invalid delay")
@@ -104,26 +159,42 @@ def submit(root, db, name, plan, pin, delay):
     with transaction(db):
         old = db.execute("SELECT pin FROM batches WHERE name=?", (name,)).fetchone()
         if old is not None:
-            require(old["pin"] == pin and bounded_file(retained) == raw, "conflicting plan")
+            require(old["pin"] == pin, "conflicting plan")
+            retained_file(retained, raw)
             return
         count, = db.execute("SELECT count(*) FROM batches").fetchone()
         require(count < settings(db)["capacity"], "queue capacity reached")
-        require(not (root / "batches" / name).exists(), "unexpected batch directory")
-        # Validate the exact pinned bytes with the installed worker's parser.
+        require(not os.path.lexists(root / "batches" / name), "unexpected batch directory")
         track = runpy.run_path(str(TRACK))
-        with tempfile.NamedTemporaryFile(dir=root / "plans") as pending:
-            pending.write(raw)
-            pending.flush()
-            jobs = track["read_plan"](Path(pending.name), pin)
-            due = now() + delay
-            db.execute("INSERT INTO batches VALUES (?,?,'CAPTURE','READY',0,?,?,0)",
-                       (name, pin, due, due))
-            db.executemany("INSERT INTO jobs VALUES (?,?)", [(job["id"], name) for job in jobs])
-            os.fsync(pending.fileno())
+        # BEGIN IMMEDIATE serializes publishers. An exact retry recognizes its
+        # own incomplete write. Atomic rename never leaves a second hard link.
+        stage = retained.with_name(f".{name}.{pin}.pending")
+        require(all(p == stage for p in retained.parent.glob(f".{name}.*.pending")),
+                "retry the original interrupted submission first")
+        if os.path.lexists(stage):
+            previous = bounded_file(stage)
+            retained_file(stage, previous)
+            require(raw.startswith(previous), "conflicting unfinished plan")
+            stage.unlink()
+        with os.fdopen(os.open(stage, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as pending:
             try:
-                os.link(pending.name, retained)
-            except FileExistsError:  # Publication could have preceded an interrupted queue commit.
-                require(bounded_file(retained) == raw, "conflicting retained bytes")
+                pending.write(raw)
+                pending.flush()
+                os.fsync(pending.fileno())
+                jobs = track["read_plan"](stage, pin)
+                budget = recovery_budget(root, db, len(jobs))
+                require(all(value >= 0 for value in budget.values()),
+                        "closed recovery capacity exceeded " + json.dumps(budget, sort_keys=True))
+                due = now() + delay
+                db.execute("INSERT INTO batches VALUES (?,?,'CAPTURE','READY',0,?,?,0)",
+                           (name, pin, due, due))
+                db.executemany("INSERT INTO jobs VALUES (?,?)", [(job["id"], name) for job in jobs])
+                try:
+                    publish_plan(stage, retained)
+                except FileExistsError:  # Publication preceded an interrupted queue commit.
+                    retained_file(retained, raw)
+            finally:
+                stage.unlink(missing_ok=True)
         track["sync_directory"](retained.parent)
 
 
@@ -140,7 +211,8 @@ def checked_plan(root, row, replay):
     require(NAME.fullmatch(name), "invalid batch name")
     plan = root / "plans" / (name + ".json")
     raw = bounded_file(plan)
-    require(hashlib.sha256(raw).hexdigest() == row["pin"], "retained plan changed")
+    require(hashlib.sha256(raw).hexdigest() == row["pin"] and plan.lstat().st_nlink == 1,
+            "retained plan changed")
     work = root / "batches" / name
     if not replay:
         require(not os.path.lexists(work), "unexpected batch contents")
@@ -159,6 +231,61 @@ def checked_plan(root, row, replay):
         require(stat.S_ISREG((work / label / "observed.json").lstat().st_mode),
                 "missing observation")
     return plan, work
+
+
+def dispositions(root, row, jobs):
+    """Record only present facts. A missing ticket is never proof of zero calls."""
+    work = root / "batches" / row["name"]
+    tickets = work / ".reservations"
+    if os.path.lexists(work):
+        private_dir(work)
+        if os.path.lexists(work / "plan.json"):
+            require(json.loads(bounded_file(work / "plan.json", 65536)) ==
+                    {"jobs": jobs, "plan_sha256": row["pin"]}, "changed interrupted binding")
+        else:
+            require(all(p.name == "worker.lock" for p in work.iterdir()), "missing interrupted binding")
+    if os.path.lexists(tickets):
+        private_dir(tickets)
+        require({p.name for p in tickets.iterdir()} <= {j["id"] + ".json" for j in jobs},
+                "unexpected reservation")
+    result = []
+    for job in jobs:
+        label = job["id"]
+        folder, ticket = work / label, tickets / (label + ".json")
+        state, observation = "NO_RESERVATION_HELD", None
+        if os.path.lexists(ticket):
+            require(json.loads(bounded_file(ticket)) == job, "reservation differs")
+            state = "UNCERTAIN_HELD"
+        if os.path.lexists(folder):
+            private_dir(folder)
+            require(state == "UNCERTAIN_HELD", "unbound work directory")
+            if os.path.lexists(folder / "observed.json"):
+                raw = bounded_file(folder / "observed.json", 1 << 20)
+                record = json.loads(raw)
+                require(record["label"] == label and record["scenario"] == job["scenario"],
+                        "observation differs")
+                state, observation = "OBSERVATION_RETAINED", hashlib.sha256(raw).hexdigest()
+        result.append({"id": label, "status": state, "observation_sha256": observation})
+    return result
+
+
+def close_batch(root, db, row, pin):
+    """Retire an interrupted capture, retaining every claim and reservation."""
+    require(settings(db)["stopped"] and row["phase"] == "CAPTURE" and row["pin"] == pin
+            and row["state"] == "RECONCILE", "stop and identify an interrupted capture")
+    name = row["name"]
+    plan = root / "plans" / (name + ".json")
+    retained_file(plan, bounded_file(plan))
+    jobs = runpy.run_path(str(TRACK))["read_plan"](plan, pin)
+    members = {r[0] for r in db.execute("SELECT id FROM jobs WHERE batch=?", (name,))}
+    require(members == {j["id"] for j in jobs}, "queue membership differs")
+    decisions = dispositions(root, row, jobs)
+    db.execute("""CREATE TABLE IF NOT EXISTS closures(
+        batch TEXT PRIMARY KEY REFERENCES batches(name), pin TEXT NOT NULL,
+        attempt INTEGER NOT NULL, at INTEGER NOT NULL, decisions TEXT NOT NULL) STRICT""")
+    db.execute("INSERT INTO closures VALUES (?,?,?,?,?)",
+               (name, pin, row["attempt"], now(), json.dumps(decisions, sort_keys=True)))
+    db.execute("UPDATE batches SET state='CLOSED',held=1 WHERE name=?", (name,))
 
 
 def finish(root, db, row, result):
@@ -232,7 +359,7 @@ def execute(root, config, row, lock):
         capture = row["phase"] == "CAPTURE"
         plan, work = checked_plan(root, row, not capture or row["attempt"] > 1)
         if capture:
-            command = [TRACK, "run", "--work", work, "--plan", plan, "--plan-sha256", row["pin"]]
+            command = [BIN / "syneqis-track-a", "run", "--work", work, "--plan", plan, "--plan-sha256", row["pin"]]
         else:
             require(row["phase"] == "SYNC", "bad phase")
             destination = root / config["api_state"]
@@ -293,10 +420,15 @@ def report(db, name=None):
         if name:
             item["history"] = list(map(dict, db.execute(
                 "SELECT * FROM attempts WHERE batch=? ORDER BY rowid", (name,))))
-        if row["state"] in ("RECONCILE", "EXHAUSTED") or lag >= config["alert_after"]:
+        if row["state"] == "CLOSED":
+            record, = db.execute("SELECT * FROM closures WHERE batch=?", (row["name"],))
+            item["closure"] = dict(record, decisions=json.loads(record["decisions"]))
+        if row["state"] in ("RECONCILE", "EXHAUSTED", "CLOSED") or lag >= config["alert_after"]:
             alerts.append(row["name"])
         batches.append(item)
+    root = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
     return dict(stopped=bool(config["stopped"]), batches=batches, alerts=alerts,
+                recovery=budget_status(root, db),
                 partner_assessment="NOT_ASSESSED", authority_granted=False)
 
 
@@ -304,19 +436,21 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("init", "submit", "run", "status", "stop", "resume", "hold", "release", "reconcile"):
+    for action in ("init", "preflight", "submit", "run", "status", "stop", "resume",
+                   "hold", "release", "reconcile", "close"):
         cmd = commands.add_parser(action)
         cmd.add_argument("--queue", type=Path, required=True)
         if action == "init":
             cmd.add_argument("--api-state", type=Path)
             for key, (default, _) in LIMITS.items():
                 cmd.add_argument("--" + key.replace("_", "-"), type=int, default=default)
-        if action in ("submit", "status", "hold", "release", "reconcile"):
+        if action in ("submit", "status", "hold", "release", "reconcile", "close"):
             cmd.add_argument("--name", required=action != "status")
-        if action == "submit":
+        if action in ("preflight", "submit"):
             cmd.add_argument("--plan", type=Path, required=True)
+        if action == "submit":
             cmd.add_argument("--delay-seconds", type=int, default=0)
-        if action in ("submit", "reconcile"):
+        if action in ("preflight", "submit", "reconcile", "close"):
             cmd.add_argument("--plan-sha256", required=True)
         if action == "run":
             cmd.add_argument("--limit", type=int, default=8)
@@ -341,10 +475,12 @@ def main():
         elif args.action in ("stop", "resume"):
             with transaction(db):
                 db.execute("UPDATE settings SET stopped=?", (int(args.action == "stop"),))
-        elif args.action in ("hold", "release", "reconcile"):
+        elif args.action in ("hold", "release", "reconcile", "close"):
             with transaction(db):
                 row = batch(db, args.name)
-                if args.action == "reconcile":
+                if args.action == "close":
+                    close_batch(root, db, row, args.plan_sha256)
+                elif args.action == "reconcile":
                     require(row["state"] == "RECONCILE" and row["pin"] == args.plan_sha256
                             and row["attempt"] < settings(db)["max_attempts"], "cannot reconcile")
                     checked_plan(root, row, True)
@@ -353,6 +489,13 @@ def main():
                     require(row["state"] in ("READY", "RETRY"), "cannot change active or terminal batch")
                     db.execute("UPDATE batches SET held=? WHERE name=?", (int(args.action=="hold"),args.name))
         result = report(db, getattr(args, "name", None))
+        if args.action == "preflight":
+            raw = bounded_file(args.plan)
+            require(hashlib.sha256(raw).hexdigest() == args.plan_sha256, "plan digest mismatch")
+            jobs = runpy.run_path(str(TRACK))["read_plan"](args.plan, args.plan_sha256)
+            budget = recovery_budget(root, db, len(jobs))
+            result["proposal"] = dict(budget, jobs=len(jobs),
+                                      within_recovery_budget=all(v >= 0 for v in budget.values()))
     print(json.dumps(result, sort_keys=True))
     return 10 if args.action == "run" and result["alerts"] else 0
 

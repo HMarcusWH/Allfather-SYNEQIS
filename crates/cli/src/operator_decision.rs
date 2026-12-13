@@ -7,7 +7,7 @@ use syneqis_identity::local::adjudication::{
     Assessment, Command as Review, PinnedProposal, Recommendation, RecordKind,
 };
 use syneqis_identity::local::admission::{
-    Citation, EvidenceInput, EvidenceRestriction, MissionSpec, ProposalInput, ProposalProfile,
+    Citation, ConfigurationUse, EvidenceInput, EvidenceRestriction, MissionSpec, ProposalInput, ProposalProfile,
     RestrictionInput, MAX_EVIDENCE_BYTES,
 };
 use syneqis_identity::local::approval::{Action, Command as Approval, MAX_ACTION_BYTES};
@@ -32,7 +32,7 @@ const PAYLOAD_FLAGS: &[&str] = &["--db", "--request", "--request-sha256", "--pay
 const OPERATIONS: &[&str] = &[
     "REGISTER_AGENT", "DRAFT_CONTRACT", "TRANSITION_AGENT", "TRANSITION_CONTRACT",
     "CREATE_MISSION", "ACTIVATE_MISSION", "ATTACH_EVIDENCE", "RESTRICT_EVIDENCE",
-    "SUBMIT_PROPOSAL", "OPEN_COUNCIL", "ASSESS", "FREEZE_COUNCIL", "ARBITRATE",
+    "SUBMIT_PROPOSAL", "SUBMIT_CONFIGURED_PROPOSAL", "OPEN_COUNCIL", "ASSESS", "FREEZE_COUNCIL", "ARBITRATE",
     "PROPOSE_ARBITER_POLICY", "REQUEST_APPROVAL", "CONSUME_APPROVAL", "REVOKE_APPROVAL",
     "INSPECT_EVIDENCE", "INSPECT_PROPOSAL", "INSPECT_COUNCIL", "INSPECT_VERDICT", "VERIFY_HISTORY",
 ];
@@ -74,7 +74,7 @@ pub(super) fn run(args: &[String]) -> Outcome<CliReply> {
     if !OPERATIONS.contains(&operation) {
         return Err(fault(FaultCode::Unsupported));
     }
-    let needs_payload = matches!(operation, "ATTACH_EVIDENCE" | "SUBMIT_PROPOSAL"
+    let needs_payload = matches!(operation, "ATTACH_EVIDENCE" | "SUBMIT_PROPOSAL" | "SUBMIT_CONFIGURED_PROPOSAL"
         | "PROPOSE_ARBITER_POLICY" | "REQUEST_APPROVAL" | "CONSUME_APPROVAL" | "REVOKE_APPROVAL");
     if needs_payload != payload.is_some() {
         return Err(fault(FaultCode::BadArguments));
@@ -192,8 +192,11 @@ impl Request<'_> {
                     restriction,
                 })?)
             }
-            "SUBMIT_PROPOSAL" => {
-                exact(fields, &["proposal", "mission", "agent", "contract", "version", "profile", "payload_sha256", "citations"])?;
+            "SUBMIT_PROPOSAL" | "SUBMIT_CONFIGURED_PROPOSAL" => {
+                let mut keys = vec!["proposal", "mission", "agent", "contract", "version", "profile", "payload_sha256", "citations"];
+                let configured = operation == "SUBMIT_CONFIGURED_PROPOSAL";
+                if configured { keys.push("configuration_use"); }
+                exact(fields, &keys)?;
                 let (content, _) = self.read_payload("payload_sha256", MAX_ACTION_BYTES)?;
                 let Value::Array(citations) = field(fields, "citations")? else {
                     return Err(fault(FaultCode::Shape));
@@ -203,7 +206,7 @@ impl Request<'_> {
                 }
                 let records = citations.iter().map(citation).collect::<Outcome<Vec<_>>>()?;
                 let evidence = records.iter().map(|(reference, digest)| Citation { reference, digest }).collect::<Vec<_>>();
-                admission(authority.submit_proposal(secret, scope, &ProposalInput {
+                let input = ProposalInput {
                     id: &proposal(fields)?,
                     mission: &mission(fields)?,
                     agent: &agent(fields)?,
@@ -212,7 +215,29 @@ impl Request<'_> {
                     profile: profile(fields)?,
                     content: &content,
                     evidence: &evidence,
-                })?)
+                };
+                if configured {
+                    let usage = closed(field(fields, "configuration_use")?, &[
+                        "slot", "selection_sha256", "configuration_sha256", "prompt_sha256",
+                        "provider_sha256", "contract_schema_sha256",
+                    ])?;
+                    let configured = authority.submit_configured_proposal(secret, scope, &input, ConfigurationUse {
+                        slot: string(usage, "slot")?,
+                        selection: digest(usage, "selection_sha256")?,
+                        configuration: digest(usage, "configuration_sha256")?,
+                        prompt: digest(usage, "prompt_sha256")?,
+                        provider: digest(usage, "provider_sha256")?,
+                        schema: digest(usage, "contract_schema_sha256")?,
+                    })?;
+                    let basis = configured.proposal_basis.as_deref().map(RawDigest::of);
+                    let (Value::Object(mut receipt), accepted) = admission(configured)? else {
+                        return Err(fault(FaultCode::Shape));
+                    };
+                    receipt.insert("proposal_basis_sha256".into(), pin(basis));
+                    Ok((Value::Object(receipt), accepted))
+                } else {
+                    admission(authority.submit_proposal(secret, scope, &input)?)
+                }
             }
             "OPEN_COUNCIL" | "FREEZE_COUNCIL" => {
                 exact(fields, &["proposal", "proposal_sha256"])?;

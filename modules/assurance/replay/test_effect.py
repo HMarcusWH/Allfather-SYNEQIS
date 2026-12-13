@@ -70,6 +70,8 @@ class EffectObservation(unittest.TestCase):
                 self.assertEqual((obs["schema"], obs["state"], obs["effect_count"]),
                                  ("syneqis-effect-observation/v1", state, count))
                 self.assertEqual(obs["effect_sha256"], scenario["action_digest"] if count else None)
+                self.assertEqual(obs["configuration_status"], "UNBOUND")
+                self.assertIsNone(obs["configuration_use"])
                 for item in ("proposal", "verdict", "action"):
                     self.assertEqual(obs[item + "_sha256"], scenario[item + "_digest"])
                 self.assertEqual(obs["request_sha256"], scenario["cases"]["request"]["request_digest"])
@@ -79,6 +81,134 @@ class EffectObservation(unittest.TestCase):
                 self.assertEqual(obs["tip_sha256"], self.report["history"]["tip"])
         self.assertEqual(before, hashlib.sha256(self.path.read_bytes()).digest())
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def configured_fixture(self):
+        target = self.root / self._testMethodName
+        result = subprocess.run([BIN / "syneqis-cli", "adaptation-demo", "--out", target],
+                                capture_output=True, check=True, timeout=60)
+        report = json.loads(result.stdout)
+        path = target / "authority.sqlite3"
+        options = {"snapshot": path, "sequence": report["decision_sequence"],
+                   "tip-sha256": report["decision_tip_sha256"]}
+        return path, report["configured_requests"], options
+
+    def test_selection_applicability_after_rotation_and_rollback(self):
+        path, requests, options = self.configured_fixture()
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            selections = db.execute("""SELECT s.position,s.digest,c.version,c.configuration,c.prompt,
+                                      c.provider,c.contract_schema FROM adaptation_selections s
+                                      JOIN adaptation_candidates c ON s.candidate=c.digest
+                                      ORDER BY s.position""").fetchall()
+        self.assertEqual([row["version"] for row in selections], ["01", "02", "01"])
+        self.assertNotEqual(selections[0]["digest"], selections[2]["digest"])
+        for index, name in enumerate(("original", "updated", "restored")):
+            reply = self.observe(**options, **{"request-sha256": requests[name]})
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            observation = json.loads(reply.stdout)
+            self.assertEqual(observation["configuration_status"], "BOUND")
+            usage = observation["configuration_use"]
+            row = selections[index]
+            self.assertEqual(usage["slot"], "briefing")
+            self.assertEqual(usage["selection_sha256"], row["digest"].hex())
+            self.assertLess(row["position"], usage["use_position"])
+            if index + 1 < len(selections):
+                self.assertLess(usage["use_position"], selections[index + 1]["position"])
+            for key in ("configuration", "provider", "prompt", "contract_schema"):
+                self.assertEqual(usage[key + "_sha256"], hashlib.sha256(row[key]).hexdigest())
+
+    def test_configuration_corruption_blocks_observation(self):
+        path, requests, options = self.configured_fixture()
+        edits = [
+            ("adaptation_candidates", "UPDATE adaptation_candidates SET prompt=x'00' WHERE version='01'"),
+            ("adaptation_assessments", "UPDATE adaptation_assessments SET report=x'00'"),
+            ("adaptation_selections", "UPDATE adaptation_selections SET candidate=zeroblob(32)"),
+            ("adaptation_selections", "UPDATE adaptation_selections SET position=9000 WHERE predecessor IS NULL"),
+            ("adaptation_attempts", "UPDATE adaptation_attempts SET reason='REFUSED' WHERE command='APPLY'"),
+            ("authority_evaluations", "UPDATE authority_evaluations SET reason='DENIED' WHERE permission='adaptation.read'"),
+        ]
+        for index, (table, sql) in enumerate(edits):
+            with self.subTest(table=table, sql=sql):
+                damaged = self.root / f"damaged-configuration-{index}.sqlite3"
+                shutil.copyfile(path, damaged)
+                with closing(sqlite3.connect(damaged)) as db, db:
+                    db.execute(f'DROP TRIGGER IF EXISTS "{table}_no_update"')
+                    self.assertGreater(db.execute(sql).rowcount, 0)
+                self.refused(self.observe(**{**options, "snapshot": damaged, "request-sha256": requests["original"]}))
+
+    def test_submit_permission_alone_does_not_expose_selection_status(self):
+        path = self.root / "submit-only.sqlite"
+        shutil.copyfile(self.path, path)
+        cli = BIN / "syneqis-cli"
+        token = path.parent / "submit-only-token"
+        subprocess.run([cli, "authority-local", "issue-session", "--db", path, "--operator", "producer",
+                        "--ttl-seconds", "300", "--credential-out", token], capture_output=True, check=True, timeout=30)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            payload, raw = db.execute("SELECT content,envelope FROM decision_proposals "
+                                      "WHERE proposal_id='written'").fetchone()
+        envelope = json.loads(raw)
+        usage = {name + "_sha256": "0"*64 for name in ("selection", "configuration", "prompt", "provider", "contract_schema")}
+        arguments = dict(mission=envelope["mission"], agent=envelope["agent"], contract=envelope["contract"],
+                         version=1, citations=envelope["citations"], payload_sha256=envelope["content_sha256"],
+                         profile="RESEARCH_NOTE", proposal="configured", configuration_use=dict(usage, slot="briefing"))
+        request = wire(dict(schema="syneqis-operator-decision/v1", operation="SUBMIT_CONFIGURED_PROPOSAL",
+                            scope=SCOPE, arguments=arguments))
+        body, manifest = self.root / "submit-only-body", self.root / "submit-only-request"
+        body.write_bytes(payload)
+        manifest.write_bytes(request)
+        reply = subprocess.run([cli, "operator-decision", "--db", path, "--request", manifest,
+                                "--request-sha256", hashlib.sha256(request).hexdigest(), "--payload", body],
+                               input=token.read_bytes(), capture_output=True, timeout=30)
+        self.assertEqual(reply.returncode, 20, reply.stderr)
+        self.assertEqual(json.loads(reply.stdout)["receipt"]["reason"], "CONFIGURATION_READ_DENIED")
+
+    def test_configured_submission_retries_at_original_position(self):
+        path, requests, options = self.configured_fixture()
+        cli = BIN / "syneqis-cli"
+        token = path.parent / "credential"
+        subprocess.run([cli, "authority-local", "issue-session", "--db", path, "--operator", "producer",
+                        "--ttl-seconds", "300", "--credential-out", token], capture_output=True, check=True, timeout=30)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            payload, raw = db.execute("SELECT content,envelope FROM decision_proposals "
+                                      "WHERE proposal_id='note-original'").fetchone()
+            current = db.execute("SELECT digest FROM adaptation_selections ORDER BY position DESC LIMIT 1").fetchone()[0]
+        envelope = json.loads(raw)
+        usage = dict(envelope["configuration_use"])
+        del usage["use_position"], usage["schema"]
+        body = path.parent / "payload"
+        body.write_bytes(payload)
+
+        def submit(label, expected, **changes):
+            arguments = dict(mission=envelope["mission"], agent=envelope["agent"], contract=envelope["contract"],
+                             version=1, citations=envelope["citations"], payload_sha256=envelope["content_sha256"],
+                             profile="RESEARCH_NOTE", proposal=label, configuration_use={**usage, **changes})
+            request = wire(dict(schema="syneqis-operator-decision/v1", operation="SUBMIT_CONFIGURED_PROPOSAL",
+                                scope=SCOPE, arguments=arguments))
+            manifest = path.parent / "submit"
+            manifest.write_bytes(request)
+            reply = subprocess.run([cli, "operator-decision", "--db", path, "--request", manifest,
+                                    "--request-sha256", hashlib.sha256(request).hexdigest(), "--payload", body],
+                                   input=token.read_bytes(), capture_output=True, timeout=30)
+            self.assertEqual(reply.returncode, expected, reply.stderr)
+            return json.loads(reply.stdout)["receipt"]
+
+        retry = submit("note-original", 0)
+        self.assertEqual(retry["reason"], "ALREADY_RECORDED")
+        self.assertEqual(retry["sha256"], hashlib.sha256(raw).hexdigest())
+        reply = self.observe(**options, **{"request-sha256": requests["original"],
+                                           "proposal-basis-sha256": retry["proposal_basis_sha256"]})
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        # An old receipt cannot govern a new proposal, even after restoring
+        # the same candidate. The later receipt cannot replace the old one.
+        self.assertEqual(submit("new-note", 20)["reason"], "STALE_SELECTION")
+        self.assertEqual(submit("note-original", 20, selection_sha256=current.hex())["reason"], "STALE_SELECTION")
+        for key in ("configuration_sha256", "provider_sha256", "prompt_sha256", "contract_schema_sha256"):
+            rejected = submit("new-note", 20, selection_sha256=current.hex(), **{key: "0" * 64})
+            self.assertEqual(rejected["reason"], "CONTENT_PIN_MISMATCH")
+            self.assertIsNone(rejected["proposal_basis_sha256"])
+        accepted = submit("new-note", 0, selection_sha256=current.hex())
+        self.assertEqual(accepted["reason"], "PROPOSAL_SUBMITTED")
+        self.assertNotEqual(accepted["sha256"], retry["sha256"])
 
     def test_checkpoint_scope_and_unknown_request(self):
         tip = self.report["history"]["sequence"]

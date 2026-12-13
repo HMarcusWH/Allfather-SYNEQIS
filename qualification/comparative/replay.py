@@ -125,6 +125,9 @@ def verify_refusals(cli, directory, docs):
     refusal(cli, directory, docs, "protocol",
             lambda value: value["cases"][1].update(input_sha256=value["cases"][0]["input_sha256"]),
             "INPUT_FAMILY_SUBSTITUTION")
+    refusal(cli, directory, docs, "protocol",
+            lambda value: value["cases"].append(dict(value["cases"][1], case="held-missing-copy")),
+            "DUPLICATE_INPUT")
     refusal(cli, directory, docs, "expected", lambda value: value.update(protocol_sha256="7"*64),
             "PROTOCOL_PIN_MISMATCH")
 

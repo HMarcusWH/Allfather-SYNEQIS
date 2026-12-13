@@ -80,3 +80,36 @@ python3 -B ops/product/check_governance_recovery.py \
 ```
 
 The witness uses the installed producer, verifier, recipient CLI and governance CLI to create two admitted source versions and five linked governance events. It pauses its disposable writers while backing up all three SQLite stores and compares the closed backups with independent logical cuts. Main-file-only copies serve as adverse controls for the committed WAL data. A fresh P05 copy must reuse the exact two intake receipts. The archive retains the exact former I01 history and its authority observations. The installed I01 service refuses the relocated archive and still reads its originally bound history. The witness verifies both semantic reconstruction in a fresh ledger and an authorized custody transfer that retains exact event bytes and positions, then continues the native workflow. The section “Restore a local custody cut” in `share/syneqis/evidence-governance/README.md` in the archive or `product/evidence_governance/README.md` in the checkout describes the recovery command.
+
+## Retire a closed N10 review pair
+
+Use `syneqis-review-retire` for a synthetic P05 schema-2 inbox and its SYRV schema-4 ledger. It reads only the original canonical inbox path with its original device and inode. The matching ledger is the fixed sibling with suffix `.n10-review.sqlite3`. Keep both source files offline and under owner control. Quiesce every writer, checkpoint both databases through SQLite and close the connections. Any remaining journal, WAL or shared-memory sidecar blocks this operation. Obtain separate trusted SHA-256 values for the two closed files. Each file is limited to 128 MiB.
+
+```sh
+syneqis-review-retire preflight --closed --inbox "$INBOX" \
+  --inbox-sha256 "$INBOX_PIN" --review-sha256 "$REVIEW_PIN"
+```
+
+Preflight checks the original pairing, intake identities, acknowledgements, review ancestry, version selection, reliance events and withdrawal targets. It returns the ordered historical events, both file identities and a `cut_sha256`. Preserve earlier copies and failed observations. Reconcile the cut with the latest external history before deciding whether to retire it.
+
+The owner and receiving custodian must agree to historical custody. Keep their authenticated approval separately. Supply its JSON record with exactly these fields.
+
+| Field | Required value |
+| --- | --- |
+| `schema` | `syneqis-review-retirement-decision/v1` |
+| `action` | `ARCHIVE_ONLY` |
+| `cut_sha256` | The approved preflight digest |
+| `owner`, `custodian` | Distinct local identifiers with 1–48 lowercase letters, digits or hyphens, starting with a letter |
+| `custodian_policy_sha256` | The independently checked policy digest for the receiving custodian |
+
+```sh
+syneqis-review-retire archive --closed --inbox "$INBOX" \
+  --inbox-sha256 "$INBOX_PIN" --review-sha256 "$REVIEW_PIN" \
+  --decision "$DECISION" --decision-sha256 "$DECISION_PIN" \
+  --custodian-policy-sha256 "$CUSTODIAN_POLICY_PIN" --out "$ARCHIVE"
+syneqis-review-retire inspect --archive "$ARCHIVE" --receipt-sha256 "$RECEIPT_PIN"
+```
+
+Retain the printed receipt digest independently. The command publishes read-only snapshots, the approval record and a receipt containing both source and archive identities. The copies include sensitive authority and review history. Maintain private access. The inspection command can replay a byte-identical archive on another volume. It does not update the inbox binding or issue a current reliance decision.
+
+The external owner authenticates signers and the receiving policy. Digest matching alone cannot verify a signer's identity, detect a complete rollback to an older approved pair or take the original host offline. The original databases remain unchanged. Keep the former location retired through host controls. A new writable review service requires a separate authorized provisioning or migration procedure.

@@ -93,6 +93,18 @@ pub struct ProposalInput<'a> {
     pub content: &'a [u8],
     pub evidence: &'a [Citation<'a>],
 }
+/// Caller-held expectations for a configuration-dependent proposal. The
+/// authority assigns the use position, never the caller.
+#[derive(Clone, Copy)]
+pub struct ConfigurationUse<'a> {
+    pub slot: &'a str,
+    pub selection: RawDigest,
+    pub configuration: RawDigest,
+    pub prompt: RawDigest,
+    pub provider: RawDigest,
+    pub schema: RawDigest,
+}
+
 #[derive(Clone, Copy)]
 pub enum Command<'a> {
     CreateMission(MissionSpec<'a>),
@@ -100,6 +112,7 @@ pub enum Command<'a> {
     AttachEvidence(EvidenceInput<'a>),
     RestrictEvidence(RestrictionInput<'a>),
     SubmitProposal(ProposalInput<'a>),
+    SubmitConfigured(ProposalInput<'a>, ConfigurationUse<'a>),
 }
 pub const MAX_EVIDENCE_BYTES: usize = 1_048_576;
 pub const MAX_CITATIONS: usize = 16;
@@ -127,7 +140,7 @@ impl Command<'_> {
             Self::ActivateMission(m) => m,
             Self::AttachEvidence(e) => e.mission,
             Self::RestrictEvidence(e) => e.mission,
-            Self::SubmitProposal(p) => p.mission,
+            Self::SubmitProposal(p) | Self::SubmitConfigured(p, _) => p.mission,
         }
     }
     pub fn label(&self) -> &'static str {
@@ -136,11 +149,11 @@ impl Command<'_> {
             Self::ActivateMission(_) => "ACTIVATE_MISSION",
             Self::AttachEvidence(_) => "ATTACH_EVIDENCE",
             Self::RestrictEvidence(_) => "RESTRICT_EVIDENCE",
-            Self::SubmitProposal(_) => "SUBMIT_PROPOSAL",
+            Self::SubmitProposal(_) | Self::SubmitConfigured(_, _) => "SUBMIT_PROPOSAL",
         }
     }
     pub fn proposal_id(&self) -> Option<&ProposalId> {
-        if let Self::SubmitProposal(p) = self {
+        if let Self::SubmitProposal(p) | Self::SubmitConfigured(p, _) = self {
             Some(p.id)
         } else {
             None
@@ -148,6 +161,10 @@ impl Command<'_> {
     }
     /// Bound work before hashing bytes or serializing the attempt.
     pub fn validate(&self) -> Outcome<()> {
+        if let Self::SubmitConfigured(_, basis) = self {
+            use syneqis_wire::{Id, ValidatedText};
+            Id::try_from_text(basis.slot)?;
+        }
         match self {
             Self::CreateMission(m) => {
                 if m.objective.len() > MAX_OBJECTIVE_BYTES {
@@ -165,7 +182,7 @@ impl Command<'_> {
                     return Err(fault(FaultCode::BadArguments));
                 }
             }
-            Self::SubmitProposal(p) => {
+            Self::SubmitProposal(p) | Self::SubmitConfigured(p, _) => {
                 if p.content.len() > MAX_PROPOSAL_BYTES || p.evidence.len() > MAX_CITATIONS {
                     return Err(fault(FaultCode::Limit));
                 }
@@ -182,6 +199,7 @@ impl Command<'_> {
         &self,
         scope: &ProductScope,
         actor: Option<&OperatorId>,
+        position: i64,
     ) -> Outcome<Vec<u8>> {
         self.validate()?;
         let mut fields = BTreeMap::from([
@@ -206,6 +224,19 @@ impl Command<'_> {
             ),
             ("mission".to_owned(), text(self.mission().as_str())),
         ]);
+        if let Self::SubmitConfigured(_, basis) = self {
+            fields.insert("schema".into(), text("syneqis-decision-command/v2"));
+            fields.insert("configuration_use".into(), Value::Object(BTreeMap::from([
+                ("schema".into(), text("syneqis-configuration-use/v1")),
+                ("slot".into(), text(basis.slot)),
+                ("use_position".into(), Value::Integer(position)),
+                ("selection_sha256".into(), hex(&basis.selection)),
+                ("configuration_sha256".into(), hex(&basis.configuration)),
+                ("prompt_sha256".into(), hex(&basis.prompt)),
+                ("provider_sha256".into(), hex(&basis.provider)),
+                ("contract_schema_sha256".into(), hex(&basis.schema)),
+            ])));
+        }
         let pairs = match self {
             Self::CreateMission(m) => vec![
                 (
@@ -228,7 +259,7 @@ impl Command<'_> {
                 ("expected_sha256", hex(e.digest)),
                 ("restriction", text(e.restriction.label())),
             ],
-            Self::SubmitProposal(p) => {
+            Self::SubmitProposal(p) | Self::SubmitConfigured(p, _) => {
                 let mut citations = Vec::with_capacity(p.evidence.len());
                 for citation in p.evidence {
                     citations.push(Value::Object(BTreeMap::from([

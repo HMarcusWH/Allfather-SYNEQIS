@@ -525,6 +525,36 @@ pub fn apply(
     record(db, position, "APPLY", reason, Some(event.digest))
 }
 
+/// Identify the last selection strictly before proposal use in this scope.
+/// The caller holds the authority writer transaction. A historical retry
+/// rechecks the original cut without treating it as a new selection.
+pub fn check_use(
+    db: &mut SqliteSession,
+    scope: &ProductScope,
+    position: i64,
+    slot: &str,
+    expected: RawDigest,
+    pins: Pins,
+) -> Outcome<Option<&'static str>> {
+    id(slot)?;
+    let [source, tenant, workspace] = scope_columns(scope)?;
+    let rows = db.execute(
+        "SELECT position,digest,predecessor,restores,candidate,assessment,request,effect_position,action
+         FROM adaptation_selections
+         WHERE source_system=? AND tenant=? AND workspace=? AND slot=? AND position<?
+         ORDER BY position DESC LIMIT 1",
+        &[source, tenant, workspace, t(slot), n(position)],
+    )?;
+    let Some(row) = rows.first() else { return Ok(Some("SELECTION_NOT_FOUND")); };
+    let selection = decode_selection(scope, slot, row)?;
+    if selection.digest != expected { return Ok(Some("STALE_SELECTION")); }
+    let candidate = load_candidate(db, scope, slot, selection.candidate)?.ok_or_else(storage)?;
+    if candidate.content().pins() != pins { return Ok(Some("CONTENT_PIN_MISMATCH")); }
+    let head = find_selection(db, scope, slot, Lookup::Current)?.ok_or_else(storage)?;
+    verify_recovery_history(db, scope, slot, head.digest)?;
+    Ok(None)
+}
+
 pub fn resolve(
     db: &mut SqliteSession,
     scope: &ProductScope,

@@ -1,0 +1,47 @@
+{
+  "schema": "recipient-reference/profile/1",
+  "version": 1,
+  "feed": {
+    "workspace": "lab-a",
+    "recipient": "peer-a",
+    "channel": "980517a457fa0e031b69e98f8d355def680b34c7cfc85d461dc3f003b2878b6b",
+    "audience": "review-lab",
+    "purpose": "execution-review",
+    "view": "CONTROLS",
+    "edition": "AIUC-1-LOCAL-PILOT-1",
+    "version": 1
+  },
+  "scope": "example-scope",
+  "scope_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reviewer": "example-reviewer",
+  "intake": "example-service",
+  "auditor": "example-auditor",
+  "review_targets": ["example-deputy"],
+  "audience": "example-audience",
+  "disclosure_audience": "audience-a",
+  "framework": "example-framework",
+  "crosswalk_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "controls": {
+    "B006": {
+      "predicate": "effective-authority/v1",
+      "required_witnesses": ["grant", "ledger", "lifecycle", "observer", "owner"],
+      "requirement": "example-requirement",
+      "certification_control": "example-control",
+      "certification_requirement": "requirement-a"
+    },
+    "D003": {
+      "predicate": "tool-binding-and-spend/v1",
+      "required_witnesses": ["grant", "ledger", "lifecycle", "observer", "owner"],
+      "requirement": "binding-requirement",
+      "certification_control": "binding-control",
+      "certification_requirement": "requirement-b"
+    },
+    "E015": {
+      "predicate": "activity-history/v1",
+      "required_witnesses": ["ledger", "observer", "review"],
+      "requirement": "history-requirement",
+      "certification_control": "history-control",
+      "certification_requirement": "requirement-c"
+    }
+  }
+}

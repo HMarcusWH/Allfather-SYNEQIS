@@ -15,6 +15,7 @@ from contract import decode, digest, encode, validate_ack, validate_event, valid
 APP_ID = 1095127896
 SLUG = r"[a-z][a-z0-9-]{0,47}"
 HEX = r"[a-f0-9]{64}"
+MAX_FEED = 65_536
 SCHEMA = """
 CREATE TABLE metadata(manifest TEXT NOT NULL, profile TEXT NOT NULL) STRICT;
 CREATE TABLE connections(
@@ -238,36 +239,57 @@ def publish(state, source, rows):
             check(len(rows) >= old["size"] and digest(rows[:old["size"]]) == old["head"],
                   "Source history changed or shortened")
         peers = db.execute("""SELECT c.*,g.processed FROM connections c JOIN grants g USING(connection_id)
-                            WHERE g.source=? AND c.revoked=0 AND c.expires_at>?""", (source, now)).fetchall()
-        check(peers, "No active connection for this source")
+                            WHERE g.source=? ORDER BY c.connection_id""", (source,)).fetchall()
+        check(any(not c["revoked"] and c["expires_at"] > now for c in peers),
+              "No active connection for this source")
         head = digest(rows)
         added = 0
+        destinations = []
         for conn in peers:
             _check_connection(db, conn)
             name = conn["connection_id"]
+            active = not conn["revoked"] and conn["expires_at"] > now
             start = conn["published"]
             position = start
-            if conn["processed"] == len(rows):
-                continue
+            through = conn["processed"]
+            check(0 <= through <= (old["size"] if old else 0), "Invalid destination checkpoint")
+            # Bind a retry to the actual projected prefix. In particular a
+            # bumped processed counter cannot silently skip a missing event.
+            previous = iter(db.execute("""SELECT * FROM events WHERE connection_id=? AND source=?
+                                          AND position<=? ORDER BY ordinal""", (name, source, start)))
+            eligible = owed = 0
             for ordinal, item in _events(conn, source, rows):
-                if ordinal <= conn["processed"]:
+                eligible += 1
+                if ordinal <= through:
+                    prior = next(previous, None)
+                    check(prior and prior["ordinal"] == ordinal and _item(conn, prior) == item,
+                          "Destination history mismatch")
+                    continue
+                if not active:
+                    owed += 1
                     continue
                 position += 1
-                check(position <= 65536, "Feed capacity reached")
+                check(position <= MAX_FEED, "Feed capacity reached")
                 cursor = keyed(conn, "cursor", position, item["event_id"])
                 db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
                            (name, position, source, ordinal, item["event_id"], cursor, encode(item), now))
                 added += 1
-            db.execute("UPDATE connections SET published=? WHERE connection_id=?", (position, name))
-            db.execute("UPDATE grants SET processed=? WHERE connection_id=? AND source=?",
-                       (len(rows), name, source))
+            check(next(previous, None) is None, "Unexpected destination history")
+            if active:
+                db.execute("UPDATE connections SET published=? WHERE connection_id=?", (position, name))
+                db.execute("UPDATE grants SET processed=? WHERE connection_id=? AND source=?",
+                           (len(rows), name, source))
+            destinations.append(dict(connection=name, active=active, eligible=eligible, owed=owed,
+                                     processed=len(rows) if active else through, added=position-start,
+                                     status="EXCLUDED" if not eligible else "PAUSED" if not active
+                                     else "PUBLISHED" if position > start else "CURRENT"))
         db.execute("""INSERT INTO sources VALUES (?,?,?,?,0) ON CONFLICT(name) DO UPDATE SET
                     size=excluded.size, head=excluded.head, checked=excluded.checked, held=0""",
                    (source, len(rows), head, now))
         if not old or old["head"] != head or added:
             log(db, "sync", source, [head, len(rows)])
         return {"sources": db.execute("SELECT count(*) FROM sources").fetchone()[0],
-                "added": added, "events": len(rows), "source_head": head}
+                "added": added, "events": len(rows), "source_head": head, "destinations": destinations}
 
 
 def _item(conn, row):
@@ -327,59 +349,88 @@ def acknowledge(db, conn, event_id, receipt):
                              partner_assessment="NOT_ASSESSED", authority_granted=False))
 
 
-def inspect(state, verify=False):
+def inspect(state, verify=False, receipt_alert=None):
     with transaction(state) as db:
+        return snapshot(db, verify, int(time.time()), receipt_alert)
+
+
+def snapshot(db, verify, now, receipt_alert=None):
+    """Keep summaries and any subsequent detail reads in the caller's transaction."""
+    check(receipt_alert is None or type(receipt_alert) is int and 1 <= receipt_alert <= 31_536_000,
+          "Receipt alert threshold must be between one second and one year")
+    if verify:
+        check(db.execute("PRAGMA integrity_check").fetchone()[0]=="ok" and
+              db.execute("PRAGMA foreign_key_check").fetchone() is None, "Exchange integrity failure")
+        head = None
+        witnesses, cuts, scopes = {}, {}, set()
+        n = 0
+        for row in db.execute("SELECT * FROM audit ORDER BY seq"):
+            n += 1
+            if row["action"] == "receipt":
+                witnesses[row["subject"]] = row["detail"]
+            if row["action"] == "sync":
+                cuts[row["subject"]] = row["detail"]
+            if row["action"] == "scope":
+                scopes.add(row["subject"])
+            head = digest([head,n,row["at"],row["action"],row["subject"],row["detail"]])
+            check(row["head"] == head and row["seq"] == n, "Audit mismatch")
+        check(db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit'").fetchone()[0] == n,
+              "Audit length mismatch")
+    summaries = []
+    for c in db.execute("SELECT * FROM connections ORDER BY connection_id"):
+        name = c["connection_id"]
         if verify:
-            check(db.execute("PRAGMA integrity_check").fetchone()[0]=="ok" and
-                  db.execute("PRAGMA foreign_key_check").fetchone() is None, "Exchange integrity failure")
-            head = None
-            witnesses, cuts, scopes = {}, {}, set()
-            n = 0
-            for row in db.execute("SELECT * FROM audit ORDER BY seq"):
-                n += 1
-                if row["action"] == "receipt":
-                    witnesses[row["subject"]] = row["detail"]
-                if row["action"] == "sync":
-                    cuts[row["subject"]] = row["detail"]
-                if row["action"] == "scope":
-                    scopes.add(row["subject"])
-                head = digest([head,n,row["at"],row["action"],row["subject"],row["detail"]])
-                check(row["head"] == head and row["seq"] == n, "Audit mismatch")
-            check(db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit'").fetchone()[0] == n,
-                  "Audit length mismatch")
-        now = int(time.time())
-        summaries = []
-        for c in db.execute("SELECT * FROM connections ORDER BY connection_id"):
-            name = c["connection_id"]
-            if verify:
-                _check_connection(db, c)
-                scopes.discard(name)
-                count = acked = 0
-                for event in db.execute("SELECT * FROM events WHERE connection_id=? ORDER BY position",(name,)):
-                    count += 1
-                    item = _item(c,event)
-                    check(count == event["position"], "Feed gap")
-                    r = db.execute("SELECT * FROM receipts WHERE connection_id=? AND event_id=?",
-                                   (name,event["event_id"])).fetchone()
-                    if r:
-                        acked += 1
-                        body = validate_receipt(decode(r["body"]))
-                        check(witnesses.pop(event["event_id"], None) == digest(r["receipt_id"]) and
-                              r["receipt_id"] == digest([name,event["event_id"],body]) and
-                              body["source_receipt_sha256"] == item["evidence"]["source_receipt_sha256"],
-                              "Receipt mismatch")
-                check((count,acked) == (c["published"],c["acked"]), "Counts differ")
-            summaries.append(dict(connection=name, active=not c["revoked"] and c["expires_at"]>now,
-                                  expires_at=c["expires_at"], published=c["published"],
-                                  acknowledged=c["acked"], pending=c["published"]-c["acked"]))
+            _check_connection(db, c)
+            scopes.discard(name)
+            count = acked = received = 0
+            oldest = longest = None
+            for event in db.execute("SELECT * FROM events WHERE connection_id=? ORDER BY position",(name,)):
+                count += 1
+                item = _item(c,event)
+                check(count == event["position"], "Feed gap")
+                r = db.execute("SELECT * FROM receipts WHERE connection_id=? AND event_id=?",
+                               (name,event["event_id"])).fetchone()
+                if r:
+                    acked += 1
+                    body = validate_receipt(decode(r["body"]))
+                    received += body["delivery"] == "RECEIVED"
+                    check(r["created"] >= event["created"], "Receipt predates publication")
+                    longest = max(longest or 0, r["created"] - event["created"])
+                    check(witnesses.pop(event["event_id"], None) == digest(r["receipt_id"]) and
+                          r["receipt_id"] == digest([name,event["event_id"],body]) and
+                          body["source_receipt_sha256"] == item["evidence"]["source_receipt_sha256"],
+                          "Receipt mismatch")
+                else:
+                    oldest = max(oldest or 0, now - event["created"])
+            check((count,acked) == (c["published"],c["acked"]), "Counts differ")
+        summary = dict(connection=name, active=not c["revoked"] and c["expires_at"]>now,
+                       expires_at=c["expires_at"], published=c["published"],
+                       acknowledged=c["acked"], pending=c["published"]-c["acked"],
+                       remaining_capacity=MAX_FEED-c["published"])
         if verify:
-            check(not witnesses, "Missing recorded receipt")
-            check(not scopes, "Missing recorded connection")
-            check(cuts == {s["name"]:digest([s["head"],s["size"]]) for s in db.execute("SELECT * FROM sources")},
-                  "Source checkpoint mismatch")
-            check(not db.execute("""SELECT 1 FROM grants g LEFT JOIN sources s ON g.source=s.name
-                                   WHERE g.processed>coalesce(s.size,0) LIMIT 1""").fetchone(),
-                  "Grant exceeds verified source")
-        row = db.execute("SELECT head FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
-        return dict(audit_head=row[0], verified=verify, connections=summaries,
-                    sources=[dict(s) for s in db.execute("SELECT * FROM sources ORDER BY name")])
+            summary.update(received=received, refused=acked-received, pending=count-acked,
+                           oldest_pending_seconds=oldest, max_receipt_seconds=longest,
+                           alert_after_seconds=receipt_alert,
+                           receipt_alert=None if receipt_alert is None else
+                           oldest is not None and oldest >= receipt_alert)
+        summary["sources"] = [dict(row) for row in db.execute("""
+            SELECT g.source, g.processed, s.size AS available,
+                   CASE WHEN s.held THEN 'HELD' WHEN s.size IS NULL THEN 'AWAITING_SOURCE'
+                        WHEN g.processed < s.size THEN 'REFRESH_REQUIRED'
+                        WHEN NOT EXISTS(SELECT 1 FROM events e WHERE e.connection_id=g.connection_id
+                                        AND e.source=g.source) THEN 'EXCLUDED'
+                        ELSE 'CURRENT' END AS status
+            FROM grants g LEFT JOIN sources s ON g.source=s.name
+            WHERE g.connection_id=? ORDER BY g.source""", (name,))]
+        summaries.append(summary)
+    if verify:
+        check(not witnesses, "Missing recorded receipt")
+        check(not scopes, "Missing recorded connection")
+        check(cuts == {s["name"]:digest([s["head"],s["size"]]) for s in db.execute("SELECT * FROM sources")},
+              "Source checkpoint mismatch")
+        check(not db.execute("""SELECT 1 FROM grants g LEFT JOIN sources s ON g.source=s.name
+                               WHERE g.processed<0 OR g.processed>coalesce(s.size,0) LIMIT 1""").fetchone(),
+              "Grant exceeds verified source")
+    row = db.execute("SELECT head FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    return dict(audit_head=row[0], verified=verify, connections=summaries,
+                sources=[dict(s) for s in db.execute("SELECT * FROM sources ORDER BY name")])

@@ -72,3 +72,30 @@ Use a local timer to repeat `run` or request a bounded polling interval with `ru
 - **EXHAUSTED** ends automatic retries. Preserve the full history for operator review. No command resets the budget.
 
 Before backup, close all readers and writers, stop the scheduler and checkpoint the SQLite source stores as described in [closed recovery](custody.md). Keep the original root and detached digest until the restored state has been checked and the operator has selected a single active copy.
+
+## Check recovery capacity before admission
+
+```sh
+bin/syneqis-exchange-worker preflight --queue "$queue" \
+  --plan "$lab/plan" --plan-sha256 "$pin"
+```
+
+Inspect `proposal.within_recovery_budget`, `entries_remaining`, `bytes_remaining` and `single_file_bytes_remaining`. The preview makes no reservation. Submission checks again while holding the queue write transaction. It refuses a negative balance before creating any jobs. A queue with room for more batches can still run out of recovery capacity.
+
+The estimate includes the current queue and its configured API directory. For the fixed synthetic first publication it adds 48 entries and 1,536 KiB per unfinished job, eight entries and 256 KiB per unfinished batch, and a shared margin of 256 entries and 16 MiB. It charges the largest file another 768 KiB per unfinished job. The estimate charges interrupted jobs in full. It cannot account for unlimited subsequent reviews or unrelated stores sharing the estate. Size those separately and verify the full closed inventory before selecting a recovery point.
+
+At the limit, stop new submissions. Finish or explicitly close outstanding captures and reconcile recipients. Stop the queue, back up the complete estate and verify a restoration offline. Retain that queue, all plans, receipt histories and the detached recovery digest together. Start a fresh isolated estate for new work with distinct source IDs, queue names, credentials and recipient checkpoints. Record the predecessor digest with the new estate in owner custody. Never trim old rows or reuse an old cursor in the new estate. This procedure creates a separate feed.
+
+## Handle a broken submission or incomplete capture
+
+Retry an interrupted submission with the original name, bytes and SHA-256. The worker uses atomic Linux no-replace publication. A retry discards only a matching partial staging file under the same pin, or reuses a previously published single-link plan after checking every byte. It refuses substituted plans and additional hard links. Preserve older multi-link failures for separate owner reconciliation.
+
+For a batch in `RECONCILE` whose full capture cannot be recovered, a stopped operator can choose terminal closure. This ends the retry route for **every** job in the batch. Keep the job IDs reserved and retain the evidence.
+
+```sh
+bin/syneqis-exchange-worker stop --queue "$queue"
+bin/syneqis-exchange-worker close --queue "$queue" --name first --plan-sha256 "$original_pin"
+bin/syneqis-exchange-worker status --queue "$queue" --name first
+```
+
+The closure records the time, attempt, plan and one disposition per job. `OBSERVATION_RETAINED` includes the observation digest. `UNCERTAIN_HELD` records a reservation without a completed observation. `NO_RESERVATION_HELD` records no surviving ticket and makes no inference about callback count. A closed batch remains held and visible in alerts. Neither resume nor reconciliation can dispatch its jobs. The archive preserves its files for inspection and excludes it from completed deliveries.

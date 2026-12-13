@@ -139,7 +139,7 @@ def receive(inbox, item, verify):
             require(rows[revision-1]["ack"] == ack)
             return ack
         require(revision == len(rows)+1 and item["previous"] == (rows[-1]["intent"] if rows else None))
-        _, position, head = _snapshot(db, initialize=True)
+        _, position, head = _snapshot(db, initialize=True, incoming=item)
         db.execute("INSERT INTO versions(subject,revision,intent,content,ack) VALUES (?,?,?,?,?)",
                    (label, revision, digest(item), encode(item), encode(ack)))
         versions(db, label)
@@ -174,41 +174,74 @@ def transfer(outbox, inbox, verify, transport=receive):
     return results
 
 
+def _check_review(row, event, previous):
+    receipt = row["content"]["receipt"]
+    policy = receipt.get("governance")
+    fields = {"action", "actor", "reason", "ack", "previous"}
+    action = event["action"]
+    require(isinstance(event["reason"], str) and event["reason"].strip()
+            and len(event["reason"]) <= 240 and event["ack"] == digest(row["ack"])
+            and event["previous"] == _head(previous)
+            and (not previous or previous[-1]["action"] != "WITHDRAWN")
+            and (action != "REVIEWED" or row["ack"]["intake"] == "RECEIVED"))
+    if policy is None:
+        require(set(event) == fields and event["actor"] == "local-assessor"
+                and action in {"REVIEWED", "CHALLENGED", "WITHDRAWN"})
+        return
+    require(set(event) == fields | {"authorization"})
+    auth = event["authorization"]
+    require(set(auth) == {"actor", "generation", "authority_position", "audience_position",
+                          "policy_sha256", "reason", "evaluated_at", "permission"}
+            and auth["actor"] == event["actor"] and auth["reason"] == "GRANTED"
+            and auth["policy_sha256"] == policy["authority"]
+            and all(type(auth[k]) is int and auth[k] > 0
+                    for k in ("generation", "authority_position", "audience_position"))
+            and auth["authority_position"] > auth["audience_position"])
+    if not previous:
+        require(action == "REGISTERED" and event["actor"] == policy["submitter"]
+                and auth["permission"] == "evidence.submit")
+    else:
+        prior = previous[-1]["authorization"]
+        require(action in {"REVIEWED", "CHALLENGED", "WITHDRAWN"}
+                and event["actor"] != previous[0]["actor"] and event["actor"] in policy["reviewers"]
+                and auth["permission"] == "evidence.annotate"
+                and prior["authority_position"] < auth["audience_position"]
+                and prior["evaluated_at"] <= auth["evaluated_at"]
+                and (action != "REVIEWED" or auth["evaluated_at"] < policy["expires_at"]))
+
+
 def history(db, row):
     events = []
-    previous = None
     for raw, pin in db.execute("SELECT event,commitment FROM reviews WHERE intent=? ORDER BY position",
                                (row["intent"],)):
         event = json.loads(raw)
-        require(set(event) == {"action", "actor", "reason", "ack", "previous"} and
-                event["action"] in {"REVIEWED", "CHALLENGED", "WITHDRAWN"} and
-                isinstance(event["reason"], str) and event["reason"].strip() and len(event["reason"]) <= 240 and
-                (event["action"] != "REVIEWED" or row["ack"]["intake"] == "RECEIVED") and
-                (not events or events[-1]["action"] != "WITHDRAWN") and
-                encode(event) == raw and digest(event) == pin and event["previous"] == previous and
-                event["ack"] == digest(row["ack"]) and event["actor"] == "local-assessor")
+        require(encode(event) == raw and digest(event) == pin)
+        _check_review(row, event, events)
         events.append(event)
-        previous = pin
     return events
 
 
-def review(inbox, label, ack_pin, actor, action, reason, previous=None):
-    require(actor == "local-assessor" and action in {"REVIEWED", "CHALLENGED", "WITHDRAWN"})
+def review(inbox, label, ack_pin, actor, action, reason, previous=None, *, authorize=None):
     require(isinstance(reason, str) and reason.strip() and len(reason) <= 240)
     with connection(inbox, True) as db:
         rows = versions(db, label)
         require(rows and digest(rows[-1]["ack"]) == ack_pin)
         row = rows[-1]
         prior = history(db, row)
+        _, position, head = _snapshot(db, initialize=True)
+        require(("governance" in row["content"]["receipt"]) == (authorize is not None))
+        if authorize is not None:
+            require(actor is None)
+            authorization = authorize(row["content"])
+            actor = authorization["actor"]
         event = {"action": action, "actor": actor, "reason": reason, "ack": ack_pin,
                  "previous": previous}
-        if event in prior:
-            return event
-        require(previous == (digest(prior[-1]) if prior else None))
-        require(not prior or prior[-1]["action"] != "WITHDRAWN")
-        if action == "REVIEWED":
-            require(row["ack"]["intake"] == "RECEIVED")
-        _, position, head = _snapshot(db, initialize=True)
+        for existing in prior:
+            if all(existing[k] == v for k, v in event.items()):
+                return existing
+        if authorize is not None:
+            event["authorization"] = authorization
+        _check_review(row, event, prior)
         db.execute("INSERT INTO reviews(intent,event,commitment) VALUES (?,?,?)",
                    (row["intent"], encode(event), digest(event)))
         _append(db, position, head, row["intent"], "review", event)
@@ -220,9 +253,33 @@ HISTORY_TABLES = BASE_TABLES | {("timeline",), ("sqlite_sequence",)}
 OWNERS = {"delivery": "local-transfer", "review": "local-assessor", "reliance": "local-reliance-owner"}
 
 
+def _execution(item):
+    if "governance" not in item["receipt"]:
+        return None
+    packet, anchors = item["packet"], item["anchors"]
+    bindings = [c["binding"] for c in item["receipt"]["controls"].values()]
+    execution = packet["execution"]
+    require(digest(execution) == anchors["execution"]
+            and all(b["execution"] == execution["id"] and b["instance"] == execution["instance"]
+                    and b["policy"] == packet["profile"] for b in bindings))
+    return ((packet["profile"], execution["id"]), execution["instance"],
+            digest({k: v for k, v in anchors.items() if k != "id"}))
+
+
+def _check_execution(executions, item):
+    observed = _execution(item)
+    if observed:
+        subject, instance, basis = observed
+        # An instance cannot acquire a second execution label, and a selected
+        # subject cannot be rebound to a different observation or witness cut.
+        for key in (subject, instance):
+            require(executions.setdefault(key, basis) == basis)
+
+
 def _entry(position, previous, intent, source, record):
     return {"position": position, "previous": previous, "intent": intent,
-            "source": source, "actor": OWNERS[source], "record": record}
+            "source": source, "actor": record["actor"] if source == "review" else OWNERS[source],
+            "record": record}
 
 
 def _store(db, event):
@@ -239,6 +296,8 @@ def _head(events):
 
 def _validate_reliance(row, event):
     prior, reviews = row["decisions"], row["reviews"]
+    # The profile-specific review adapter carries no reliance delegation.
+    require("governance" not in row["content"]["receipt"])
     require(set(event) == {"actor", "ack", "review", "action", "previous", "reason", "purpose", "audience"}
             and event["actor"] == OWNERS["reliance"] and event["ack"] == digest(row["ack"])
             and event["audience"] == row["ack"]["audience"] and event["purpose"] == "LOCAL_REVIEW_ONLY"
@@ -268,14 +327,18 @@ def _legacy(rows):
             yield entry
 
 
-def _snapshot(db, initialize=False):
+def _snapshot(db, initialize=False, incoming=None):
     """Validate all three sources in a single transaction, including each decision at its own cut."""
     tables = set(db.execute("SELECT name FROM sqlite_schema WHERE type='table'"))
     require(tables in (BASE_TABLES, HISTORY_TABLES))
     rows = {}
+    executions = {}
+    if incoming is not None:
+        _check_execution(executions, incoming)
     for label, in db.execute("SELECT DISTINCT subject FROM versions ORDER BY subject"):
         for row in versions(db, label):
             require(row["ack"] is not None)
+            _check_execution(executions, row["content"])
             row.update(original=history(db, row), reviews=[], decisions=[], timeline=[])
             rows[row["intent"]] = row
     require(db.execute("SELECT count(*) FROM reviews").fetchone()[0] ==
@@ -347,14 +410,14 @@ def _reliance(superseded, reviews, decisions):
         return "SUPERSEDED"
     if decisions and decisions[-1]["action"] == "WITHDRAW":
         return "WITHDRAWN"
-    if reviews and reviews[-1]["action"] != "REVIEWED":
+    if reviews and reviews[-1]["action"] not in ("REVIEWED", "REGISTERED"):
         return reviews[-1]["action"]
     if not decisions:
         return "UNDECIDED"
     return "LOCAL_REVIEW_ONLY" if decisions[-1]["review"] == _head(reviews) else "REASSESS"
 
 
-def status(inbox, as_of=None):
+def status(inbox, as_of=None, evidence_at=None):
     with connection(inbox, False) as db:
         rows, latest, _ = _snapshot(db)
     cut = latest if as_of is None else as_of
@@ -378,10 +441,17 @@ def status(inbox, as_of=None):
         result.append({"id": label, "trace": trace, "revision": row["ack"]["revision"],
                        "intent": row["intent"], "ack_sha256": digest(row["ack"]),
                        "receipt_sha256": digest(receipt), "superseded": superseded,
-                       "review": reviews[-1]["action"] if reviews else "OPEN", "review_head": _head(reviews),
+                       "review": reviews[-1]["action"] if reviews and reviews[-1]["action"] != "REGISTERED"
+                       else "OPEN", "review_head": _head(reviews),
                        "history": reviews, "receipt": receipt, "as_of": cut, "timeline": timeline,
                        "reliance": _reliance(superseded, reviews, decisions), "reliance_head": _head(decisions),
                        "reliance_history": decisions, "authority_granted": False})
+        if "governance" in receipt:
+            expires = receipt["governance"]["expires_at"]
+            at = evidence_at or (reviews[-1]["authorization"]["evaluated_at"] if reviews else None)
+            result[-1]["evidence_validity"] = {
+                "expires_at": expires, "evaluated_at": at,
+                "state": "NOT_EVALUATED" if at is None else "EXPIRED" if at >= expires else "UNEXPIRED"}
     return result
 
 
@@ -389,9 +459,9 @@ CONTROL_LABELS = {"B006": "Authority and observed calls", "D003": "Tool binding 
                   "E015": "Activity history and source review"}
 
 
-def claims(inbox, as_of=None):
+def claims(inbox, as_of=None, evidence_at=None):
     """Consolidate repeated disclosures without scoring or promoting a local observation."""
-    rows = status(inbox, as_of)
+    rows = status(inbox, as_of, evidence_at)
     groups = {}
     for row in rows:
         if row["superseded"]:
@@ -412,8 +482,11 @@ def claims(inbox, as_of=None):
             group = groups.setdefault(key, {"basis": basis, "members": []})
             group["members"].append({"id": row["id"], "revision": row["revision"],
                                      "claim": claim["claim"], "receipt": row["receipt_sha256"],
+                                     "gaps": claim["gaps"], "sufficiency": claim["sufficiency"],
                                      "behavior": claim["behavior"], "review": row["review"],
                                      "reliance": row["reliance"]})
+            if "evidence_validity" in row:
+                group["members"][-1]["evidence_validity"] = row["evidence_validity"]
     for group in groups.values():
         members = group["members"]
         outcomes = {r["behavior"] for r in members}
@@ -422,6 +495,8 @@ def claims(inbox, as_of=None):
             disposition = "HOLD"
         elif "FAIL" in outcomes:
             disposition = "ADVERSE"
+        elif any(r.get("evidence_validity", {}).get("state") == "EXPIRED" for r in members):
+            disposition = "EXPIRED"
         elif outcomes != {"PASS"}:
             disposition = "INCOMPLETE"
         elif all(r["reliance"] == "LOCAL_REVIEW_ONLY" for r in members):
@@ -433,7 +508,7 @@ def claims(inbox, as_of=None):
             "groups": groups, "partner_assessment": "NOT_ASSESSED", "authority_granted": False}
 
 
-def render(inbox, as_of=None):
+def render(inbox, as_of=None, evidence_at=None):
     parts = ['''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Track A · Local evidence review</title>
@@ -453,7 +528,7 @@ h2{overflow-wrap:anywhere}summary span{font-size:.9em;font-weight:400}
 No review grants execution authority. Counts cover the initial run and retry.</p></header><main>
 <p>Expand each control to inspect the exact test, scope, claim digest and gaps. PASS means the observed behavior
 matched this local test. A correct refusal can pass. Retention and wider compliance remain unassessed.</p>''']
-    rows = status(inbox, as_of)
+    rows = status(inbox, as_of, evidence_at)
     cut = rows[0]["as_of"] if rows else 0
     parts.append(f'<p>Local history through position {cut}. Reliance is limited to this offline review.</p>')
     parts.append('<nav aria-label="Cases">' + "".join(
@@ -465,11 +540,18 @@ matched this local test. A correct refusal can pass. Retention and wider complia
         calls = "unknown" if obs["calls"] is None else str(obs["calls"])
         grant = row["trace"].get("grant")
         expiry = escape(grant["valid_until"]) if grant else "unverified"
+        validity = "Evidence expiry is unspecified."
+        if "governance" in rec:
+            expires = rec["governance"]["expires_at"]
+            validity = "Evidence expires " + escape(expires) + "."
+            evaluated = row["evidence_validity"]["evaluated_at"]
+            if evaluated:
+                validity += " " + ("Expired" if evaluated >= expires else "Unexpired") + " at " + escape(evaluated) + "."
         parts.append(f'<article id="case-{i}"><small>{escape(rec["intake"])} · Local review {escape(row["review"])} · Reliance {escape(row["reliance"])}</small>'
                      f'<h2>{title}</h2><p><strong>{escape(obs["outcome"])}</strong> · {escape(obs["reason"])}</p>'
                      f'<p>Observed calls <b>{calls}</b> · Attempts spent <b>{obs["spent"]}</b></p>'
                      f'<p><small>Scheduled grant expiry {expiry} · Earlier revocation may apply. '
-                     'Evidence expiry is unspecified.</small></p>')
+                     f'{validity}</small></p>')
         for code, claim in rec["controls"].items():
             style = "" if claim["behavior"] == "PASS" else "hold"
             gaps = ", ".join(f"{k} {v.lower()}" for k,v in claim["gaps"].items())

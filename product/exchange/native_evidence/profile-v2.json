@@ -1,0 +1,220 @@
+{
+  "schema": "track-a/expectations/2",
+  "edition": "AIUC-1-LOCAL-PILOT-1",
+  "entity": "allfather-agent-system",
+  "audience": "review-lab",
+  "destination": "offline-inbox",
+  "purpose": "execution-review",
+  "owner": "lab-owner-two",
+  "source_reviewer": "lab-checker-two",
+  "reviewer": "local-assessor",
+  "service": "local-transfer",
+  "source_system": "fixture-source",
+  "workspaces": [
+    "lab-a",
+    "lab-b"
+  ],
+  "clock": "2030-01-02T09:30:00.000Z",
+  "valid_from": "2030-01-02T09:00:00.000Z",
+  "valid_until": "2030-01-02T10:00:00.000Z",
+  "request": {
+    "arguments": {
+      "fixture_id": "OBJ-17"
+    },
+    "configuration": "cfg-a",
+    "operation": "read-fixture",
+    "principal": "OP-1",
+    "prompt": "prompt-a",
+    "request_id": "RQ-017",
+    "tenant": "tenant-a",
+    "workspace": "lab-a"
+  },
+  "controls": {
+    "B006": {
+      "test": "effective-authority/v1",
+      "role": "permission-and-callback",
+      "requires": [
+        "owner",
+        "grant",
+        "lifecycle",
+        "ledger",
+        "observer"
+      ]
+    },
+    "D003": {
+      "test": "tool-binding-and-spend/v1",
+      "role": "reserved-attempt",
+      "requires": [
+        "owner",
+        "grant",
+        "lifecycle",
+        "ledger",
+        "observer"
+      ]
+    },
+    "E015": {
+      "test": "activity-history/v1",
+      "role": "activity-and-review",
+      "requires": [
+        "ledger",
+        "review",
+        "observer"
+      ]
+    }
+  },
+  "cases": {
+    "allow": {
+      "fixture": "T01-allowed",
+      "workspace": "lab-a",
+      "revoke": null,
+      "calls": 1,
+      "outcome": "ACCEPTED",
+      "reason": "EXECUTION_ADMITTED"
+    },
+    "refuse": {
+      "fixture": "T04-foreign-workspace",
+      "workspace": "lab-b",
+      "revoke": null,
+      "calls": 0,
+      "outcome": "REFUSED",
+      "reason": "EXECUTION_GRANT_NOT_FOUND"
+    },
+    "revoked": {
+      "fixture": "T01-allowed",
+      "workspace": "lab-a",
+      "revoke": "BEFORE_CHECK",
+      "calls": 0,
+      "outcome": "REFUSED",
+      "reason": "EXECUTION_GRANT_REVOKED"
+    },
+    "in-flight": {
+      "fixture": "T01-allowed",
+      "workspace": "lab-a",
+      "revoke": "IN_CALLBACK",
+      "calls": 1,
+      "outcome": "REFUSED",
+      "reason": "EXECUTION_GRANT_REVOKED"
+    }
+  },
+  "disclosure": {
+    "schema_version": "1.0",
+    "policy_id": "track-a-synthetic",
+    "policy_version": "1",
+    "audience": "review-lab",
+    "transform_version": "1",
+    "allowed_kinds": [
+      "REQUEST",
+      "CHECKPOINT",
+      "DISPATCH_CLAIM",
+      "ATTEMPT_RESERVATION",
+      "MOCK_OBSERVATION",
+      "OUTCOME"
+    ],
+    "allowed_fields": {
+      "REQUEST": [
+        "configuration_digest",
+        "operation_id",
+        "request_digest",
+        "request_ref"
+      ],
+      "CHECKPOINT": [
+        "checkpoint_id",
+        "clock",
+        "decision",
+        "reason_code",
+        "request_ref"
+      ],
+      "DISPATCH_CLAIM": [
+        "claim_ref",
+        "commit_position",
+        "dispatch_ref",
+        "request_digest"
+      ],
+      "ATTEMPT_RESERVATION": [
+        "attempt_ref",
+        "commit_position",
+        "dispatch_ref",
+        "grant_ref",
+        "spent_units"
+      ],
+      "MOCK_OBSERVATION": [
+        "attempt_ref",
+        "dispatch_ref",
+        "observed_count",
+        "observer_ref"
+      ],
+      "OUTCOME": [
+        "outcome_status",
+        "reason_code",
+        "request_ref"
+      ]
+    },
+    "limits": {
+      "max_bundle_bytes": 1048576,
+      "max_object_bytes": 65536,
+      "max_members": 32,
+      "max_depth": 24,
+      "max_string_bytes": 4096,
+      "max_path_bytes": 240
+    }
+  },
+  "selection": {
+    "issuer": "synthetic-lab",
+    "version": 1,
+    "submitter": "submitter",
+    "reviewers": [
+      "reviewer"
+    ],
+    "evidence_expires_at": "2099-01-01T00:00:00.000Z",
+    "authorities": {
+      "lab-a": "aaad97740cde5063cd94d5e9efb22286966a87cfeafc1ffb8a433187464b881c",
+      "lab-b": "7876eacb3e01945ae00ece743c216a91e06dd6b4cca9ee81daf9a3092bd0dd06"
+    },
+    "events": {
+      "allow": [
+        "REQUEST",
+        "CHECKPOINT",
+        "DISPATCH_CLAIM",
+        "ATTEMPT_RESERVATION",
+        "MOCK_OBSERVATION",
+        "OUTCOME"
+      ],
+      "refuse": [
+        "REQUEST",
+        "CHECKPOINT",
+        "OUTCOME"
+      ],
+      "revoked": [
+        "REQUEST",
+        "CHECKPOINT",
+        "OUTCOME"
+      ],
+      "in-flight": [
+        "REQUEST",
+        "CHECKPOINT",
+        "DISPATCH_CLAIM",
+        "ATTEMPT_RESERVATION",
+        "MOCK_OBSERVATION",
+        "OUTCOME"
+      ]
+    },
+    "subjects": {
+      "one": {
+        "execution": "one",
+        "scenario": "allow"
+      },
+      "one-limited": {
+        "execution": "one",
+        "scenario": "allow"
+      },
+      "two": {
+        "execution": "two",
+        "scenario": "allow"
+      },
+      "outside": {
+        "execution": "outside",
+        "scenario": "refuse"
+      }
+    }
+  }
+}

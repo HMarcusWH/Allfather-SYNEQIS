@@ -4,6 +4,7 @@ Use this guide inside an extracted **0.1.0 development distribution**. Start wit
 
 | I want to… | Start here | What I need |
 | --- | --- | --- |
+| Implement a compatible local recipient | [Developer handover](#rehearse-the-proposed-recipient-interface) | Installed SDK, contracts, synthetic fixtures and loopback |
 | Connect a local consumer and reconcile receipts | [Exchange replay](#rehearse-the-partner-api) | Installed files and loopback |
 | Verify an agent execution and a later challenge | [Agent evidence](#trace-an-agent-and-check-recovery) | Installed files only |
 | Follow a complete business case | [Briefing and feedback](#follow-a-briefing-from-capture-to-feedback) | Installed files only |
@@ -428,3 +429,21 @@ against an independently retained sequence and SHA-256.
 | The inventory or a digest differs | Stop using that copy. Compare the commit, receipt, schema option, file modes and contents with independently retained values. Re-extract into a fresh directory. |
 | A previously successful operator request is denied | Check the current policy generation, exact scope, session expiry, evidence restrictions and recorded refusal reason. A prior successful read cannot authorize a subsequent operation. |
 | An approval exists but no write appears | Compare the request and ledger cut with the attempt log. The table under [approved local write](#observe-an-approved-local-write) shows two such cases. |
+
+## Rehearse receipt and reviewer returns
+
+Start at `share/syneqis/exchange-api/pilot-api.md` for the governed v2 service, then use `pilot-client.md` for the receiving side. Both commands bind to the synthetic case and its selected scope. The local roles exercise delivery and review separately. After stopping both sides, check `pilot-recovery.md` before restoring the pair. The v1 monitor and incident exercise are in `pilot.md` and `operations.md` in the same directory.
+
+## Rehearse the proposed recipient interface
+
+Run `python3 -IB share/syneqis/reference/demo.py` from the installation root. The disposable loopback exercise tests 37 synthetic resources, retries and receipt readback after a source challenge and correction. Use `share/syneqis/reference/README.md` to run a persistent example or open the offline catalogue under `share/syneqis/reference/generated/`. The proposed recipient paths use a separate local service. Existing exchange v1 and pilot v2 paths are unchanged.
+
+For a complete handover rehearsal, use the working directory prepared above:
+
+```sh
+python3 -IB share/syneqis/reference/rehearse.py --output "$work/handover"
+```
+
+Expect PASS, 37 resources and 914 HTTP checks across four service starts. Fresh delivery and restart report MATCH. Challenge and correction report the expected HELD reconciliation with 21 of 37 baseline records held (22 of 38 current receipts). The five output files contain the summary and four inventories. Preserve these files outside the installation.
+
+The developer guide is installed at `share/syneqis/reference/HANDOVER.md`. It includes the portable Python SDK, separate conformance client, versioned profiles, offline migration, operational checks and partner acceptance checklist. The 81 proposed resource, discovery and operational API operations are distinct from the existing exchange v1 and governed pilot v2. These examples do not establish production authorization or independent qualification.

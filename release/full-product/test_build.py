@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -86,6 +87,47 @@ class ReleaseArchiveTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.publish("contended", compete)
         self.assertFalse(list((self.root / "contended/distribution").iterdir()))
+
+    def test_final_sync_failure_never_yields_completion_even_when_pair_visible(self):
+        def reviewed(log, args, observation):
+            observation.write_text("{}")
+
+        sync = build.sync_directory
+        output = self.root / "lost-sync"
+
+        def interrupt(directory):
+            if directory == output:
+                raise InterruptedError("final parent sync")
+            sync(directory)
+
+        with patch.object(build, "sync_directory", side_effect=interrupt), self.assertRaises(InterruptedError):
+            self.publish("lost-sync", reviewed)
+        self.assertTrue((output / "distribution/archive.sha256").is_file())
+        with self.assertRaises(FileNotFoundError):
+            build.verify_completion(output, REVISION, "0" * 64)
+        archive, _ = self.publish("fresh", reviewed)
+        fresh = archive.parent.parent
+        receipt = fresh / "product-build-receipt.json"
+        revision = {"commit": REVISION, "tree": "b" * 40}
+        receipt.write_text(json.dumps({"source": revision}))
+        installed = {**revision, "receipt_sha256": hashlib.sha256(receipt.read_bytes()).hexdigest()}
+        (fresh / "install-observation.json").write_text(json.dumps(installed))
+        manifest = fresh / "syneqis-product/install-manifest.json"
+        manifest.write_text(json.dumps(installed))
+        manifest_pin = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        for name in ("installed.log", "two-build.log", "host-observation.json"):
+            (fresh / name).write_text("{}")
+        (fresh / "core-replay.json").write_text(json.dumps({**revision, "manifest_sha256": manifest_pin}))
+        (fresh / "rfsa-review-input.json").write_text(json.dumps({
+            "status": "REVIEW_INPUT_ONLY", "witness": {"revision": REVISION, "install_manifest_sha256": manifest_pin}
+        }))
+        pin = build.retain_completion(fresh, REVISION, archive)
+        self.assertEqual(build.verify_completion(fresh, REVISION, pin)["qualification"], "OPEN")
+        with self.assertRaises(ValueError):
+            build.verify_completion(fresh, "b" * 40, pin)
+        (fresh / "core-replay.json").write_text(json.dumps({**revision, "manifest_sha256": "0" * 64}))
+        with self.assertRaises(ValueError):
+            build.verify_completion(fresh, REVISION, pin)
 
     def test_failed_install_replay_keeps_log_without_publishing(self):
         def fail_review(log, args, observation):

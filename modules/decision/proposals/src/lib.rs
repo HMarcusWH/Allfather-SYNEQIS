@@ -85,6 +85,25 @@ struct Intent<'a> {
     digest: RawDigest,
 }
 
+/// Select the original use position for an existing submission under the
+/// same mission and actor. Only byte-identical retries can reuse its digest.
+pub fn submission_position(
+    db: &mut SqliteSession,
+    actor: &OperatorId,
+    proposal: &ProposalInput<'_>,
+    position: i64,
+) -> Outcome<i64> {
+    let rows = db.execute(
+        "SELECT submitted_at FROM decision_proposals WHERE proposal_id=? AND mission_id=? AND actor=?",
+        &[t(proposal.id.as_str()), t(proposal.mission.as_str()), t(actor.as_str())],
+    )?;
+    match rows.first().map(Vec::as_slice) {
+        None => Ok(position),
+        Some([SqlValue::Integer(at)]) if *at > 0 && *at < position => Ok(*at),
+        _ => Err(storage()),
+    }
+}
+
 /// Execute after the operation's current M02/M03 checks under the same writer lock.
 /// IDs are caller-stable, opaque IDs. Reusing one with a different scope, actor,
 /// assignment, content or citation basis never changes the accepted record.
@@ -95,7 +114,11 @@ pub fn apply(
     actor: &OperatorId,
     command: &Command<'_>,
 ) -> Outcome<Admission> {
-    let bytes = command.intent(scope, Some(actor))?;
+    let use_position = match command {
+        Command::SubmitConfigured(p, _) => submission_position(db, actor, p, position)?,
+        _ => position,
+    };
+    let bytes = command.intent(scope, Some(actor), use_position)?;
     let hash = RawDigest::of(&bytes);
     let intent = Intent {
         position,
@@ -109,7 +132,7 @@ pub fn apply(
         Command::ActivateMission(id) => activate(db, &intent, id)?,
         Command::AttachEvidence(e) => attach(db, &intent, e)?,
         Command::RestrictEvidence(e) => restrict(db, &intent, e)?,
-        Command::SubmitProposal(p) => submit(db, &intent, p)?,
+        Command::SubmitProposal(p) | Command::SubmitConfigured(p, _) => submit(db, &intent, p)?,
     };
     let receipt = Admission {
         authority_position: position,
@@ -117,7 +140,9 @@ pub fn apply(
         digest: outcome.accepted.then_some(hash),
         blocking_reference: outcome.blocking,
         proposal_basis: match command {
-            Command::SubmitProposal(p) if outcome.accepted => Some(proposal_basis(db, &intent, p)?),
+            Command::SubmitProposal(p) | Command::SubmitConfigured(p, _) if outcome.accepted => {
+                Some(proposal_basis(db, &intent, p)?)
+            }
             _ => None,
         },
     };
@@ -135,7 +160,7 @@ pub fn record_refusal(
     command: &Command<'_>,
     reason: &str,
 ) -> Outcome<Admission> {
-    let bytes = command.intent(scope, actor)?;
+    let bytes = command.intent(scope, actor, position)?;
     let receipt = Admission {
         authority_position: position,
         reason: reason.to_owned(),
@@ -484,8 +509,8 @@ fn proposal_basis(db: &mut SqliteSession, intent: &Intent<'_>, p: &ProposalInput
     if *created <= 0 || created >= activated || activated >= submitted
         || creation_pin.as_bytes().as_slice() != creation_hash
         || activation_pin.as_bytes().as_slice() != activation_hash
-        || mission.intent(intent.scope, Some(intent.actor))? != *creation
-        || activate.intent(intent.scope, Some(&OperatorId::parse(activator)?))? != *activation
+        || mission.intent(intent.scope, Some(intent.actor), *created)? != *creation
+        || activate.intent(intent.scope, Some(&OperatorId::parse(activator)?), *activated)? != *activation
     {
         return Err(storage());
     }
