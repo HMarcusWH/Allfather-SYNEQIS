@@ -474,11 +474,37 @@ def replay_receipts(transport, database, connection, *, limit=20, max_pages=64, 
         return result
 
 
+def decision_table(path, pin, connection):
+    """An explicit intake policy must cover every newly imported event on a page."""
+    require(re.fullmatch("[0-9a-f]{64}", pin))
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode))
+        raw = stream.read((1 << 20) + 1)
+    require(len(raw) <= 1 << 20 and hashlib.sha256(raw).hexdigest() == pin)
+    table = decode(raw)
+    require(isinstance(table, dict) and set(table) == {"schema", "connection", "decisions"} and
+            table["schema"] == "exchange/import-decisions/1" and table["connection"] == connection)
+    decisions = table["decisions"]
+    require(isinstance(decisions, dict) and decisions)
+    for event, delivery in decisions.items():
+        require(re.fullmatch("[0-9a-f]{64}", event) and delivery in ("RECEIVED", "REFUSED"))
+
+    def decide(name, item):
+        event = item["event_id"]
+        if name != connection or event not in decisions:
+            raise RecoveryError("DECISION_REQUIRED")
+        return decisions[event], event
+
+    return decide
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--connection", required=True)
     parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--decisions", type=Path, help="pinned delivery decisions for new imports")
+    parser.add_argument("--decisions-sha256")
     parser.add_argument("--inspect", action="store_true", help="verify a closed inbox without network access")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--limit", type=int, default=20)
@@ -486,6 +512,10 @@ def main():
     parser.add_argument("--replay-receipts", action="store_true", help="restore previously confirmed receipts")
     parser.add_argument("--restart-replay", action="store_true", help="restart an incomplete recovery pass")
     args = parser.parse_args()
+    if (args.decisions is None) != (args.decisions_sha256 is None):
+        parser.error("supply --decisions and --decisions-sha256 together")
+    if args.decisions and (args.inspect or args.replay_receipts):
+        parser.error("--decisions applies only to new imports")
     if args.restart_replay and not args.replay_receipts:
         parser.error("--restart-replay requires --replay-receipts")
     if args.inspect and (args.token_file or args.replay_receipts):
@@ -504,7 +534,8 @@ def main():
             result = replay_receipts(client, args.db, args.connection, limit=args.limit,
                                      max_pages=args.max_pages, restart=args.restart_replay)
         else:
-            result = sync(client, args.db, args.connection, limit=args.limit, max_pages=args.max_pages)
+            decide = decision_table(args.decisions, args.decisions_sha256, args.connection) if args.decisions else None
+            result = sync(client, args.db, args.connection, limit=args.limit, max_pages=args.max_pages, decide=decide)
     except Rejected as exc:
         result = {"http_status": exc.status, "retry_after": exc.retry_after}
         if exc.code:

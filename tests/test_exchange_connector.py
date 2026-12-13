@@ -56,7 +56,7 @@ class Transport:
             self.fail_once = False
             raise ConnectionError
         pin = "0"*64 if self.wrong_digest else digest([self.connection, event_id, request])
-        return self.connection, dict(event_id=event_id, receipt_id=pin, delivery="RECEIVED",
+        return self.connection, dict(event_id=event_id, receipt_id=pin, delivery=request["delivery"],
                                      partner_assessment="NOT_ASSESSED", authority_granted=False)
 
 
@@ -512,6 +512,31 @@ class Connector(unittest.TestCase):
                 request("PUT", route, encode(dict(decode(raw), delivery=other)))
             self.assertEqual(error.exception.status, 409)
         self.assertTrue(store.inspect(state, True)["verified"])
+
+    def test_pinned_decisions_require_full_page_before_first_put(self):
+        table = self.root / "import.json"
+        first, second, third = [item["event_id"] for item in self.server.events]
+        record = dict(schema="exchange/import-decisions/1", connection="alpha",
+                      decisions={first: "RECEIVED", second: "REFUSED"})
+        table.write_bytes(encode(record))
+        with self.assertRaises(ValueError):
+            connector.decision_table(table, "0"*64, "alpha")
+        with self.assertRaises(ValueError):
+            connector.decision_table(table, digest(record), "beta")
+        with self.assertRaisesRegex(connector.RecoveryError, "DECISION_REQUIRED"):
+            self.pull(decide=connector.decision_table(table, digest(record), "alpha"))
+        self.assertEqual(self.rows(), ((0, 0), 0))
+        self.assertFalse(self.server.receipts)
+        record["decisions"][third] = "RECEIVED"
+        table.write_bytes(encode(record))
+        with patch.object(connector, "Loopback", return_value=self.server), patch.object(
+                sys, "argv", ["client", "--connection", "alpha", "--db", str(self.path),
+                              "--token-file", str(self.root / "unused"), "--decisions", str(table),
+                              "--decisions-sha256", digest(record)]), patch.object(
+                connector.os, "umask"), redirect_stdout(io.StringIO()):
+            self.assertEqual(connector.main(), 0)
+        self.assertEqual(decode(self.server.receipts[second])["delivery"], "REFUSED")
+        self.assertEqual(self.replay()["replayed"], 3)
 
     def test_bounded_503_codes_only_and_saved_cursor_retained(self):
         from email.message import Message
