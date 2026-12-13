@@ -79,7 +79,7 @@ lab=$(mktemp -d)
 python3 -IB share/syneqis/reference/rehearse.py --output "$lab/reports"
 ```
 
-The example checks 914 HTTP observations over four phases. Fresh delivery and restart reconcile with no holds. Challenge and correction must hold the affected 21 baseline records and the extra current correction record. The reports retain 38 current receipts and one superseded receipt in the exercise history. A held result in the advanced phases is expected; it is not operational acceptance. The client can also check a separately implemented local recipient using the published fixtures.
+The example checks 914 HTTP observations over four phases. Fresh delivery and restart reconcile with no holds. Challenge and correction must hold the affected 21 baseline records and the extra current correction record. The exercise checks 38 current receipts and one superseded historical receipt. The exported reports retain the summary and four current inventories, not the complete historical journal. A held result in the advanced phases is expected; it is not operational acceptance. The client can also check a separately implemented local recipient using the published fixtures.
 
 ### Release and delivery checklist
 
